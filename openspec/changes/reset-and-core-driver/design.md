@@ -1,0 +1,72 @@
+# Design
+
+## Context
+
+`Ctrl++` is a 100% client-side TypeScript/React PWA controlling stock LEGO Powered Up / Control+ BLE hubs via Web Bluetooth (`navigator.bluetooth`). The existing `src/` tree has reliability defects and spec contradictions; we are wiping `src/` and legacy application tests while keeping the Vite + TypeScript + Tailwind + PWA + GitHub Pages infrastructure. See `proposal.md` for the motivation and capability breakdown.
+
+## Goals / Non-Goals
+
+**Goals:**
+- Replace the tangled legacy `src/` implementation with clean, modular TypeScript layers (`core/`, `lwp/`, `driver/`) with no circular dependencies and strict `<= 300`-line source files.
+- Resolve every hardware/protocol conflict discovered during the spec audit before any UI code is written.
+- Enforce >= 80% test coverage via `@vitest/coverage-v8` while removing arbitrary documentation line-count caps.
+
+**Non-Goals:**
+- Rebuilding React UI components, views, or mobile touch/tilt handlers (covered by the follow-up `mobile-cockpit-ui` change).
+- Supporting non-LEGO BLE protocols, backend servers, or persistent hub firmware writes.
+
+## Architecture & Module Layout
+
+```text
+src/
+├── core/
+│   ├── contracts.ts      # DriverState, HubLedColor, VehicleProfile, HubProfile, HubAdapter
+│   ├── constants.ts      # Canonical tuning constants exported by name
+│   ├── catalog.ts        # Read-only official LEGO vehicle catalog (42124 baseline)
+│   └── storage.ts        # localStorage CRUD + validation + in-memory fallback
+├── lwp/
+│   ├── codec.ts          # Pure LWP v3 packet encoders/decoders + volatile-only guard
+│   └── adapter.ts        # WebBleHubAdapter (serialized GATT writes, rollback)
+└── driver/
+    ├── telemetry.ts      # LWP packet dispatch, port velocity/EMA, battery/temp state
+    ├── watchdog.ts       # WatchdogTimer, HeartbeatPoller, AbortRegistry
+    ├── calibration.ts    # Steering stall auto-homing & 2-step 1m speed cal (+ cancel)
+    ├── braking.ts        # Progressive deceleration ramp & hold-brake state transitions
+    └── vehicle-driver.ts # State machine coordinator & public API
+```
+
+## Decisions
+
+1. **Heartbeat Polling vs. Delta-Driven LWP Watchdog**
+   - *Decision*: Poll the active port via `PortValueRequest` (`0x21`) at `WATCHDOG_POLL_HZ` (`5` Hz / 200 ms) with `WATCHDOG_TIMEOUT_MS = 1000`, instead of relying on delta-only `0x45` notifications with a 200 ms timeout.
+   - *Rationale*: LEGO LWP `0x45` notifications stop firing when a motor stalls against a mechanical steering stop (`STALL_HOLD_MS = 250`). A 200 ms timeout guarantees false `EMERGENCY_STOP` during normal steering calibration and suffers from Android WebBLE jitter.
+   - *Alternative*: Disable the watchdog during calibration—rejected because a stalled/disconnected BLE link during motor drive still needs bounded supervision.
+
+2. **Emergency Stop Actuation: Hold-Brake Drive + Coast Steer**
+   - *Decision*: `emergencyStop()` sends `StartPower(drivePort, 127)` (active hold-brake) on drive and `StartPower(steerPort, 0)` (coast/float) on steering.
+   - *Rationale*: `StartPower(0)` on the drive motor lets a fast car roll freely into obstacles, while `StartPower(127)` on steering locks gears against mechanical stops. Splitting drive (brake) and steer (coast) achieves fast stopping without gear strain.
+
+3. **Explicit Uncalibrated Steering Guard**
+   - *Decision*: `setSteering(angleNorm)` rejects if `leftLimit`, `rightLimit`, or `centerPos` is `null`, rather than silently guessing `[-100, +100]`.
+   - *Rationale*: On physical LEGO Technic models (like `42124`), steering zero and travel limits depend on assembly gear meshing; guessing `[-100, +100]` can drive the rack into hard mechanical stops.
+
+4. **Derived Speed Calibration Target & Physics Model**
+   - *Decision*: Compute `targetDeg = Math.round((SPEED_CAL_TARGET_METERS / circumferenceM) * 360)` dynamically from `tireDiameterMm` (`~1600°` on 71.6 mm wheels) instead of hardcoding `3600°`, and parameterize `motorMaxRpm` on `VehicleProfile` (`380` RPM for `42124`, with `kCal` absorbing drivetrain gear ratio and floor slip).
+   - *Rationale*: Keeps the "1-meter calibration run" true across custom wheel diameters and ensures theoretical speed calculations match real vehicle physics.
+
+5. **Clean Disconnect Transition to `DISCONNECTED`**
+   - *Decision*: Both explicit `disconnect()` and unexpected `gattserverdisconnected` transition directly to `DISCONNECTED` (setting an `unexpectedDisconnect` flag when triggered mid-drive/calibration) instead of trapping the driver in `EMERGENCY_STOP` while disconnected.
+   - *Rationale*: Once BLE drops, the browser cannot send stop packets anyway (the Hub's firmware cuts motors on disconnect), and landing in `DISCONNECTED` allows immediate reconnection without needing an awkward `resetEmergencyStop` workaround.
+
+6. **Low-Battery Cutoff Latch**
+   - *Decision*: Battery `< LOW_BATTERY_CUTOFF_PCT` (`10%`) enters `EMERGENCY_STOP` and blocks `resetEmergencyStop()` until battery recovers `>= 10%` or the hub disconnects.
+
+## Risks / Trade-offs
+
+- **Android Chrome WebBLE write contention** → Mitigated by strict promise-chained write serialization in `WebBleHubAdapter.send()`.
+- **Steering calibration hanging if motor unplugged or detached** → Mitigated by `CALIBRATION_STALL_TIMEOUT_MS = 5000` and `MIN_STEER_SPAN_DEG = 20` validation.
+- **Wiping `src/` temporarily leaves `index.html` without an entry script until `mobile-cockpit-ui` is applied** → Mitigated by keeping a minimal temporary `src/main.tsx` placeholder (or building only after `mobile-cockpit-ui` lands, OR verifying `vite build` with a minimal stub `src/main.tsx` + `src/App.tsx` during Change 1 if `npm run build` runs in CI). Let's keep a minimal 5-line `src/main.tsx` placeholder in Change 1 so `npm run build` passes cleanly in Change 1 independently.
+
+## Migration / Reset Notes
+
+- Change 1 deletes legacy `src/` and app tests, removes `docs/`, updates `.github/workflows/ci-cd.yml` and `openspec/config.yaml`, and keeps a minimal `src/main.tsx` stub so `vite build` passes before `mobile-cockpit-ui` builds the full React UI.
