@@ -29,7 +29,7 @@ While on `Calibrate`, the UI SHALL provide an official vehicle preset selector, 
 - **THEN** the active `HubProfile` updates in storage immediately and reflects across tabs
 
 ### Requirement: Debug view manual actuators and LWP inspector
-While on `Debug`, the UI SHALL provide Forward/Reverse speed preset buttons, a manual steering slider (disabled unless `READY`/`DRIVING` and steering is calibrated), a progressive Brake button, live drive/steer encoder telemetry readouts, and live tables for decoded Hub Properties and Attached I/O ports. Manual actuator controls SHALL be blocked below `LOW_BATTERY_CUTOFF_PCT` and SHALL be eligible at or above that level when their other readiness conditions are met.
+While on `Debug`, the UI SHALL provide Forward/Reverse speed preset buttons, a manual steering slider (disabled unless `READY`/`DRIVING` and `driver.isSteeringHomed()` is `true`), a progressive Brake button, live drive/steer encoder telemetry readouts, and live tables for decoded Hub Properties and Attached I/O ports. Manual actuator controls SHALL be blocked below `LOW_BATTERY_CUTOFF_PCT` and eligible at or above that level when ready.
 
 #### Scenario: Debug inspector renders live properties, ports, and telemetry
 - **WHEN** Hub Properties (`0x01..0x0D`), Attached I/O (`0x04`), and encoder telemetry (`0x45`) arrive

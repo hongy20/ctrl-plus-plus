@@ -7,11 +7,19 @@ Defines the mobile single-page application shell, shared driver lifecycle, persi
 ## ADDED Requirements
 
 ### Requirement: Client-side multi-tab navigation shell
-The application SHALL provide bottom tab navigation across `Connect`, `Calibrate`, `Drive`, and `Debug` without triggering browser page reloads, preserving the shared `VehicleDriver` singleton and active WebBLE connection across tab switches.
+The app SHALL provide bottom tab navigation (`Connect`, `Calibrate`, `Drive`, `Debug`) without page reloads, keeping the shared `VehicleDriver` and WebBLE session. Leaving `Drive` SHALL always cancel queued steering writes and call `driver.setSteering(0)` if non-zero (even with Cruise Hold ON), and SHALL cancel queued throttle writes and call `driver.brake()` when Touch throttle is active with Cruise Hold OFF or Tilt mode is active.
 
 #### Scenario: Switching tabs preserves active BLE session
 - **WHEN** the user connects a hub on `Connect` and navigates to `Calibrate`, `Drive`, and `Debug`
 - **THEN** the shared `VehicleDriver` instance and connected `HubAdapter` remain active with no page reload
+
+#### Scenario: Switching tabs mid-throttle with Cruise Hold OFF cancels queued writes and brakes
+- **WHEN** the user holds Touch throttle at `60%` with Cruise Hold OFF and switches from `Drive` to `Connect` before releasing the finger
+- **THEN** queued throttle writes are canceled, `driver.brake()` runs cleanly, and the shared `VehicleDriver` and WebBLE connection remain active
+
+#### Scenario: Leaving Drive with Cruise Hold ON centers steering while preserving cruise
+- **WHEN** Cruise Hold is ON and the user switches away from `Drive` while holding non-zero steering
+- **THEN** queued steering writes are canceled, `driver.setSteering(0)` centers steering, and the cruising throttle speed is preserved
 
 ### Requirement: Persistent safety and telemetry top header
 The application SHALL render a pinned top bar showing the active Hub nickname (or app title when disconnected), `ledColor` swatch, driver state badge, Battery `%` (warning styling below `LOW_BATTERY_WARNING_PCT`), Hub Temperature in `°C` (decoded as `raw / 10`), and an E-STOP / Resume button whose Resume action is disabled unless connected and battery is at or above `LOW_BATTERY_CUTOFF_PCT`.
@@ -36,15 +44,19 @@ While the application is visible in the foreground (`document.visibilityState ==
 - **THEN** `navigator.wakeLock.request('screen')` is invoked on mount and again on visibility restoration
 
 ### Requirement: Background and pagehide fail-safe
-When `document.visibilityState` transitions to `'hidden'` or `window` fires `pagehide`, the application SHALL invoke `driver.emergencyStop()` first and wait for its motor-stop writes (bounded by the transport write deadline) before calling `driver.disconnect()`; if `emergencyStop()` fails or times out, `driver.disconnect()` SHALL still run so BLE link-loss fail-safe cuts motor power.
+When `visibilityState` becomes `'hidden'` or `pagehide` fires, the app SHALL invoke `driver.emergencyStop()` first and wait up to `1500` ms (`3 * GATT_WRITE_TIMEOUT_MS`) before calling `driver.disconnect()` (disconnecting immediately on error or deadline). Consecutive `hidden`/`pagehide` events SHALL share one in-flight stop-and-disconnect operation and deadline so a second event cannot disconnect early.
 
-#### Scenario: Backgrounding tab flushes emergency stop before disconnect
+#### Scenario: Backgrounding tab flushes full emergency stop within overall deadline
 - **WHEN** `visibilitychange` fires with `document.visibilityState === 'hidden'` or `pagehide` fires
-- **THEN** `driver.emergencyStop()` runs and flushes its drive hold-brake and steer coast writes before `driver.disconnect()` closes GATT
+- **THEN** `driver.emergencyStop()` runs and flushes drive hold-brake and steer coast within the `1500` ms (`3 * GATT_WRITE_TIMEOUT_MS`) overall stop deadline before `driver.disconnect()` closes GATT
 
-#### Scenario: Transport failure during background stop still disconnects
-- **WHEN** `visibilitychange` (`'hidden'`) or `pagehide` fires and `driver.emergencyStop()` rejects or times out
-- **THEN** `driver.disconnect()` still executes to sever BLE and engage hub link-loss safety
+#### Scenario: Stop failure or overall deadline expiration still disconnects
+- **WHEN** `visibilitychange` (`'hidden'`) or `pagehide` fires and `driver.emergencyStop()` rejects or exceeds the `1500` ms overall stop deadline
+- **THEN** `driver.disconnect()` runs immediately to sever BLE and engage hub link-loss safety
+
+#### Scenario: Consecutive visibilitychange and pagehide share one stop-and-disconnect operation
+- **WHEN** `visibilitychange` (`'hidden'`) triggers `driver.emergencyStop()` with a pending write and `pagehide` fires immediately afterward
+- **THEN** `pagehide` awaits the same single stop-and-disconnect operation and shared `1500` ms deadline rather than closing GATT while the first stop is still in flight
 
 ### Requirement: Environment and safety alert banners
 The application SHALL display a compatibility banner on `Connect` (disabling the Connect button) when `navigator.bluetooth` is unavailable, a global low-battery cutoff alert when battery drops below `LOW_BATTERY_CUTOFF_PCT`, and a dismissible alert when an unexpected BLE disconnect occurs during driving or calibration.

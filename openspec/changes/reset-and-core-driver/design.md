@@ -46,23 +46,23 @@ src/
    - *Decision*: `emergencyStop()` sends `StartPower(drivePort, 127)` (active hold-brake) on drive and `StartPower(steerPort, 0)` (coast/float) on steering.
    - *Rationale*: `StartPower(0)` on the drive motor lets a fast car roll freely into obstacles, while `StartPower(127)` on steering locks gears against mechanical stops. Splitting drive (brake) and steer (coast) achieves fast stopping without gear strain.
 
-3. **Explicit Uncalibrated Steering Guard**
-   - *Decision*: `setSteering(angleNorm)` rejects if `leftLimit`, `rightLimit`, or `centerPos` is `null`, rather than silently guessing `[-100, +100]`.
-   - *Rationale*: On physical LEGO Technic models (like `42124`), steering zero and travel limits depend on assembly gear meshing; guessing `[-100, +100]` can drive the rack into hard mechanical stops.
+3. **Explicit Uncalibrated & Session-Homed Steering Guard**
+   - *Decision*: `setSteering(angleNorm)` rejects unless `isSteeringHomed()` is `true` in the active connection session and `leftLimit`, `rightLimit`, and `centerPos` are non-null (`isSteeringHomed()` resets to `false` on every `connect()`/`disconnect()` and on `resetHubCalibration()` / preset change), rather than silently guessing `[-100, +100]` or trusting `POS` coordinates across hub power cycles.
+   - *Rationale*: LEGO Control+ `POS` (Mode `0x02`, used by `GoToAbsolutePosition`) starts from `0` at whatever angle the steering motor rests when the hub powers on, and assembly gear meshing shifts limits; trusting prior-power-cycle `POS` limits can drive the rack into hard stops. Session homing takes ~1 second and guarantees exact physical alignment.
 
 4. **Derived Speed Calibration Target & Physics Model**
    - *Decision*: Compute `targetDeg = Math.round((SPEED_CAL_TARGET_METERS / circumferenceM) * 360)` dynamically from `tireDiameterMm` (`~1600°` on 71.6 mm wheels) instead of hardcoding `3600°`, and parameterize `motorMaxRpm` on `VehicleProfile` (`380` RPM for `42124`, with `kCal` absorbing drivetrain gear ratio and floor slip).
    - *Rationale*: Keeps the "1-meter calibration run" true across custom wheel diameters and ensures theoretical speed calculations match real vehicle physics.
 
 5. **Clean Disconnect Transition to `DISCONNECTED`**
-   - *Decision*: Both explicit `disconnect()` and unexpected `gattserverdisconnected` transition directly to `DISCONNECTED` (setting an `unexpectedDisconnect` flag when triggered mid-drive/calibration) instead of trapping the driver in `EMERGENCY_STOP` while disconnected.
-   - *Rationale*: Stock `TechnicHub 88012` LWP v3 firmware enforces a BLE link-loss timeout that cuts motor output power (float/coast) when the central connection drops, and once disconnected the browser cannot transmit any command regardless of driver state. Landing in `DISCONNECTED` lets the user reconnect directly while surfacing an alert. Any future non-`88012` hub model added to `vehicle-catalog` MUST have its link-loss motor-stop behavior bench-verified before inclusion.
+   - *Decision*: Explicit `disconnect()` while connected first sends drive hold-brake (`127`) + steer coast (`0`) (bounded by `GATT_WRITE_TIMEOUT_MS`, ignoring link errors) before closing GATT and entering `DISCONNECTED`; unexpected `gattserverdisconnected` transitions directly to `DISCONNECTED` (setting `unexpectedDisconnect` when triggered mid-drive/calibration) instead of trapping the driver in `EMERGENCY_STOP` while disconnected.
+   - *Rationale*: Explicit disconnects stop the car actively rather than letting it coast, whereas on unexpected link loss the browser cannot transmit any command anyway and `TechnicHub 88012` LWP v3 firmware cuts motor outputs on link-loss timeout. Landing in `DISCONNECTED` allows immediate reconnection with an alert; physical bench testing on `42124` (`TechnicHub 88012`) during implementation MUST verify out-of-range BLE link loss stops motor output within a bounded time, and any future non-`88012` hub model MUST be similarly verified before inclusion.
 
 6. **Low-Battery Cutoff Latch**
    - *Decision*: Battery `< LOW_BATTERY_CUTOFF_PCT` (`10%`) enters `EMERGENCY_STOP` and blocks `resetEmergencyStop()` until battery recovers `>= 10%` or the hub disconnects.
 
 7. **Calibration Reset Epoch Tracking**
-   - *Decision*: `storage.ts` tracks a monotonic per-hub calibration revision/epoch (incremented by `resetHubCalibration()` and preset/diameter changes) so `VehicleDriver` detects resets and rejects stale `saveSpeedCal()` calls even when `tireDiameterMm` remains unchanged.
+   - *Decision*: `storage.ts` maintains a process-lifetime monotonic in-memory calibration epoch per `hubId` that survives `forgetHub()` deletion (incremented on `resetHubCalibration()`, `forgetHub()`, and preset/diameter changes) so `VehicleDriver` detects resets or deletions and rejects stale `calibrateSteering()` completions and `saveSpeedCal()` saves even when `tireDiameterMm` remains unchanged or the profile is recreated under the same `hubId`.
 
 ## Risks / Trade-offs
 

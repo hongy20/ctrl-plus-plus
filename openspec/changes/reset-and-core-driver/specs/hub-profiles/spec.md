@@ -7,7 +7,7 @@ Manages per-hub persistent configuration in browser `localStorage`, combining of
 ## ADDED Requirements
 
 ### Requirement: Per-hub profile creation and retrieval
-When `getOrCreateHubProfile(hubId, advertisedName, setId?)` is called, the system SHALL return an existing valid `HubProfile` from storage while updating `lastConnectedAt` and preserving its stored `name`, or create and persist a new profile seeded from `getVehicleProfile(setId)`, `advertisedName`, a random `ledColor` in `1..10`, and uncalibrated defaults (`leftLimit: null`, `rightLimit: null`, `centerPos: null`, `kCal: 1.0`).
+When `getOrCreateHubProfile(hubId, advertisedName, setId?)` is called, the system SHALL return an existing `HubProfile` (updating `lastConnectedAt`, preserving stored `name`, tuning, and calibration metadata) or create and persist a new profile seeded from `getVehicleProfile(setId)`, `advertisedName`, random `ledColor` (`1..10`), and uncalibrated defaults. Reconnecting preserves profile metadata; runtime steering requires fresh session homing rather than reusing prior-power-cycle `POS` limits.
 
 #### Scenario: Unknown hub is seeded from default vehicle profile
 - **WHEN** `getOrCreateHubProfile("hub-1", "Buggy Hub")` is called for an unstored `hubId`
@@ -15,21 +15,21 @@ When `getOrCreateHubProfile(hubId, advertisedName, setId?)` is called, the syste
 
 #### Scenario: Reconnecting hub preserves custom nickname and tuning
 - **WHEN** `getOrCreateHubProfile("hub-1", "Technic Hub")` is called for a hub whose stored `name` is `"My Buggy"`
-- **THEN** the returned profile preserves `name: "My Buggy"` and existing calibration/tuning while updating `lastConnectedAt`
+- **THEN** the returned profile preserves `name: "My Buggy"`, tuning, `kCal`, and stored calibration metadata while updating `lastConnectedAt` (requiring fresh session steering homing before steering commands apply)
 
 #### Scenario: Storage unavailable or corrupt falls back gracefully
 - **WHEN** `localStorage` throws or contains malformed JSON for a `hubId`
 - **THEN** the system falls back to in-memory storage or re-seeds a valid profile without crashing
 
 ### Requirement: Calibration persistence
-When `saveHubCalibration(hubId, patch)` is called, the system SHALL validate finite numeric values (`kCal > 0` if supplied) and merge `leftLimit`, `rightLimit`, `centerPos`, and `kCal` into the persisted `HubProfile`; when all three steering values are non-null, it SHALL require `leftLimit < rightLimit` and `leftLimit <= centerPos <= rightLimit`, throwing without writing if invalid or `hubId` is missing.
+When `saveHubCalibration(hubId, patch)` is called, the system SHALL merge `patch` with the stored calibration and validate the merged candidate (finite numbers, `kCal > 0`, and if all three steering values are non-null: `leftLimit < rightLimit` and `leftLimit <= centerPos <= rightLimit`) before persisting. Partial patches pass when valid; invalid candidates or missing `hubId` throw without writing.
 
 #### Scenario: Saving steering and speed calibration merges fields
 - **WHEN** `saveHubCalibration("hub-1", { leftLimit: -90, rightLimit: 90, centerPos: 0 })` is followed by `saveHubCalibration("hub-1", { kCal: 1.08 })`
 - **THEN** the persisted profile retains both the steering limits/center and `kCal: 1.08`
 
 #### Scenario: Invalid steering calibration range is rejected
-- **WHEN** `saveHubCalibration("hub-1", { leftLimit: -90, rightLimit: 90, centerPos: 500 })` or `leftLimit >= rightLimit` is called
+- **WHEN** `saveHubCalibration("hub-1", { leftLimit: -90, rightLimit: 90, centerPos: 500 })` or a partial patch `{ leftLimit: 100 }` against stored `(-90, 90, 0)` is called
 - **THEN** the system throws a validation error and leaves the stored calibration unchanged
 
 #### Scenario: Saving calibration for unknown hub rejects
@@ -63,7 +63,7 @@ When the effective tire diameter changes without a preset switch, the system SHA
 - **THEN** the new diameter and `kCal: 1.0` remain persisted and saving the stale calibration run is rejected
 
 ### Requirement: Remembered hubs registry management
-The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` descending, ignoring corrupt entries), `resetHubCalibration(hubId)` (restoring stock vehicle defaults, clearing calibration, preserving `name` and `ledColor`, and invalidating any active or completed speed calibration run even if `tireDiameterMm` is unchanged), and `forgetHub(hubId)` (deleting the hub from storage).
+The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` descending), `resetHubCalibration(hubId)` (restoring stock defaults, clearing calibration, keeping `name` and `ledColor`), and `forgetHub(hubId)` (deleting stored profile). `resetHubCalibration`, `forgetHub`, and preset changes SHALL advance a process-lifetime monotonic calibration epoch blocking stale steering and speed calibration completions.
 
 #### Scenario: Remembered hubs list is sorted most-recent first
 - **WHEN** multiple hubs exist in storage with distinct `lastConnectedAt` timestamps alongside a corrupt entry
@@ -76,6 +76,14 @@ The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` des
 #### Scenario: Reset calibration invalidates pending speed run even when diameter is unchanged
 - **WHEN** a speed calibration run completes on stock `tireDiameterMm`, `resetHubCalibration("hub-1")` runs (keeping the same `tireDiameterMm`), and `saveSpeedCal()` is attempted
 - **THEN** saving the stale run's `kCal` is rejected until a new speed calibration run completes
+
+#### Scenario: Forgetting a hub prevents a prior speed run from saving to a recreated profile
+- **WHEN** a speed calibration run starts or completes for `"hub-1"`, `forgetHub("hub-1")` deletes the profile, a new profile is created under `"hub-1"`, and `saveSpeedCal()` is attempted for that old run
+- **THEN** saving the stale run's `kCal` is rejected because the process-lifetime calibration epoch advanced on deletion
+
+#### Scenario: Profile reset or forget invalidates an active steering calibration run
+- **WHEN** `resetHubCalibration("hub-1")`, `forgetHub("hub-1")`, or a preset change occurs while steering calibration is running
+- **THEN** the calibration epoch advances so the stale steering run cannot persist old limits or mark steering as homed
 
 #### Scenario: Forget hub removes stored profile
 - **WHEN** `forgetHub("hub-1")` is called

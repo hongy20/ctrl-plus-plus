@@ -18,11 +18,11 @@ The `Drive` cockpit SHALL export and reference the following canonical UI tuning
 - **THEN** each constant matches its specified canonical name and value
 
 ### Requirement: Live cockpit gauges and readiness gating
-While on `Drive`, the UI SHALL display live Speed in `m/s` (derived from drive encoder `speedDegPerSec`, `tireDiameterMm`, `kCal`, and `drivePolarity`), Target Throttle `%`, and Steering (`%` and encoder degrees), disabling driving controls unless `VehicleDriver` is `READY` or `DRIVING` and battery is at or above `LOW_BATTERY_CUTOFF_PCT`, and prompting calibration if steering limits are uncalibrated.
+While on `Drive`, the UI SHALL display live Speed in `m/s` (derived from drive encoder `speedDegPerSec`, `tireDiameterMm`, `kCal`, and `drivePolarity`), Target Throttle `%`, and Steering (`%` and encoder degrees), disabling driving controls unless `VehicleDriver` is `READY` or `DRIVING` and battery >= `LOW_BATTERY_CUTOFF_PCT`, and gating steering with a homing prompt until `driver.isSteeringHomed()` is `true`.
 
-#### Scenario: Gauges update from telemetry and uncalibrated steering warns user
-- **WHEN** the Hub is connected with `calibration.centerPos === null`
-- **THEN** live telemetry gauges render `m/s` and encoder values while steering controls indicate calibration is required before driving
+#### Scenario: Gauges update from telemetry and unhomed steering warns user
+- **WHEN** the Hub is connected while `driver.isSteeringHomed()` is `false`
+- **THEN** live telemetry gauges render `m/s` and encoder values while steering controls are gated and prompt for session steering homing
 
 ### Requirement: Simultaneous multi-touch steering and throttle controls
 In Touch mode, the UI SHALL render a spring-return horizontal steering pad (`-100%..+100%`, snapping back to `0` on pointer release/cancel) and a vertical throttle pad (`-100%..+100%`), each tracking its own captured `pointerId` so simultaneous two-thumb steering and throttle operate independently with coalesced outbound commands.
@@ -32,11 +32,15 @@ In Touch mode, the UI SHALL render a spring-return horizontal steering pad (`-10
 - **THEN** steering snaps back to `0%` on pointer 2 release while throttle retains pointer 1's active input
 
 ### Requirement: Cruise Hold throttle release behavior
-When Cruise Hold is OFF in Touch mode, releasing the throttle control SHALL reset target throttle to `0%` and smoothly ramp speed to `0` via `brake()`; when Cruise Hold is ON, releasing the throttle control SHALL retain the current target speed until adjusted or braked.
+When Cruise Hold is OFF in Touch mode, pointer release or `pointercancel` on the throttle control SHALL clear pending throttle writes, reset target throttle to `0%`, and ramp speed to `0` via `brake()`; when Cruise Hold is ON, release or `pointercancel` SHALL retain the current target speed until adjusted or braked.
 
 #### Scenario: Cruise Hold OFF ramps to stop on thumb release
 - **WHEN** Cruise Hold is unchecked and the user releases the throttle control from `60%`
-- **THEN** throttle resets to `0%` and `driver.brake()` ramps the vehicle smoothly to a stop
+- **THEN** pending throttle writes clear, throttle resets to `0%`, and `driver.brake()` ramps the vehicle smoothly to a stop
+
+#### Scenario: Pointer cancel on Touch throttle obeys Cruise Hold setting
+- **WHEN** `pointercancel` fires on the Touch throttle pad at `60%`
+- **THEN** pending throttle writes clear and `driver.brake()` stops the car with `0%` throttle if Cruise Hold is OFF, or target speed is retained if Cruise Hold is ON
 
 #### Scenario: Cruise Hold ON maintains target speed after release
 - **WHEN** Cruise Hold is checked and the user releases the throttle control at `60%`
@@ -65,11 +69,18 @@ The Brake button SHALL be accessible in both Touch and Tilt modes; a tap shorter
 - **THEN** `driver.brake()` ramps speed to `0` and engages motor hold-brake
 
 ### Requirement: Short Brake tap precedence in Tilt mode
-When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Tilt mode, the cockpit SHALL discard queued Tilt throttle setpoints and block subsequent Tilt orientation samples from increasing speed or canceling the tap brake ramp until the reduced target speed is reached and a fresh post-tap Tilt sample falls within the throttle deadzone (or commands a lower magnitude toward `0`).
+When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Tilt mode, the cockpit SHALL discard queued Tilt throttle setpoints and suppress all Tilt throttle commands until the reduced target speed is reached AND a fresh post-tap Tilt sample arrives within the throttle deadzone; only samples after that deadzone sample may resume commanding throttle.
 
 #### Scenario: Continuing Tilt input cannot cancel a short Brake tap
 - **WHEN** cruising at full Tilt throttle, the user taps Brake for `< BRAKE_TAP_MAX_MS` and full Tilt orientation samples continue arriving
 - **THEN** queued Tilt throttle setpoints are discarded, continuing full Tilt samples do not cancel the `80%` brake ramp, and Tilt regains acceleration authority only after the reduced target is reached and a fresh neutral deadzone sample arrives
+
+### Requirement: Short Brake tap precedence in Touch mode
+When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Touch mode, the cockpit SHALL discard queued Touch throttle setpoints (including zero) and ignore active Touch throttle drags until the reduced target speed is reached. Touch throttle SHALL resume commanding speed only on a new pointer interaction started after the tap ramp completes and driving controls are enabled.
+
+#### Scenario: Touch throttle drag cannot cancel a short Brake tap
+- **WHEN** the user drags Touch throttle while tapping Brake for `< BRAKE_TAP_MAX_MS` and continues dragging
+- **THEN** queued Touch throttle setpoints are discarded, the active drag does not cancel or override the `80%` tap ramp, and Touch throttle resumes commanding speed only on a new pointer interaction after the ramp completes with driving controls enabled
 
 ### Requirement: Long Brake hold overrides Tilt throttle
 When the press reaches `BRAKE_TAP_MAX_MS`, the cockpit SHALL discard every queued Tilt throttle setpoint (including zero) and prevent any Tilt setpoint from reaching the driver until Brake is released, the full stop completes, and driving controls are enabled. Tilt throttle SHALL regain authority only after a fresh post-release sample within the deadzone arrives under those conditions; only subsequent samples may command non-zero throttle.

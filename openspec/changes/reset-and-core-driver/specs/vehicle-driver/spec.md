@@ -21,22 +21,34 @@ The driver SHALL export and enforce the control and safety tuning constants `BRA
 - **THEN** every constant matches its specified canonical name and value
 
 ### Requirement: Connection handshake and volatile session initialization
-Upon `connect()`, `VehicleDriver` SHALL transition from `DISCONNECTED` through `CONNECTING`, query Hub Properties `0x01..0x0D` read-only, enable Battery (`0x06`) updates, load or create the `HubProfile`, set the Hub LED (`0x32`) to `profile.ledColor`, subscribe to drive and steer encoder positions (Mode `0x02`) and Hub Temperature (`0x3D`, Mode `0x00`), track Attached I/O (`0x04`), and enter `READY`.
+Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D` read-only, enable Battery (`0x06`) updates, load `HubProfile`, set Hub LED (`0x32`), subscribe to drive/steer encoders (Mode `0x02`) and Hub Temp (`0x3D`, Mode `0x00`), reset `isSteeringHomed()` false, and await a fresh session Battery reading (entering low-battery cutoff if `< LOW_BATTERY_CUTOFF_PCT` or failing on timeout) before entering `READY`.
 
 #### Scenario: Successful connection initializes profile and telemetry subscriptions
-- **WHEN** `driver.connect()` completes on a connected `HubAdapter`
+- **WHEN** `driver.connect()` completes on a connected `HubAdapter` and receives a fresh Battery (`0x06`) reading `>= LOW_BATTERY_CUTOFF_PCT`
 - **THEN** `driver.getState()` becomes `READY`, `driver.getHubProfile()` returns the active `HubProfile`, Hub LED is set, and property/port subscriptions have been sent
+
+#### Scenario: Reconnect waits for fresh battery reading before READY
+- **WHEN** a hub with prior low-battery history disconnects and reconnects before a new Battery (`0x06`) reading arrives
+- **THEN** `connect()` resets any stale battery latch and does not enter `READY` or accept drive commands until a fresh Battery reading for that session arrives
 
 #### Scenario: Failed handshake disconnects cleanly
 - **WHEN** an error occurs during the initialization handshake after GATT connection
 - **THEN** the driver disconnects the adapter and returns to `DISCONNECTED`
 
 ### Requirement: Steering auto-homing calibration
-`calibrateSteering()` SHALL enter `CALIBRATING`, drive the steer motor in both directions at `STEER_CAL_SPEED` / `STEER_CAL_MAX_POWER` (respecting `steerPolarity`) until stall (`|deg/s| < STALL_SPEED_DEG_S` for `STALL_HOLD_MS`) or `CALIBRATION_STALL_TIMEOUT_MS` timeout, validate span `>= MIN_STEER_SPAN_DEG`, center to `Math.round((leftLimit + rightLimit) / 2)`, persist limits, and return to `READY`.
+`calibrateSteering()` SHALL require `state === 'READY'`, capture hub epoch, enter `CALIBRATING`, drive steer motor both ways at `STEER_CAL_SPEED` / `STEER_CAL_MAX_POWER` (respecting `steerPolarity`) until stall or `CALIBRATION_STALL_TIMEOUT_MS`, store ordered stops `leftLimit < rightLimit` (`span >= MIN_STEER_SPAN_DEG`), center, persist, set `isSteeringHomed()` `true`, and return `READY` (rejecting if epoch changed mid-run).
 
 #### Scenario: Successful steering calibration computes center and persists limits
 - **WHEN** `calibrateSteering()` detects left stall at `-110` and right stall at `+90`
-- **THEN** it computes `centerPos = -10`, commands `GoToAbsolutePosition` to `-10`, persists `{ leftLimit: -110, rightLimit: 90, centerPos: -10 }`, and transitions to `READY`
+- **THEN** it computes `centerPos = -10`, commands `GoToAbsolutePosition` to `-10`, persists `{ leftLimit: -110, rightLimit: 90, centerPos: -10 }`, sets `isSteeringHomed()` to `true`, and transitions to `READY`
+
+#### Scenario: Steering calibration rejects stale completion after profile reset or forget
+- **WHEN** `resetHubCalibration()`, `forgetHub()`, or a preset change advances the hub calibration epoch while `calibrateSteering()` is running
+- **THEN** steering calibration stops without persisting stale limits or setting `isSteeringHomed()` to `true`, and rejects
+
+#### Scenario: Steering calibration rejects while driving
+- **WHEN** `calibrateSteering()` is invoked while `getState() === 'DRIVING'`
+- **THEN** the call rejects without stopping the active drive or switching the watchdog away from drive telemetry
 
 #### Scenario: Steering calibration times out if no stall occurs
 - **WHEN** the steering motor fails to stall within `CALIBRATION_STALL_TIMEOUT_MS`
@@ -47,7 +59,11 @@ Upon `connect()`, `VehicleDriver` SHALL transition from `DISCONNECTED` through `
 - **THEN** calibration fails without overwriting stored limits and restores `READY` (or `EMERGENCY_STOP` on fault)
 
 ### Requirement: Speed calibration run
-`startSpeedCalRun()` SHALL bind to the active `tireDiameterMm`, enter `CALIBRATING`, drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `Math.abs(currentAngleDeg - startAngleDeg) >= targetDeg` (`SPEED_CAL_TARGET_METERS`), then stop. On drive stall (`|deg/s| < STALL_SPEED_DEG_S` for `STALL_HOLD_MS`) or `SPEED_CAL_TIMEOUT_MS` timeout, it SHALL stop the motor, abort without saving, reject, and return to `READY`.
+`startSpeedCalRun()` SHALL require `state === 'READY'`, bind to `tireDiameterMm`, enter `CALIBRATING`, drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `|currentAngleDeg - startAngleDeg| >= targetDeg` (`SPEED_CAL_TARGET_METERS`), then stop. On stall (`|deg/s| < STALL_SPEED_DEG_S` for `STALL_HOLD_MS`) or `SPEED_CAL_TIMEOUT_MS` timeout, it SHALL stop the motor, abort without saving, reject, and return to `READY`.
+
+#### Scenario: Speed calibration rejects while driving
+- **WHEN** `startSpeedCalRun()` is invoked while `getState() === 'DRIVING'`
+- **THEN** the call rejects without entering `CALIBRATING`
 
 #### Scenario: Either drive polarity stops at the target encoder displacement
 - **WHEN** the drive encoder moves by `+targetDeg` or `-targetDeg` (`targetDeg = Math.round((SPEED_CAL_TARGET_METERS / (Math.PI * tireDiameterMm / 1000)) * 360)`) from its starting angle during a speed calibration run
@@ -58,7 +74,7 @@ Upon `connect()`, `VehicleDriver` SHALL transition from `DISCONNECTED` through `
 - **THEN** the drive motor stops, calibration aborts without modifying `kCal`, the run rejects, and state returns to `READY`
 
 ### Requirement: Save or cancel empirical speed calibration
-`saveSpeedCal(measuredMeters)` SHALL reject without modifying `kCal` or exiting `CALIBRATING` if the run is incomplete, `measuredMeters` is not positive and finite, `tireDiameterMm` changed, or calibration was reset since `startSpeedCalRun()`; otherwise it SHALL persist `kCal = measuredMeters / theoreticalMeters` and return to `READY`. `cancelSpeedCal()` SHALL stop the motor and return to `READY`.
+`saveSpeedCal(measuredMeters)` SHALL require `state === 'CALIBRATING'`, an active connection, completed run, finite `measuredMeters > 0`, and matching `tireDiameterMm`/epoch, persisting `kCal` and returning `READY`; `emergencyStop()` and disconnect clear pending runs so stale saves cannot override safety states. `cancelSpeedCal()` returns `READY` only from active connected `CALIBRATING` (preserving `EMERGENCY_STOP` or `DISCONNECTED`).
 
 #### Scenario: Completed speed calibration run saves empirical kCal
 - **WHEN** `startSpeedCalRun()` completes its target encoder travel and `saveSpeedCal(1.08)` is called
@@ -76,9 +92,21 @@ Upon `connect()`, `VehicleDriver` SHALL transition from `DISCONNECTED` through `
 - **WHEN** `resetHubCalibration()` clears calibration after `startSpeedCalRun()` starts or completes (even with `tireDiameterMm` unchanged) and `saveSpeedCal(1.0)` is called
 - **THEN** `saveSpeedCal()` rejects without persisting a stale `kCal`
 
+#### Scenario: Save after forgetting hub is rejected even if profile is recreated
+- **WHEN** `forgetHub()` deletes the hub after `startSpeedCalRun()` starts or completes, the same `hubId` is recreated, and `saveSpeedCal(1.0)` is called
+- **THEN** `saveSpeedCal()` rejects without persisting a stale `kCal`
+
 #### Scenario: Canceling speed calibration restores READY without saving
-- **WHEN** `cancelSpeedCal()` is called during or after `startSpeedCalRun()` before saving
+- **WHEN** `cancelSpeedCal()` is called during or after `startSpeedCalRun()` while `getState() === 'CALIBRATING'` and BLE is connected
 - **THEN** motor power is cut to `0`, `kCal` is not modified, and state returns to `READY`
+
+#### Scenario: Canceling speed calibration after emergency stop or disconnect preserves safety state
+- **WHEN** `emergencyStop()` or BLE disconnect occurs after `startSpeedCalRun()`, and `cancelSpeedCal()` is subsequently called
+- **THEN** pending speed calibration state clears without modifying `kCal`, and `EMERGENCY_STOP` or `DISCONNECTED` is preserved without enabling drive commands
+
+#### Scenario: Stale speed save after emergency stop or disconnect is rejected
+- **WHEN** `startSpeedCalRun()` finishes, `emergencyStop()` or BLE disconnect occurs, and `saveSpeedCal(1.0)` is then called
+- **THEN** `saveSpeedCal()` rejects without modifying `kCal`, and `EMERGENCY_STOP` or `DISCONNECTED` remains active
 
 ### Requirement: Calibration control interlock
 While in `CALIBRATING`, `VehicleDriver` SHALL reject `setSpeed()`, `setSteering()`, and `brake()` calls so calibration routines retain exclusive actuator control.
@@ -88,15 +116,23 @@ While in `CALIBRATING`, `VehicleDriver` SHALL reject `setSpeed()`, `setSteering(
 - **THEN** the call rejects with an error and emits no teleop motor commands
 
 ### Requirement: Runtime calibrated steering control
-In `READY` or `DRIVING`, `setSteering(angleNorm)` SHALL reject if `leftLimit`, `rightLimit`, or `centerPos` is `null`; otherwise it SHALL clamp `angleNorm` to `[-1.0, +1.0]`, map around `centerPos` within `[leftLimit, rightLimit]` scaled by `steeringClampRatio`, and send `GoToAbsolutePosition` to the steer port.
+In `READY` or `DRIVING`, `setSteering(angleNorm)` SHALL reject unless `isSteeringHomed()` is `true` and `leftLimit`, `rightLimit`, and `centerPos` are non-null; otherwise it SHALL apply `signedNorm = clamp(angleNorm, -1.0, +1.0) * steerPolarity` around `centerPos` within `[leftLimit, rightLimit]` scaled by `steeringClampRatio`, and send `GoToAbsolutePosition`.
 
 #### Scenario: Uncalibrated steering rejects teleop steering
 - **WHEN** `setSteering(0.5)` is called while `calibration.centerPos === null`
 - **THEN** the call rejects and sends no steering command
 
+#### Scenario: Reconnected hub rejects steering until homed in current session
+- **WHEN** a hub reconnects with previously persisted `leftLimit`, `rightLimit`, and `centerPos` and `setSteering(0.5)` is called before `calibrateSteering()` runs in the new session
+- **THEN** the call rejects (`isSteeringHomed() === false`) and sends no steering command until session homing completes
+
 #### Scenario: Calibrated steering maps normalized input with clamp ratio
-- **WHEN** `leftLimit = -100`, `rightLimit = 100`, `centerPos = 0`, `steeringClampRatio = 0.9`, and `setSteering(1.0)` is called
+- **WHEN** `leftLimit = -100`, `rightLimit = 100`, `centerPos = 0`, `steeringClampRatio = 0.9`, `steerPolarity = 1`, and `setSteering(1.0)` is called
 - **THEN** the driver sends `GoToAbsolutePosition` for position `90` on `steerPort`
+
+#### Scenario: Negative steerPolarity homes ordered bounds and maps steering direction
+- **WHEN** `steerPolarity = -1`, homing stops at encoder `90` (left) and `-110` (right), and `setSteering(1.0)` is called with `steeringClampRatio = 1.0`
+- **THEN** calibration persists ordered bounds `{ leftLimit: -110, rightLimit: 90, centerPos: -10 }` and `setSteering(1.0)` commands `GoToAbsolutePosition` toward `-110` (physical right)
 
 ### Requirement: Runtime speed control
 In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ramp, compute `maxSpeedMps = (motorMaxRpm / 60) * Math.PI * (tireDiameterMm / 1000) * kCal`, map `targetMps` to clamped integer percentage `[-100, +100]` respecting `drivePolarity`, send `StartSpeed`, and set state to `DRIVING` when non-zero or `READY` when `0`.
@@ -121,7 +157,7 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 - **THEN** speed ramps down to `0.4` m/s, remains in `DRIVING`, and does not send hold-brake `StartPower(127)`
 
 ### Requirement: Telemetry heartbeat polling and watchdog
-While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port (drive port when `DRIVING`, active calibration port when `CALIBRATING`) via `PortValueRequest` at `WATCHDOG_POLL_HZ` and bound outbound `HubAdapter` writes to the remaining `WATCHDOG_TIMEOUT_MS` budget. Only monitored-port telemetry resets `WATCHDOG_TIMEOUT_MS`; timeout triggers `emergencyStop()`.
+While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port (drive port when `DRIVING`, active calibration port when `CALIBRATING`) via `PortValueRequest` at `WATCHDOG_POLL_HZ` and bound regular outbound `HubAdapter` writes to the remaining `WATCHDOG_TIMEOUT_MS` budget. Only monitored-port telemetry resets `WATCHDOG_TIMEOUT_MS`; timeout triggers `emergencyStop()`.
 
 #### Scenario: Telemetry silence triggers emergency stop
 - **WHEN** the driver is `DRIVING` or `CALIBRATING` and no telemetry from the monitored port arrives for `WATCHDOG_TIMEOUT_MS`
@@ -132,11 +168,15 @@ While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port 
 - **THEN** the watchdog timer resets and no spurious emergency stop occurs
 
 ### Requirement: Emergency stop and resume
-`emergencyStop()` from any state SHALL abort all active routines, send active hold-brake `StartPower(drivePort, 127)` and coast `StartPower(steerPort, 0)`, and enter `EMERGENCY_STOP`; `resetEmergencyStop()` SHALL return to `READY` only if BLE is connected and battery is not below `LOW_BATTERY_CUTOFF_PCT`.
+`emergencyStop()` from any state SHALL abort active routines, send drive hold-brake `StartPower(drivePort, 127)` and steer coast `StartPower(steerPort, 0)` using the full `GATT_WRITE_TIMEOUT_MS` per-write deadline (never an expired `0` ms watchdog budget), and enter `EMERGENCY_STOP`; `resetEmergencyStop()` returns to `READY` only if BLE is connected and battery >= `LOW_BATTERY_CUTOFF_PCT`.
 
 #### Scenario: Emergency stop halts motors immediately
 - **WHEN** `emergencyStop()` is invoked during driving or calibration
 - **THEN** active timers/routines abort, `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` are sent, and state becomes `EMERGENCY_STOP`
+
+#### Scenario: Watchdog-triggered emergency stop uses full write deadline
+- **WHEN** `WATCHDOG_TIMEOUT_MS` expires (`0` ms remaining watchdog budget) and triggers `emergencyStop()`
+- **THEN** drive hold-brake and steer coast writes each execute with the full `GATT_WRITE_TIMEOUT_MS` per-write deadline instead of failing immediately on a `0` ms budget
 
 #### Scenario: Resume blocked while disconnected or low battery
 - **WHEN** `resetEmergencyStop()` is called while BLE is disconnected or battery is below `LOW_BATTERY_CUTOFF_PCT`
@@ -150,7 +190,11 @@ When reported Hub Battery Level drops below `LOW_BATTERY_CUTOFF_PCT` while conne
 - **THEN** `emergencyStop()` fires immediately and subsequent `setSpeed()`, `setSteering()`, `calibrateSteering()`, and `resetEmergencyStop()` calls reject
 
 ### Requirement: Clean BLE disconnect handling
-Upon explicit `disconnect()` or unexpected `gattserverdisconnected`, `VehicleDriver` SHALL abort active operations, clear timers, reset speed state, and transition to `DISCONNECTED` so the user can reconnect directly; if disconnect was unexpected during `DRIVING` or `CALIBRATING`, it SHALL flag `hasUnexpectedDisconnect()` until the next `connect()` or `clearUnexpectedDisconnect()`.
+On explicit `disconnect()` while connected, `VehicleDriver` SHALL first send drive hold-brake `StartPower(drivePort, 127)` and steer coast `StartPower(steerPort, 0)` (bounded by `GATT_WRITE_TIMEOUT_MS`, ignoring link errors) before closing GATT and entering `DISCONNECTED`. Unexpected `gattserverdisconnected` SHALL clear active ops/timers and enter `DISCONNECTED` directly, flagging `hasUnexpectedDisconnect()` if `DRIVING`/`CALIBRATING`.
+
+#### Scenario: Explicit disconnect brakes drive and coasts steer before closing GATT
+- **WHEN** `disconnect()` is called while connected in `DRIVING` or `READY`
+- **THEN** active operations abort, `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` are sent before closing GATT, and state becomes `DISCONNECTED` with `hasUnexpectedDisconnect()` false
 
 #### Scenario: Unexpected BLE drop while driving allows direct reconnect
 - **WHEN** `gattserverdisconnected` fires while `DRIVING`

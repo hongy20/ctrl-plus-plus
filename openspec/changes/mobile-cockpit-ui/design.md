@@ -43,8 +43,8 @@ src/
    - *Rationale*: Native `<input type="range">` elements on mobile Android Chrome have small hit targets, trigger scroll/zoom heuristics, and frequently drop secondary thumb touches when two thumbs move simultaneously. Tracking `activePointerIdRef` per pad guarantees true independent multi-touch.
 
 2. **Latest-Value Command Coalescing in UI**
-   - *Decision*: Reuse a small `createLatestCoalescer` utility in UI hooks/components for continuous pointer drag and tilt `deviceorientation` events so at most one `setSpeed` or `setSteering` GATT write is in flight per channel, dropping intermediate stale values while always delivering the latest setpoint.
-   - *Rationale*: Prevents WebBLE GATT write queue congestion and lag spikes at 60–120 Hz touch/orientation event rates.
+   - *Decision*: Reuse a small `createLatestCoalescer` utility in UI hooks/components for continuous pointer drag and tilt `deviceorientation` events so at most one `setSpeed` or `setSteering` call is in flight per channel, dropping intermediate stale values while always delivering the latest setpoint.
+   - *Rationale*: Prevents WebBLE GATT write queue congestion and lag spikes at 60–120 Hz touch/orientation event rates, while `WebBleHubAdapter.send()` in `reset-and-core-driver` already serializes all outbound GATT writes across both channels in a single shared FIFO queue so concurrent two-thumb inputs never collide at GATT.
 
 3. **Always-Visible Brake Control in `DriveTab`**
    - *Decision*: Render the Tap-vs-Hold Brake button outside the `mode === 'touch'` branch so it remains accessible in both Touch and Tilt modes.
