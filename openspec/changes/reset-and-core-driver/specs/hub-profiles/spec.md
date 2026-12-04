@@ -22,7 +22,7 @@ When `getOrCreateHubProfile(hubId, advertisedName, setId?)` is called, the syste
 - **THEN** the system falls back to in-memory storage or re-seeds a valid profile without crashing
 
 ### Requirement: Calibration persistence
-When `saveHubCalibration(hubId, patch)` is called, the system SHALL merge `patch` with the stored calibration and validate the merged candidate (finite numbers, `kCal > 0`, and if all three steering values are non-null: `leftLimit < rightLimit` and `leftLimit <= centerPos <= rightLimit`) before persisting. Partial patches pass when valid; invalid candidates or missing `hubId` throw without writing.
+When `saveHubCalibration(hubId, patch, expectedEpoch?)` runs, the system SHALL execute atomically under a per-hub Web Lock (`navigator.locks` when available, synchronous fallback otherwise), reject if `expectedEpoch` does not match the current epoch, merge `patch` with stored calibration, and validate (`kCal > 0`, `leftLimit < rightLimit`, `leftLimit <= centerPos <= rightLimit`) before writing; invalid/missing hubs throw without persisting.
 
 #### Scenario: Saving steering and speed calibration merges fields
 - **WHEN** `saveHubCalibration("hub-1", { leftLimit: -90, rightLimit: 90, centerPos: 0 })` is followed by `saveHubCalibration("hub-1", { kCal: 1.08 })`
@@ -63,7 +63,7 @@ When the effective tire diameter changes without a preset switch, the system SHA
 - **THEN** the new diameter and `kCal: 1.0` remain persisted and saving the stale calibration run is rejected
 
 ### Requirement: Remembered hubs registry management
-The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` descending), `resetHubCalibration(hubId)` (restoring stock defaults, clearing calibration, keeping `name` and `ledColor`), and `forgetHub(hubId)` (deleting stored profile). `resetHubCalibration`, `forgetHub`, and preset/diameter changes SHALL rotate a unique calibration epoch token (`crypto.randomUUID()`) in `localStorage` (single-tab in-memory fallback) blocking stale steering/speed completions.
+The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` descending), `resetHubCalibration(hubId)` (restoring stock defaults, clearing calibration, keeping `name` and `ledColor`), and `forgetHub(hubId)` (deleting stored profile). `resetHubCalibration`, `forgetHub`, and preset/diameter changes SHALL rotate a unique epoch token (`crypto.randomUUID()`) under the per-hub Web Lock so cross-tab epoch check and calibration save cannot race.
 
 #### Scenario: Remembered hubs list is sorted most-recent first
 - **WHEN** multiple hubs exist in storage with distinct `lastConnectedAt` timestamps alongside a corrupt entry

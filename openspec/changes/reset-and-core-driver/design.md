@@ -31,7 +31,7 @@ src/
     ├── telemetry.ts      # LWP packet dispatch, port velocity/EMA, battery/temp state
     ├── watchdog.ts       # WatchdogTimer, HeartbeatPoller, AbortRegistry
     ├── calibration.ts    # Steering stall auto-homing & 2-step 1m speed cal (+ cancel)
-    ├── braking.ts        # Progressive deceleration ramp & hold-brake state transitions
+    ├── braking.ts        # Progressive deceleration ramp & electrical brake transitions
     └── vehicle-driver.ts # State machine coordinator & public API
 ```
 
@@ -42,28 +42,28 @@ src/
    - *Rationale*: LEGO LWP `0x45` notifications stop firing when a motor stalls against a mechanical steering stop (`STALL_HOLD_MS = 250`). A 200 ms timeout guarantees false `EMERGENCY_STOP` during normal steering calibration and suffers from Android WebBLE jitter.
    - *Alternative*: Disable the watchdog during calibration—rejected because a stalled/disconnected BLE link during motor drive still needs bounded supervision.
 
-2. **Emergency Stop Actuation: Hold-Brake Drive + Coast Steer**
-   - *Decision*: `emergencyStop()` sends `StartPower(drivePort, 127)` (active hold-brake) on drive and `StartPower(steerPort, 0)` (coast/float) on steering.
-   - *Rationale*: `StartPower(0)` on the drive motor lets a fast car roll freely into obstacles, while `StartPower(127)` on steering locks gears against mechanical stops. Splitting drive (brake) and steer (coast) achieves fast stopping without gear strain.
+2. **Emergency Stop Actuation: Electrical Brake Drive + Coast Steer**
+   - *Decision*: `emergencyStop()` sends `StartPower(drivePort, 127)` (LWP unregulated electrical **BRAKE**, motor leads shorted—not active `StartSpeed(0)` `HOLD POSITION`) on drive and `StartPower(steerPort, 0)` (coast/float) on steering.
+   - *Rationale*: `StartPower(0)` on drive lets a fast car roll freely into obstacles, while `StartPower(127)` on steering locks gears against mechanical stops, and `StartSpeed(0)` PID position hold fights external pushes on a stopped car. Splitting electrical brake on drive (`127`) and coast on steer (`0`) stops the car fast without gear strain.
 
 3. **Explicit Uncalibrated & Session-Homed Steering Guard**
    - *Decision*: `setSteering(angleNorm)` rejects unless `isSteeringHomed()` is `true` in the active connection session and `leftLimit`, `rightLimit`, and `centerPos` are non-null (`isSteeringHomed()` resets to `false` on every `connect()`/`disconnect()` and on `resetHubCalibration()` / preset change), rather than silently guessing `[-100, +100]` or trusting `POS` coordinates across hub power cycles.
    - *Rationale*: LEGO Control+ `POS` (Mode `0x02`, used by `GoToAbsolutePosition`) starts from `0` at whatever angle the steering motor rests when the hub powers on, and assembly gear meshing shifts limits; trusting prior-power-cycle `POS` limits can drive the rack into hard stops. Session homing takes ~1 second and guarantees exact physical alignment.
 
 4. **Derived Speed Calibration Target & Physics Model**
-   - *Decision*: Compute `targetDeg = Math.round((SPEED_CAL_TARGET_METERS / circumferenceM) * 360)` dynamically from `tireDiameterMm` (`~1600°` on 71.6 mm wheels) instead of hardcoding `3600°`, and parameterize `motorMaxRpm` on `VehicleProfile` (`380` RPM for `42124`, with `kCal` absorbing drivetrain gear ratio and floor slip).
-   - *Rationale*: Keeps the "1-meter calibration run" true across custom wheel diameters and ensures theoretical speed calculations match real vehicle physics.
+   - *Decision*: Parameterize `driveGearRatio` (`28 / 12` for `42124`) and `motorMaxRpm` (`380` RPM for `42124`) on `VehicleProfile`, computing `targetDeg = Math.round((SPEED_CAL_TARGET_METERS / circumferenceM) * 360 * driveGearRatio)` (`~3734°` on `42124`'s `71.6` mm wheels) and `maxSpeedMps = ((motorMaxRpm / 60) / driveGearRatio) * circumferenceM * kCal` (with `kCal` absorbing tire squash and floor slip).
+   - *Rationale*: Incorporating drivetrain reduction ensures the calibration run physically travels `~1.0` m on the floor across geared LEGO sets and aligns speed telemetry with real wheel speed.
 
 5. **Clean Disconnect Transition to `DISCONNECTED`**
-   - *Decision*: Explicit `disconnect()` while connected first sends drive hold-brake (`127`) + steer coast (`0`) (bounded by `GATT_WRITE_TIMEOUT_MS`, ignoring link errors) before closing GATT and entering `DISCONNECTED`; unexpected `gattserverdisconnected` transitions directly to `DISCONNECTED` (setting `unexpectedDisconnect` when triggered mid-drive/calibration) instead of trapping the driver in `EMERGENCY_STOP` while disconnected.
+   - *Decision*: Explicit `disconnect()` while connected first sends drive electrical brake (`127`) + steer coast (`0`) (bounded by `GATT_WRITE_TIMEOUT_MS`, ignoring link errors) before closing GATT and entering `DISCONNECTED`; unexpected `gattserverdisconnected` transitions directly to `DISCONNECTED` (setting `unexpectedDisconnect` when triggered mid-drive/calibration) instead of trapping the driver in `EMERGENCY_STOP` while disconnected.
    - *Rationale*: Explicit disconnects stop the car actively rather than letting it coast, whereas on unexpected link loss the browser cannot transmit any command anyway and `TechnicHub 88012` LWP v3 firmware cuts motor outputs on link-loss timeout. Landing in `DISCONNECTED` allows immediate reconnection with an alert; physical bench testing on `42124` (`TechnicHub 88012`) during implementation MUST verify out-of-range BLE link loss stops all motor outputs within `<= 2000` ms (failing the test if output persists past `2000` ms), and any future hub model added to `vehicle-catalog` MUST pass the same `<= 2000` ms link-loss stop criterion before inclusion.
 
 6. **Low-Battery Cutoff Latch**
    - *Decision*: Battery `< LOW_BATTERY_CUTOFF_PCT` (`10%`) enters `EMERGENCY_STOP` and blocks `resetEmergencyStop()` until battery recovers `>= 10%` or the hub disconnects.
 
-7. **Calibration Reset Epoch Tracking**
-   - *Decision*: `storage.ts` maintains a per-hub calibration epoch token (`crypto.randomUUID()`) persisted in `localStorage` (`ctrlpp:epoch:<hubId>`, synced via `storage` event listener and falling back to an in-memory map when `localStorage` is unavailable) that rotates on `resetHubCalibration()`, `forgetHub()`, and preset/diameter changes. `VehicleDriver` snapshots the token when starting calibration and verifies the current token immediately prior to persisting/homing.
-   - *Rationale*: Using unique random tokens eliminates concurrent read-modify-write integer increment races across tabs; a single WebBLE `BluetoothDevice` GATT session is inherently single-tab, so single-tab in-memory fallback when `localStorage` is blocked introduces no cross-tab drift.
+7. **Calibration Reset Epoch Tracking & Atomic Locking**
+   - *Decision*: `storage.ts` maintains a per-hub calibration epoch token (`crypto.randomUUID()`) persisted in `localStorage` (`ctrlpp:epoch:<hubId>`, synced via `storage` event listener and single-tab in-memory fallback) that rotates on `resetHubCalibration()`, `forgetHub()`, and preset/diameter changes. All storage mutations (`saveHubCalibration()`, `resetHubCalibration()`, `forgetHub()`, `updateHubParameters()`) and `VehicleDriver`'s atomic epoch-validation + save/homing commit serialize per hub using Web Locks (`navigator.locks?.request('ctrlpp:hub:' + hubId, ...)` when available, synchronous fallback otherwise).
+   - *Rationale*: Unique random tokens plus per-hub Web Locks make epoch check, persistence, and homing atomic across tabs while eliminating race windows between check and write. Single-tab in-memory fallback when `localStorage` is blocked introduces no cross-tab drift because a WebBLE GATT handle is single-tab.
 
 ## Risks / Trade-offs
 

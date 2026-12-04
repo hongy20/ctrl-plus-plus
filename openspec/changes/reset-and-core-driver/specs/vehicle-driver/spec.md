@@ -36,7 +36,7 @@ Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D` read-o
 - **THEN** the driver disconnects the adapter and returns to `DISCONNECTED`
 
 ### Requirement: Steering auto-homing calibration
-`calibrateSteering()` SHALL require `state === 'READY'`, capture hub epoch, enter `CALIBRATING`, drive steer motor both ways at `STEER_CAL_SPEED` / `STEER_CAL_MAX_POWER` (respecting `steerPolarity`) until stall or `CALIBRATION_STALL_TIMEOUT_MS`, store ordered stops `leftLimit < rightLimit` (`span >= MIN_STEER_SPAN_DEG`), center, persist, set `isSteeringHomed()` `true`, and return `READY` (rejecting if epoch changed mid-run).
+`calibrateSteering()` SHALL require `state === 'READY'`, capture hub epoch, enter `CALIBRATING`, drive steer motor both ways at `STEER_CAL_SPEED` / `STEER_CAL_MAX_POWER` until stall or `CALIBRATION_STALL_TIMEOUT_MS`, store ordered stops `leftLimit < rightLimit` (`span >= MIN_STEER_SPAN_DEG`), center, atomically validate epoch and persist limits under per-hub Web Lock, set `isSteeringHomed()` `true`, and return `READY`.
 
 #### Scenario: Successful steering calibration computes center and persists limits
 - **WHEN** `calibrateSteering()` detects left stall at `-110` and right stall at `+90`
@@ -59,14 +59,14 @@ Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D` read-o
 - **THEN** calibration fails without overwriting stored limits and restores `READY` (or `EMERGENCY_STOP` on fault)
 
 ### Requirement: Speed calibration run
-`startSpeedCalRun()` SHALL require `state === 'READY'`, bind to `tireDiameterMm`, enter `CALIBRATING`, drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `|currentAngleDeg - startAngleDeg| >= targetDeg` (`SPEED_CAL_TARGET_METERS`), then stop. On stall (`|deg/s| < STALL_SPEED_DEG_S` for `STALL_HOLD_MS`) or `SPEED_CAL_TIMEOUT_MS` timeout, it SHALL stop the motor, abort without saving, reject, and return to `READY`.
+`startSpeedCalRun()` SHALL require `state === 'READY'`, bind to `tireDiameterMm` and `driveGearRatio`, enter `CALIBRATING`, drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `|currentAngleDeg - startAngleDeg| >= targetDeg` (`SPEED_CAL_TARGET_METERS`), then stop. On stall (`|deg/s| < STALL_SPEED_DEG_S` for `STALL_HOLD_MS`) or `SPEED_CAL_TIMEOUT_MS`, it SHALL stop the motor, abort without saving, reject, and return `READY`.
 
 #### Scenario: Speed calibration rejects while driving
 - **WHEN** `startSpeedCalRun()` is invoked while `getState() === 'DRIVING'`
 - **THEN** the call rejects without entering `CALIBRATING`
 
 #### Scenario: Either drive polarity stops at the target encoder displacement
-- **WHEN** the drive encoder moves by `+targetDeg` or `-targetDeg` (`targetDeg = Math.round((SPEED_CAL_TARGET_METERS / (Math.PI * tireDiameterMm / 1000)) * 360)`) from its starting angle during a speed calibration run
+- **WHEN** the drive encoder moves by `+targetDeg` or `-targetDeg` (`targetDeg = Math.round((SPEED_CAL_TARGET_METERS / (Math.PI * tireDiameterMm / 1000)) * 360 * driveGearRatio)`) from its starting angle during a speed calibration run
 - **THEN** the drive motor stops in either case
 
 #### Scenario: Speed calibration aborts on drive stall or timeout
@@ -74,11 +74,11 @@ Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D` read-o
 - **THEN** the drive motor stops, calibration aborts without modifying `kCal`, the run rejects, and state returns to `READY`
 
 ### Requirement: Save or cancel empirical speed calibration
-`saveSpeedCal(measuredMeters)` SHALL require `state === 'CALIBRATING'`, an active connection, completed run, finite `measuredMeters > 0`, and matching `tireDiameterMm`/epoch, persisting `kCal` and returning `READY`; `emergencyStop()` and disconnect clear pending runs. `cancelSpeedCal()` SHALL abort the active run, clear its `SPEED_CAL_TIMEOUT_MS` timeout/callbacks (ignoring post-cancel callbacks), cut drive power if connected, and return `READY` only from connected `CALIBRATING`.
+`saveSpeedCal(measuredMeters)` SHALL require `state === 'CALIBRATING'`, active connection, completed run, finite `measuredMeters > 0`, and matching `tireDiameterMm`, atomically validating epoch and persisting `kCal` under per-hub Web Lock before returning `READY`; `emergencyStop()` and disconnect clear pending runs. `cancelSpeedCal()` aborts the run, clears its timeout/callbacks, cuts power if connected, and returns `READY` only from connected `CALIBRATING`.
 
 #### Scenario: Completed speed calibration run saves empirical kCal
 - **WHEN** `startSpeedCalRun()` completes its target encoder travel and `saveSpeedCal(1.08)` is called
-- **THEN** `kCal` is updated to `1.08 / theoreticalMeters`, persisted in the active `HubProfile`, and state returns to `READY`
+- **THEN** `kCal` is updated to `1.08 / theoreticalMeters` (`theoreticalMeters = (targetDeg / 360 / driveGearRatio) * Math.PI * (tireDiameterMm / 1000)`), persisted in the active `HubProfile`, and state returns to `READY`
 
 #### Scenario: Early save before run completion is rejected
 - **WHEN** `saveSpeedCal(1.0)` is called while `startSpeedCalRun()` is still in progress and has not reached `targetDeg`
@@ -139,7 +139,7 @@ In `READY` or `DRIVING`, `setSteering(angleNorm)` SHALL reject unless `isSteerin
 - **THEN** calibration persists ordered bounds `{ leftLimit: -110, rightLimit: 90, centerPos: -10 }` and `setSteering(1.0)` commands `GoToAbsolutePosition` toward `-110` (physical right)
 
 ### Requirement: Runtime speed control
-In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ramp, compute `maxSpeedMps = (motorMaxRpm / 60) * Math.PI * (tireDiameterMm / 1000) * kCal`, map `targetMps` to clamped integer percentage `[-100, +100]` respecting `drivePolarity`, send `StartSpeed`, and set state to `DRIVING` when non-zero or `READY` when `0`.
+In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ramp, compute `maxSpeedMps = ((motorMaxRpm / 60) / driveGearRatio) * Math.PI * (tireDiameterMm / 1000) * kCal`, map `targetMps` to integer `[-100, +100]` respecting `drivePolarity`, send `StartSpeed`, and set `DRIVING` (non-zero) or `READY` (`0`).
 
 #### Scenario: Non-zero speed enters DRIVING with polarity applied
 - **WHEN** `setSpeed(maxSpeedMps)` is called on a `42124` vehicle (`drivePolarity: -1`)
@@ -150,19 +150,23 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 - **THEN** any active brake interval is canceled, `StartSpeed(drivePort, 0)` is sent, and state becomes `READY`
 
 ### Requirement: Progressive braking for full stop and partial slowdown
-`brake(intensity?, targetSpeedMps = 0)` SHALL reject non-zero targets where `|targetSpeedMps| > |currentSpeedMps|` or direction opposes `currentSpeedMps`; otherwise it ramps toward `targetSpeedMps` at `BRAKE_TICK_HZ` with decel `clamp(intensity ?? defaultBrakeIntensity, 0.01, 1.0) * BRAKE_MAX_DECEL_MPS2`. At `targetSpeedMps === 0` and `|speed| < HOLD_BRAKE_SPEED_MPS`, it sends `StartPower(drivePort, 127)` and enters `READY`; non-zero targets stay in `DRIVING`.
+`brake(intensity?, targetSpeedMps = 0)` SHALL reject non-zero targets with `|targetSpeedMps| > |currentSpeedMps|` or opposing direction, returning `Promise<{ completed: boolean }>` (`{ completed: false }` if superseded/aborted). It ramps at `BRAKE_TICK_HZ` with decel `clamp(intensity ?? defaultBrakeIntensity, 0.01, 1.0) * BRAKE_MAX_DECEL_MPS2`, sending electrical brake `StartPower(drivePort, 127)` (`READY`) at `0` near `HOLD_BRAKE_SPEED_MPS` and resolving `{ completed: true }` on arrival.
 
-#### Scenario: Full progressive brake engages hold-brake near zero
+#### Scenario: Full progressive brake engages electrical brake near zero
 - **WHEN** `brake()` is called while driving at `1.0` m/s
-- **THEN** speed ramps down at `BRAKE_TICK_HZ` along `intensity * BRAKE_MAX_DECEL_MPS2` and sends `StartPower(drivePort, 127)` once below `HOLD_BRAKE_SPEED_MPS`, transitioning to `READY`
+- **THEN** speed ramps down at `BRAKE_TICK_HZ` along `intensity * BRAKE_MAX_DECEL_MPS2`, sends electrical brake `StartPower(drivePort, 127)` once below `HOLD_BRAKE_SPEED_MPS`, transitions to `READY`, and resolves `{ completed: true }`
 
 #### Scenario: Partial target brake slows smoothly without locking wheels
 - **WHEN** `brake(0.6, 0.4)` is called while driving at `1.0` m/s
-- **THEN** speed ramps down to `0.4` m/s, remains in `DRIVING`, and does not send hold-brake `StartPower(127)`
+- **THEN** speed ramps down to `0.4` m/s, remains in `DRIVING` without sending electrical brake `StartPower(127)`, and resolves `{ completed: true }`
 
 #### Scenario: Brake rejects targets that accelerate or reverse direction
 - **WHEN** driving at `1.0` m/s and `brake(0.6, 2.0)` or `brake(0.6, -0.5)` is called
 - **THEN** `brake()` rejects without changing target speed or sending motor commands
+
+#### Scenario: Superseded brake ramp resolves incomplete
+- **WHEN** an active `brake(0.6, 0.4)` ramp is superseded by `setSpeed(0.8)` or `emergencyStop()` before reaching `0.4` m/s
+- **THEN** the interrupted `brake()` promise resolves `{ completed: false }` rather than `{ completed: true }`
 
 ### Requirement: Telemetry heartbeat polling and watchdog
 While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port (drive port when `DRIVING`, active calibration port when `CALIBRATING`) via `PortValueRequest` at `WATCHDOG_POLL_HZ` and bound regular outbound `HubAdapter` writes to the remaining `WATCHDOG_TIMEOUT_MS` budget. Only monitored-port telemetry resets `WATCHDOG_TIMEOUT_MS`; timeout triggers `emergencyStop()`.
@@ -176,7 +180,7 @@ While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port 
 - **THEN** the watchdog timer resets and no spurious emergency stop occurs
 
 ### Requirement: Emergency stop and resume
-In `DISCONNECTED`, `emergencyStop()` SHALL clear local state/routines and preserve `DISCONNECTED` without GATT writes. In any other state, it SHALL synchronously latch `EMERGENCY_STOP` and abort active routines BEFORE starting/awaiting drive hold-brake (`127`) and steer coast (`0`) (rejecting concurrent motor/calibration commands while pending) using full `GATT_WRITE_TIMEOUT_MS`; `resetEmergencyStop()` returns `READY` only if connected and battery >= `LOW_BATTERY_CUTOFF_PCT`.
+In `DISCONNECTED`, `emergencyStop()` SHALL clear local state/routines and preserve `DISCONNECTED` without GATT writes. In any other state, it SHALL synchronously latch `EMERGENCY_STOP` and abort active routines BEFORE starting/awaiting drive electrical brake (`127`) and steer coast (`0`) (rejecting concurrent motor/calibration commands while pending) using full `GATT_WRITE_TIMEOUT_MS`; `resetEmergencyStop()` returns `READY` only if connected and battery >= `LOW_BATTERY_CUTOFF_PCT`.
 
 #### Scenario: Emergency stop while disconnected preserves DISCONNECTED without GATT writes
 - **WHEN** `emergencyStop()` is called while `getState() === 'DISCONNECTED'`
@@ -192,7 +196,7 @@ In `DISCONNECTED`, `emergencyStop()` SHALL clear local state/routines and preser
 
 #### Scenario: Watchdog-triggered emergency stop uses full write deadline when session is valid
 - **WHEN** `WATCHDOG_TIMEOUT_MS` expires (`0` ms remaining watchdog budget) while the GATT session is still valid/connected and triggers `emergencyStop()`
-- **THEN** drive hold-brake and steer coast writes each execute with the full `GATT_WRITE_TIMEOUT_MS` per-write deadline (whereas a simultaneous ordinary-write timeout invalidates GATT first and transitions to `DISCONNECTED` via link-loss cutoff without post-invalidation writes)
+- **THEN** drive electrical brake and steer coast writes each execute with the full `GATT_WRITE_TIMEOUT_MS` per-write deadline (whereas a simultaneous ordinary-write timeout invalidates GATT first and transitions to `DISCONNECTED` via link-loss cutoff without post-invalidation writes)
 
 #### Scenario: Resume blocked while disconnected or low battery
 - **WHEN** `resetEmergencyStop()` is called while BLE is disconnected or battery is below `LOW_BATTERY_CUTOFF_PCT`
@@ -206,7 +210,7 @@ When reported Hub Battery Level drops below `LOW_BATTERY_CUTOFF_PCT` while conne
 - **THEN** `emergencyStop()` fires immediately and subsequent `setSpeed()`, `setSteering()`, `calibrateSteering()`, and `resetEmergencyStop()` calls reject
 
 ### Requirement: Clean BLE disconnect handling
-On explicit `disconnect()` while connected, `VehicleDriver` SHALL synchronously latch a disconnecting interlock (rejecting motor/calibration calls until GATT closes) BEFORE sending emergency-priority hold-brake (`127`) and steer coast (`0`) (`GATT_WRITE_TIMEOUT_MS`, ignoring link errors) and entering `DISCONNECTED`. Unexpected `gattserverdisconnected` clears ops/timers and enters `DISCONNECTED`, setting `hasUnexpectedDisconnect()` if `DRIVING`/`CALIBRATING`.
+On explicit `disconnect()` while connected, `VehicleDriver` SHALL synchronously latch a disconnecting interlock (rejecting motor/calibration calls until GATT closes) BEFORE sending emergency-priority electrical brake (`127`) and steer coast (`0`) (`GATT_WRITE_TIMEOUT_MS`, ignoring link errors) and entering `DISCONNECTED`. Unexpected `gattserverdisconnected` clears ops/timers and enters `DISCONNECTED`, setting `hasUnexpectedDisconnect()` if `DRIVING`/`CALIBRATING`.
 
 #### Scenario: Explicit disconnect supersedes queued commands to brake drive and coast steer
 - **WHEN** `disconnect()` is called while connected in `DRIVING` or `READY` with ordinary motor commands queued

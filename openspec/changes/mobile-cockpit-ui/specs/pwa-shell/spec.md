@@ -48,7 +48,7 @@ When `visibilityState` becomes `'hidden'` or `pagehide` fires, the app SHALL inv
 
 #### Scenario: Backgrounding tab flushes full emergency stop within overall deadline
 - **WHEN** `visibilitychange` fires with `document.visibilityState === 'hidden'` or `pagehide` fires
-- **THEN** `driver.emergencyStop()` runs and flushes drive hold-brake and steer coast within the `1500` ms (`3 * GATT_WRITE_TIMEOUT_MS`) overall stop deadline before `driver.disconnect()` closes GATT
+- **THEN** `driver.emergencyStop()` runs and flushes drive electrical brake and steer coast within the `1500` ms (`3 * GATT_WRITE_TIMEOUT_MS`) overall stop deadline before `driver.disconnect()` closes GATT
 
 #### Scenario: Stop failure or overall deadline expiration still disconnects
 - **WHEN** `visibilitychange` (`'hidden'`) or `pagehide` fires and `driver.emergencyStop()` rejects or exceeds the `1500` ms overall stop deadline

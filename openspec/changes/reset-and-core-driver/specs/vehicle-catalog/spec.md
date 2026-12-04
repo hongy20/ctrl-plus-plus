@@ -7,18 +7,18 @@ Provides an immutable, read-only catalog of official LEGO Technic and Powered Up
 ## ADDED Requirements
 
 ### Requirement: Static official vehicle catalog lookup
-The system SHALL expose read-only lookup functions `listVehicleProfiles()` and `getVehicleProfile(setId?)` returning vehicle entries containing `setId`, `displayName`, `hubType`, `drivePort`, `drivePolarity` (`1` or `-1`), `steerPort`, `steerPolarity` (`1` or `-1`), `stockTireDiameterMm`, `motorMaxRpm`, `defaultSteeringClampRatio`, and `defaultBrakeIntensity`.
+The system SHALL expose read-only lookup functions `listVehicleProfiles()` and `getVehicleProfile(setId?)` returning vehicle entries containing `setId`, `displayName`, `hubType`, `drivePort`, `drivePolarity` (`1` or `-1`), `steerPort`, `steerPolarity` (`1` or `-1`), `stockTireDiameterMm`, `driveGearRatio`, `motorMaxRpm`, `defaultSteeringClampRatio`, and `defaultBrakeIntensity`.
 
 #### Scenario: Catalog returns immutable official entries
 - **WHEN** `listVehicleProfiles()` is called
 - **THEN** it returns a non-empty read-only array of official LEGO vehicle profiles with every required hardware and tuning field populated
 
 ### Requirement: Baseline 42124 Off-Road Buggy profile
-The catalog SHALL include set `"42124"` (`"Off-Road Buggy"`) configured for `TechnicHub 88012` with `drivePort: 0x00`, `drivePolarity: -1`, `steerPort: 0x01`, `steerPolarity: 1`, `stockTireDiameterMm: 71.6`, `motorMaxRpm: 380`, `defaultSteeringClampRatio: 0.9`, and `defaultBrakeIntensity: 0.6`.
+The catalog SHALL include set `"42124"` (`"Off-Road Buggy"`) configured for `TechnicHub 88012` with `drivePort: 0x00`, `drivePolarity: -1`, `steerPort: 0x01`, `steerPolarity: 1`, `stockTireDiameterMm: 71.6`, `driveGearRatio: 28 / 12`, `motorMaxRpm: 380`, `defaultSteeringClampRatio: 0.9`, and `defaultBrakeIntensity: 0.6`.
 
 #### Scenario: Explicit lookup for 42124 returns exact hardware baseline
 - **WHEN** `getVehicleProfile("42124")` is called
-- **THEN** it returns the `"42124"` Off-Road Buggy profile with Port A CCW drive (`0x00`, `-1`), Port B steer (`0x01`, `1`), `71.6` mm tire diameter, `380` max RPM, `0.9` steering clamp, and `0.6` brake intensity
+- **THEN** it returns the `"42124"` Off-Road Buggy profile with Port A CCW drive (`0x00`, `-1`), Port B steer (`0x01`, `1`), `71.6` mm tire diameter, `28 / 12` drive gear ratio, `380` max RPM, `0.9` steering clamp, and `0.6` brake intensity
 
 ### Requirement: Default vehicle profile fallback
 When `getVehicleProfile()` is called with no `setId` or an unknown `setId`, the system SHALL return the `"42124"` Off-Road Buggy profile.

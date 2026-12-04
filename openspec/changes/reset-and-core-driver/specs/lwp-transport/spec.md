@@ -29,10 +29,10 @@ Defines the LEGO Wireless Protocol v3 binary codec, Web Bluetooth GATT transport
 - **THEN** the second GATT characteristic write does not begin until the first write resolves or rejects
 
 ### Requirement: Emergency brake priority
-For writes marked as emergency-stop commands (drive hold-brake and steer coast), the codec SHALL encode LWP immediate-execution startup flags (`0x11` on `0x81` `StartPower`), and the adapter SHALL reject all superseded ordinary pending motor commands (both drive and steering) and write the emergency commands ahead of remaining ordinary traffic once the active write settles.
+For writes marked as emergency-stop commands (drive electrical brake `StartPower(drivePort, 127)` and steer coast `StartPower(steerPort, 0)`), the codec SHALL encode LWP immediate-execution startup flags (`0x11` on `0x81` `StartPower`), and the adapter SHALL reject all superseded ordinary pending motor commands (both drive and steering) and write the emergency commands ahead of remaining ordinary traffic once the active write settles.
 
 #### Scenario: Emergency stop encodes immediate-execution flags and supersedes queued writes
-- **WHEN** emergency-stop writes (drive hold-brake and steer coast) are submitted while a GATT write is active and ordinary drive and steering commands are queued
+- **WHEN** emergency-stop writes (drive electrical brake and steer coast) are submitted while a GATT write is active and ordinary drive and steering commands are queued
 - **THEN** the superseded drive and steering sends reject without reaching GATT, both emergency packets encode LWP immediate-execution startup byte `0x11`, and they execute next once the active write settles
 
 ### Requirement: GATT write timeout recovery
@@ -43,11 +43,11 @@ For writes marked as emergency-stop commands (drive hold-brake and steer coast),
 - **THEN** session invalidation and GATT disconnect win at `1000` ms, active/queued sends reject without replay, and `VehicleDriver` enters `DISCONNECTED` (relying on Hub link-loss cutoff) without attempting writes on the dead session
 
 #### Scenario: Emergency-stop writes retain full GATT_WRITE_TIMEOUT_MS on a valid connected session
-- **WHEN** `WATCHDOG_TIMEOUT_MS` expires (`0` ms remaining watchdog budget) while the GATT session is still valid/connected and `emergencyStop()` submits drive hold-brake and steer coast writes
+- **WHEN** `WATCHDOG_TIMEOUT_MS` expires (`0` ms remaining watchdog budget) while the GATT session is still valid/connected and `emergencyStop()` submits drive electrical brake and steer coast writes
 - **THEN** those emergency-stop writes do not reject immediately on a `0` ms budget and each executes with the full `GATT_WRITE_TIMEOUT_MS` (`500` ms) deadline
 
 #### Scenario: Rejected emergency-stop write invalidates session and disconnects GATT
-- **WHEN** an emergency-stop drive hold-brake or steer coast write rejects at GATT while the adapter is connected
+- **WHEN** an emergency-stop drive electrical brake or steer coast write rejects at GATT while the adapter is connected
 - **THEN** pending sends reject, the adapter invalidates the session and disconnects GATT so Hub link-loss cutoff halts motor output, and `VehicleDriver` transitions to `DISCONNECTED`
 
 ### Requirement: Volatile-only hardware safety invariant
