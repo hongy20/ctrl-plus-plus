@@ -59,11 +59,15 @@ Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D` read-o
 - **THEN** calibration fails without overwriting stored limits and restores `READY` (or `EMERGENCY_STOP` on fault)
 
 ### Requirement: Speed calibration run
-`startSpeedCalRun()` SHALL require `state === 'READY'`, bind to `tireDiameterMm` and `driveGearRatio`, enter `CALIBRATING`, drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `|currentAngleDeg - startAngleDeg| >= targetDeg` (`SPEED_CAL_TARGET_METERS`), then stop. On stall (`|deg/s| < STALL_SPEED_DEG_S` for `STALL_HOLD_MS`) or `SPEED_CAL_TIMEOUT_MS`, it SHALL stop the motor, abort without saving, reject, and return `READY`.
+`startSpeedCalRun()` SHALL require `state === 'READY'`, bind `tireDiameterMm`/`driveGearRatio`, reject before driving if `targetDeg < 1`, enter `CALIBRATING`, and drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `|currentAngleDeg - startAngleDeg| >= targetDeg` (`SPEED_CAL_TARGET_METERS`), then stop. On stall (`|deg/s| < STALL_SPEED_DEG_S` for `STALL_HOLD_MS`) or `SPEED_CAL_TIMEOUT_MS`, it SHALL stop, abort without saving, reject, and return `READY`.
 
 #### Scenario: Speed calibration rejects while driving
 - **WHEN** `startSpeedCalRun()` is invoked while `getState() === 'DRIVING'`
 - **THEN** the call rejects without entering `CALIBRATING`
+
+#### Scenario: Non-positive computed calibration target rejects before driving
+- **WHEN** `startSpeedCalRun()` computes `targetDeg < 1` (e.g. from an extreme `tireDiameterMm`)
+- **THEN** the call rejects before starting the drive motor, state remains `READY`, and no motor command is sent
 
 #### Scenario: Either drive polarity stops at the target encoder displacement
 - **WHEN** the drive encoder moves by `+targetDeg` or `-targetDeg` (`targetDeg = Math.round((SPEED_CAL_TARGET_METERS / (Math.PI * tireDiameterMm / 1000)) * 360 * driveGearRatio)`) from its starting angle during a speed calibration run
@@ -150,7 +154,7 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 - **THEN** any active brake interval is canceled, `StartSpeed(drivePort, 0)` is sent, and state becomes `READY`
 
 ### Requirement: Progressive braking for full stop and partial slowdown
-`brake(intensity?, targetSpeedMps = 0)` SHALL reject non-zero targets with `|targetSpeedMps| > |currentSpeedMps|` or opposing direction, returning `Promise<{ completed: boolean }>` (`{ completed: false }` if superseded/aborted). It ramps at `BRAKE_TICK_HZ` with decel `clamp(intensity ?? defaultBrakeIntensity, 0.01, 1.0) * BRAKE_MAX_DECEL_MPS2`, sending electrical brake `StartPower(drivePort, 127)` (`READY`) at `0` near `HOLD_BRAKE_SPEED_MPS` and resolving `{ completed: true }` on arrival.
+`brake(intensity?, targetSpeedMps = 0)` SHALL reject non-zero targets exceeding `max(|current|, |commanded|)` or opposing direction, supersede active `brake()` (`{ completed: false }`), and resolve `{ completed: true }` on completion. If `|current| <= |targetSpeedMps|`, it clamps to `current` without accelerating; else it ramps at `BRAKE_TICK_HZ` (`[0.01, 1.0]` intensity * `BRAKE_MAX_DECEL_MPS2`), sending `StartPower(drivePort, 127)` (`READY`) at `0` below `HOLD_BRAKE_SPEED_MPS`.
 
 #### Scenario: Full progressive brake engages electrical brake near zero
 - **WHEN** `brake()` is called while driving at `1.0` m/s
@@ -160,12 +164,16 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 - **WHEN** `brake(0.6, 0.4)` is called while driving at `1.0` m/s
 - **THEN** speed ramps down to `0.4` m/s, remains in `DRIVING` without sending electrical brake `StartPower(127)`, and resolves `{ completed: true }`
 
+#### Scenario: Partial brake while accelerating clamps safely without accelerating
+- **WHEN** active commanded speed is `1.0` m/s while live `currentSpeedMps` is `0.2` m/s and `brake(0.6, 0.8)` is called
+- **THEN** the call is accepted (not rejected), clamps commanded speed to `0.2` m/s without accelerating (or engages electrical brake / `READY` if `|current| < HOLD_BRAKE_SPEED_MPS`), and resolves `{ completed: true }`
+
 #### Scenario: Brake rejects targets that accelerate or reverse direction
 - **WHEN** driving at `1.0` m/s and `brake(0.6, 2.0)` or `brake(0.6, -0.5)` is called
 - **THEN** `brake()` rejects without changing target speed or sending motor commands
 
 #### Scenario: Superseded brake ramp resolves incomplete
-- **WHEN** an active `brake(0.6, 0.4)` ramp is superseded by `setSpeed(0.8)` or `emergencyStop()` before reaching `0.4` m/s
+- **WHEN** an active `brake(0.6, 0.4)` ramp is superseded by a newer `brake()`, `setSpeed(0.8)`, or `emergencyStop()` before reaching `0.4` m/s
 - **THEN** the interrupted `brake()` promise resolves `{ completed: false }` rather than `{ completed: true }`
 
 ### Requirement: Telemetry heartbeat polling and watchdog

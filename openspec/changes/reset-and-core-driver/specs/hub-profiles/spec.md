@@ -19,14 +19,18 @@ Manages per-hub persistent configuration in browser `localStorage`, combining of
 
 #### Scenario: Storage unavailable or corrupt falls back gracefully
 - **WHEN** `localStorage` throws or contains malformed JSON for a `hubId`
-- **THEN** malformed entries re-seed a valid profile without crashing; when `localStorage` is unavailable, profiles fall back to tab-local in-memory storage (no cross-tab persistence), and epoch rotations still broadcast over `BroadcastChannel` when supported so peer tabs invalidate active calibrations for that `hubId` (if neither `localStorage` nor `BroadcastChannel` is available, epoch tracking is strictly single-tab)
+- **THEN** malformed entries re-seed a valid profile without crashing; when `localStorage` is unavailable, profiles are strictly tab-local in-memory only (no cross-tab persistence or cross-tab atomic epoch enforcement), while `BroadcastChannel` (when supported) still provides best-effort invalidation of active calibrations across open tabs (or strictly single-tab epoch tracking if unavailable)
 
 ### Requirement: Calibration persistence
-When `saveHubCalibration(hubId, patch, expectedEpoch?)` runs, it SHALL serialize under the per-hub lock (`navigator.locks` across tabs; single-context mutex otherwise), reject if `expectedEpoch` differs from current epoch, merge `patch`, and validate finite numbers (`Number.isFinite(kCal) && kCal > 0`, finite limits with `leftLimit < rightLimit` and `leftLimit <= centerPos <= rightLimit`) before writing; invalid/missing hubs throw without persisting.
+When `saveHubCalibration(hubId, patch, expectedEpoch?)` runs, it SHALL serialize under the per-hub lock (`navigator.locks` across tabs; single-context mutex otherwise), reject if `expectedEpoch` differs from current epoch, merge `patch`, and validate finite `kCal > 0` plus steering fields being either all `null` or all finite with `leftLimit < rightLimit` and `leftLimit <= centerPos <= rightLimit`; invalid/missing hubs throw without persisting.
 
 #### Scenario: Saving steering and speed calibration merges fields
 - **WHEN** `saveHubCalibration("hub-1", { leftLimit: -90, rightLimit: 90, centerPos: 0 })` is followed by `saveHubCalibration("hub-1", { kCal: 1.08 })`
 - **THEN** the persisted profile retains both the steering limits/center and `kCal: 1.08`
+
+#### Scenario: Speed calibration saves on a fresh profile with null steering limits
+- **WHEN** `saveHubCalibration("hub-1", { kCal: 1.05 })` is called on a fresh profile whose `leftLimit`, `rightLimit`, and `centerPos` are all `null`
+- **THEN** validation succeeds, `kCal: 1.05` is persisted, and the steering limits remain `null`
 
 #### Scenario: Non-finite kCal is rejected
 - **WHEN** `saveHubCalibration("hub-1", { kCal: Infinity })` or `{ kCal: NaN }` is called
@@ -67,7 +71,7 @@ When the effective tire diameter changes without a preset switch, the system SHA
 - **THEN** the new diameter and `kCal: 1.0` remain persisted and saving the stale calibration run is rejected
 
 ### Requirement: Remembered hubs registry management
-The system SHALL provide `listRememberedHubs()` (newest `lastConnectedAt` first), `resetHubCalibration(hubId)` (stock defaults, clear calibration, keep `name`/`ledColor`), and `forgetHub(hubId)`. Reset, forget, and preset/diameter updates SHALL rotate a `crypto.randomUUID()` epoch under the per-hub lock and broadcast it via `BroadcastChannel` when available (scoping epochs tab-locally if both `localStorage` and `BroadcastChannel` are unavailable).
+The system SHALL provide `listRememberedHubs()` (newest `lastConnectedAt` first), `resetHubCalibration(hubId)` (stock defaults, clear calibration, keep `name`/`ledColor`), and `forgetHub(hubId)`. Reset, forget, and preset/diameter updates SHALL rotate a `crypto.randomUUID()` epoch under the per-hub lock and broadcast it via `BroadcastChannel` (best-effort across tabs without `localStorage`, or single-tab if both are unavailable).
 
 #### Scenario: Remembered hubs list is sorted most-recent first
 - **WHEN** multiple hubs exist in storage with distinct `lastConnectedAt` timestamps alongside a corrupt entry

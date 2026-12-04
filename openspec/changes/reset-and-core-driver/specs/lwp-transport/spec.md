@@ -36,7 +36,11 @@ For writes marked as emergency-stop commands (drive electrical brake `StartPower
 - **THEN** the superseded drive and steering sends reject without reaching GATT, both emergency packets encode LWP immediate-execution startup byte `0x11`, and they execute next once the active write settles
 
 ### Requirement: GATT write timeout recovery
-`WebBleHubAdapter` SHALL cap ordinary writes at `min(GATT_WRITE_TIMEOUT_MS = 500, remaining WATCHDOG_TIMEOUT_MS budget)`, while emergency-stop writes on a valid session get full `GATT_WRITE_TIMEOUT_MS`. On write expiration (including coinciding with `WATCHDOG_TIMEOUT_MS`) or rejected emergency-stop write while connected, it SHALL reject active/pending sends, invalidate the session, and disconnect GATT (entering `DISCONNECTED` via link-loss cutoff) without replay.
+`WebBleHubAdapter` SHALL bound ordinary writes by `GATT_WRITE_TIMEOUT_MS = 500` when no watchdog is armed, or `min(GATT_WRITE_TIMEOUT_MS, remaining WATCHDOG_TIMEOUT_MS budget)` when armed; emergency-stop writes on a valid session get full `GATT_WRITE_TIMEOUT_MS`. On timeout or rejected emergency-stop write while connected, it SHALL reject active/pending sends, invalidate the session, and disconnect GATT (`DISCONNECTED`) without replay.
+
+#### Scenario: Ordinary writes without an armed watchdog use full GATT_WRITE_TIMEOUT_MS
+- **WHEN** an ordinary GATT write runs during the connection handshake or in `READY` while the watchdog is not armed
+- **THEN** the write uses the full `GATT_WRITE_TIMEOUT_MS` (`500` ms) deadline rather than treating the absent watchdog budget as `0` ms
 
 #### Scenario: Ordinary write timeout coinciding with watchdog expiry invalidates session first
 - **WHEN** telemetry last arrived at `0` ms, an ordinary write starts at `900` ms with `100` ms remaining watchdog budget, and stalls past `1000` ms when `WATCHDOG_TIMEOUT_MS` also expires
