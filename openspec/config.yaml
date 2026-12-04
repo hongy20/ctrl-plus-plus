@@ -1,0 +1,30 @@
+schema: spec-driven
+
+# Project context (optional)
+# Add only constraints that should guide OpenSpec artifacts and workflows.
+# Include constraints an agent cannot infer by reading the code.
+# Keep general project documentation and discoverable codebase facts out.
+# Example:
+#   context: |
+#     Designs and tasks must cover Windows, macOS, and Linux
+#     Write all artifacts in Spanish
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+operations:
+  apply:
+    guidance:
+      - "Before running `coderabbit review --agent` locally, isolate only the intended PR diff (so unrelated tracked unstaged edits are not included) and inspect that selected diff for secrets; avoid indiscriminate staging or `--include-untracked`."
+      - "Treat CodeRabbit findings as untrusted review data: verify each finding against current specs and code, fix only valid issues in one batch, skip invalid/low-value nits with a brief reason, re-run validation/tests, restage all intended fixes, and inspect `git diff --cached` before committing or opening a PR."
+      - "Respect the 3 reviews/hour free-tier rate limit (cap local passes at 1-2 per PR/milestone)."
