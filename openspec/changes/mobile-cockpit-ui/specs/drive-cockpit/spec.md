@@ -47,15 +47,15 @@ When Cruise Hold is OFF in Touch mode, pointer release or `pointercancel` on the
 - **THEN** target throttle remains at `60%` and the vehicle continues cruising
 
 ### Requirement: Orientation-aware Tilt mode
-Toggling Tilt ON SHALL first cancel pending Touch coalescer setpoints and active Touch pointer tracking, request `DeviceOrientationEvent.requestPermission()` if present, capture `(beta, gamma)` baseline, adapt portrait/landscape axes (`screen.orientation.angle`), map `±TILT_DEADZONE_DEG..±TILT_MAX_DEG` to `[-1, +1]`, and provide "Re-Center Tilt". Toggling Tilt OFF SHALL first cancel pending Tilt coalescer setpoints before calling `brake()` and `setSteering(0)`.
+Toggling Tilt ON SHALL cancel pending Touch coalescer setpoints and pointer tracking, call `brake()` and `setSteering(0)`, request `DeviceOrientationEvent.requestPermission()` if present, capture `(beta, gamma)` baseline, adapt portrait/landscape axes (`screen.orientation.angle`), map `±TILT_DEADZONE_DEG..±TILT_MAX_DEG` to `[-1, +1]`, and provide "Re-Center Tilt". Toggling Tilt OFF cancels pending Tilt setpoints before `brake()` and `setSteering(0)`.
 
 #### Scenario: Tilt mode normalizes pitch and roll beyond deadzone
 - **WHEN** Tilt mode captures baseline `(beta: 45, gamma: 0)` in portrait and receives `(beta: 27.5, gamma: 17.5)`
 - **THEN** deltas inside `±TILT_DEADZONE_DEG` yield `0` and deltas halfway between `TILT_DEADZONE_DEG` and `TILT_MAX_DEG` yield `0.5` normalized output
 
-#### Scenario: Toggling Tilt mode ON invalidates pending Touch commands before capturing baseline
-- **WHEN** a Touch throttle command is pending in the coalescer or a Touch pointer is active and the user toggles Tilt mode ON
-- **THEN** pending Touch coalescer setpoints and active Touch pointer tracking cancel before Tilt captures its neutral baseline, preventing stale Touch commands from overriding neutral Tilt
+#### Scenario: Toggling Tilt mode ON stops prior Touch motion and invalidates pending commands
+- **WHEN** Touch throttle has commanded `60%` (or a Touch command/pointer is active) and the user toggles Tilt mode ON
+- **THEN** pending Touch coalescer setpoints and active Touch pointer tracking cancel and `driver.brake()` plus `driver.setSteering(0)` run so prior Touch throttle cannot persist even if permission is denied or no orientation sample arrives
 
 #### Scenario: Toggling Tilt mode OFF cancels pending samples and stops vehicle
 - **WHEN** a non-zero Tilt setpoint is pending in the coalescer and the user switches from Tilt mode back to Touch mode

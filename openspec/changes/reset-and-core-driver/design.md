@@ -62,7 +62,7 @@ src/
    - *Decision*: Battery `< LOW_BATTERY_CUTOFF_PCT` (`10%`) enters `EMERGENCY_STOP` and blocks `resetEmergencyStop()` until battery recovers `>= 10%` or the hub disconnects.
 
 7. **Calibration Reset Epoch Tracking**
-   - *Decision*: `storage.ts` maintains a process-lifetime monotonic in-memory calibration epoch per `hubId` that survives `forgetHub()` deletion (incremented on `resetHubCalibration()`, `forgetHub()`, and preset/diameter changes) so `VehicleDriver` detects resets or deletions and rejects stale `calibrateSteering()` completions and `saveSpeedCal()` saves even when `tireDiameterMm` remains unchanged or the profile is recreated under the same `hubId`.
+   - *Decision*: `storage.ts` maintains a monotonic per-hub calibration epoch persisted in `localStorage` (`ctrlpp:epoch:<hubId>`, falling back to in-memory storage when `localStorage` is unavailable) that survives `forgetHub()` deletion (incremented on `resetHubCalibration()`, `forgetHub()`, and preset/diameter changes) so `VehicleDriver` detects resets or deletions—including from other browser tabs—and rejects stale `calibrateSteering()` completions and `saveSpeedCal()` saves even when `tireDiameterMm` remains unchanged or the profile is recreated under the same `hubId`.
 
 ## Risks / Trade-offs
 

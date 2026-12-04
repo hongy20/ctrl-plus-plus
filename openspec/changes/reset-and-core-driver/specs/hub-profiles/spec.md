@@ -63,7 +63,7 @@ When the effective tire diameter changes without a preset switch, the system SHA
 - **THEN** the new diameter and `kCal: 1.0` remain persisted and saving the stale calibration run is rejected
 
 ### Requirement: Remembered hubs registry management
-The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` descending), `resetHubCalibration(hubId)` (restoring stock defaults, clearing calibration, keeping `name` and `ledColor`), and `forgetHub(hubId)` (deleting stored profile). `resetHubCalibration`, `forgetHub`, and preset changes SHALL advance a process-lifetime monotonic calibration epoch blocking stale steering and speed calibration completions.
+The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` descending), `resetHubCalibration(hubId)` (restoring stock defaults, clearing calibration, keeping `name` and `ledColor`), and `forgetHub(hubId)` (deleting stored profile). `resetHubCalibration`, `forgetHub`, and preset/diameter changes SHALL advance a monotonic per-hub calibration epoch persisted in `localStorage` (with in-memory fallback) blocking stale steering/speed completions across tabs.
 
 #### Scenario: Remembered hubs list is sorted most-recent first
 - **WHEN** multiple hubs exist in storage with distinct `lastConnectedAt` timestamps alongside a corrupt entry
@@ -78,8 +78,8 @@ The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` des
 - **THEN** saving the stale run's `kCal` is rejected until a new speed calibration run completes
 
 #### Scenario: Forgetting a hub prevents a prior speed run from saving to a recreated profile
-- **WHEN** a speed calibration run starts or completes for `"hub-1"`, `forgetHub("hub-1")` deletes the profile, a new profile is created under `"hub-1"`, and `saveSpeedCal()` is attempted for that old run
-- **THEN** saving the stale run's `kCal` is rejected because the process-lifetime calibration epoch advanced on deletion
+- **WHEN** a speed calibration run starts or completes for `"hub-1"`, `forgetHub("hub-1")` deletes the profile (even from another tab), a new profile is created under `"hub-1"`, and `saveSpeedCal()` is attempted for that old run
+- **THEN** saving the stale run's `kCal` is rejected because the persisted calibration epoch advanced on deletion
 
 #### Scenario: Profile reset or forget invalidates an active steering calibration run
 - **WHEN** `resetHubCalibration("hub-1")`, `forgetHub("hub-1")`, or a preset change occurs while steering calibration is running

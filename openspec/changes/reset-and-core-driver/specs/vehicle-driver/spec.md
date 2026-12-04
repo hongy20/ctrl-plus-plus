@@ -150,7 +150,7 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 - **THEN** any active brake interval is canceled, `StartSpeed(drivePort, 0)` is sent, and state becomes `READY`
 
 ### Requirement: Progressive braking for full stop and partial slowdown
-`brake(intensity?, targetSpeedMps = 0)` SHALL ramp speed from current speed toward `targetSpeedMps` at `BRAKE_TICK_HZ` using deceleration `clamp(intensity ?? defaultBrakeIntensity, 0.01, 1.0) * BRAKE_MAX_DECEL_MPS2`; when `targetSpeedMps === 0` and `|speed| < HOLD_BRAKE_SPEED_MPS`, it SHALL send hold-brake `StartPower(drivePort, 127)` and enter `READY`, whereas when `targetSpeedMps !== 0` it SHALL ramp to `targetSpeedMps` and remain in `DRIVING`.
+`brake(intensity?, targetSpeedMps = 0)` SHALL reject non-zero targets where `|targetSpeedMps| > |currentSpeedMps|` or direction opposes `currentSpeedMps`; otherwise it ramps toward `targetSpeedMps` at `BRAKE_TICK_HZ` with decel `clamp(intensity ?? defaultBrakeIntensity, 0.01, 1.0) * BRAKE_MAX_DECEL_MPS2`. At `targetSpeedMps === 0` and `|speed| < HOLD_BRAKE_SPEED_MPS`, it sends `StartPower(drivePort, 127)` and enters `READY`; non-zero targets stay in `DRIVING`.
 
 #### Scenario: Full progressive brake engages hold-brake near zero
 - **WHEN** `brake()` is called while driving at `1.0` m/s
@@ -159,6 +159,10 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 #### Scenario: Partial target brake slows smoothly without locking wheels
 - **WHEN** `brake(0.6, 0.4)` is called while driving at `1.0` m/s
 - **THEN** speed ramps down to `0.4` m/s, remains in `DRIVING`, and does not send hold-brake `StartPower(127)`
+
+#### Scenario: Brake rejects targets that accelerate or reverse direction
+- **WHEN** driving at `1.0` m/s and `brake(0.6, 2.0)` or `brake(0.6, -0.5)` is called
+- **THEN** `brake()` rejects without changing target speed or sending motor commands
 
 ### Requirement: Telemetry heartbeat polling and watchdog
 While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port (drive port when `DRIVING`, active calibration port when `CALIBRATING`) via `PortValueRequest` at `WATCHDOG_POLL_HZ` and bound regular outbound `HubAdapter` writes to the remaining `WATCHDOG_TIMEOUT_MS` budget. Only monitored-port telemetry resets `WATCHDOG_TIMEOUT_MS`; timeout triggers `emergencyStop()`.
@@ -202,11 +206,15 @@ When reported Hub Battery Level drops below `LOW_BATTERY_CUTOFF_PCT` while conne
 - **THEN** `emergencyStop()` fires immediately and subsequent `setSpeed()`, `setSteering()`, `calibrateSteering()`, and `resetEmergencyStop()` calls reject
 
 ### Requirement: Clean BLE disconnect handling
-On explicit `disconnect()` while connected, `VehicleDriver` SHALL first issue drive hold-brake (`127`) and steer coast (`0`) with emergency priority (superseding queued ordinary motor commands, bounded by `GATT_WRITE_TIMEOUT_MS`, ignoring link errors) before closing GATT and entering `DISCONNECTED`. Unexpected `gattserverdisconnected` SHALL clear ops/timers and enter `DISCONNECTED` directly, flagging `hasUnexpectedDisconnect()` if `DRIVING`/`CALIBRATING`.
+On explicit `disconnect()` while connected, `VehicleDriver` SHALL synchronously latch a disconnecting interlock (rejecting motor/calibration calls until GATT closes) BEFORE sending emergency-priority hold-brake (`127`) and steer coast (`0`) (`GATT_WRITE_TIMEOUT_MS`, ignoring link errors) and entering `DISCONNECTED`. Unexpected `gattserverdisconnected` clears ops/timers and enters `DISCONNECTED`, setting `hasUnexpectedDisconnect()` if `DRIVING`/`CALIBRATING`.
 
 #### Scenario: Explicit disconnect supersedes queued commands to brake drive and coast steer
 - **WHEN** `disconnect()` is called while connected in `DRIVING` or `READY` with ordinary motor commands queued
 - **THEN** active operations abort, queued ordinary motor writes are superseded, `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` run before closing GATT, and state becomes `DISCONNECTED` with `hasUnexpectedDisconnect()` false
+
+#### Scenario: Disconnect interlock rejects concurrent motor commands before GATT closes
+- **WHEN** `disconnect()` starts and `setSpeed(0.5)` or `calibrateSteering()` is called before GATT finishes closing
+- **THEN** the concurrent call rejects immediately without restarting the motor or bypassing the pending disconnect
 
 #### Scenario: Unexpected BLE drop while driving allows direct reconnect
 - **WHEN** `gattserverdisconnected` fires while `DRIVING`
