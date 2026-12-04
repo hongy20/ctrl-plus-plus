@@ -73,29 +73,36 @@ The Brake button SHALL be accessible in Touch and Tilt modes; a tap (`< BRAKE_TA
 - **THEN** `driver.brake()` ramps speed to `0`, engages motor electrical brake, and resolves `{ completed: true }`
 
 ### Requirement: Short Brake tap precedence in Tilt mode
-When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Tilt mode, the cockpit SHALL discard queued Tilt setpoints and suppress Tilt throttle until `driver.brake()` resolves `{ completed: true }` AND a fresh post-completion Tilt sample falls within the deadzone (cancellation/failure keeps Tilt gated until re-armed or stopped); only subsequent samples may command throttle.
+When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Tilt mode, the cockpit SHALL discard queued Tilt setpoints and suppress Tilt throttle until `driver.brake()` resolves `{ completed: true }` (or `EMERGENCY_STOP` recovery clears the canceled gate) AND a fresh post-completion/post-recovery Tilt sample falls within the deadzone; only subsequent samples may command throttle.
 
 #### Scenario: Continuing Tilt input cannot cancel a short Brake tap
 - **WHEN** cruising at full Tilt throttle, the user taps Brake for `< BRAKE_TAP_MAX_MS` and full Tilt orientation samples continue arriving
 - **THEN** queued Tilt throttle setpoints are discarded, continuing full Tilt samples do not cancel the `80%` brake ramp, and Tilt regains acceleration authority only after `driver.brake()` resolves `{ completed: true }` and a fresh neutral deadzone sample arrives
 
 ### Requirement: Short Brake tap precedence in Touch mode
-When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Touch mode, the cockpit SHALL discard queued Touch throttle setpoints (including zero), ignore active drags, and ensure release/`pointercancel` during the ramp preserves the reduced target until `driver.brake()` resolves `{ completed: true }`. Touch throttle resumes only on a new pointer interaction after ramp completion with controls enabled.
+When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Touch mode, the cockpit SHALL discard queued Touch throttle setpoints (including zero), ignore active drags, and ensure release/`pointercancel` during the ramp preserves the reduced target until `driver.brake()` resolves `{ completed: true }` (or `EMERGENCY_STOP` recovery clears the gate). Touch throttle resumes only on a new pointer interaction afterward.
 
 #### Scenario: Touch throttle drag or release cannot cancel a short Brake tap
 - **WHEN** the user drags Touch throttle (Cruise Hold OFF or ON) while tapping Brake for `< BRAKE_TAP_MAX_MS`, then continues dragging, releases, or triggers `pointercancel` during the tap ramp
 - **THEN** queued Touch throttle setpoints are discarded, the `80%` tap ramp preserves its reduced target speed without zero-target release braking until `driver.brake()` resolves `{ completed: true }`, and Touch throttle resumes commanding speed only on a new pointer interaction after completion with controls enabled
 
 ### Requirement: Long Brake hold overrides Tilt throttle
-When Brake reaches `BRAKE_TAP_MAX_MS`, the cockpit SHALL discard every queued Tilt setpoint (including zero) and block Tilt setpoints until Brake is released, `driver.brake()` resolves `{ completed: true }` (stopping at `0`), and driving controls are enabled. Tilt regains authority only after a fresh post-completion sample within the deadzone; only subsequent samples may command non-zero throttle.
+When Brake reaches `BRAKE_TAP_MAX_MS`, the cockpit SHALL discard every queued Tilt setpoint (including zero) and block Tilt setpoints until Brake is released, `driver.brake()` resolves `{ completed: true }` (or `EMERGENCY_STOP` recovery clears the gate), and controls are enabled. Tilt regains authority only after a fresh post-completion/post-recovery sample within the deadzone; only subsequent samples may command non-zero throttle.
 
 #### Scenario: Continued Tilt input cannot override a long Brake hold
 - **WHEN** Brake reaches `BRAKE_TAP_MAX_MS` with any Tilt throttle setpoint (zero or non-zero) queued, and Tilt input continues through the hold and after release
 - **THEN** every queued Tilt setpoint is discarded, no Tilt setpoint reaches the driver until release, `driver.brake()` resolving `{ completed: true }`, and enabled driving controls, and non-zero throttle stays blocked until a fresh post-completion neutral sample arrives followed by a subsequent sample
 
 ### Requirement: Long Brake hold overrides Touch throttle
-When a Touch-mode Brake press reaches `BRAKE_TAP_MAX_MS`, the cockpit SHALL discard queued Touch throttle setpoints (including zero), ignore active drags, and reset target throttle to `0%` until Brake is released, `driver.brake()` resolves `{ completed: true }`, and controls are enabled. Touch throttle resumes only on a new pointer interaction afterward.
+When a Touch-mode Brake press reaches `BRAKE_TAP_MAX_MS`, the cockpit SHALL discard queued Touch throttle setpoints (including zero), ignore active drags, and reset target throttle to `0%` until Brake is released, `driver.brake()` resolves `{ completed: true }` (or `EMERGENCY_STOP` recovery clears the canceled gate), and controls are enabled. Touch throttle resumes only on a new pointer interaction afterward.
 
 #### Scenario: Touch throttle cannot override a long Brake hold
 - **WHEN** the user drags Touch throttle while holding Brake for `>= BRAKE_TAP_MAX_MS`, and continues dragging after Brake release
 - **THEN** queued Touch throttle setpoints are discarded, active drags are ignored with target throttle reset to `0%`, and speed commands resume only on a new pointer interaction started after Brake release, `driver.brake()` resolving `{ completed: true }`, and enabled controls
+
+### Requirement: Brake-gate recovery on Emergency Stop resume
+When `EMERGENCY_STOP` or disconnect interrupts an active Touch or Tilt brake ramp (`driver.brake()` resolves `{ completed: false }` or rejects), returning to `READY` via `Resume` SHALL clear the canceled brake-operation gate once Brake is released so controls recover, while still requiring fresh post-recovery input (a new Touch pointer interaction or a fresh Tilt deadzone sample followed by a subsequent sample).
+
+#### Scenario: Touch throttle recovers after E-STOP interrupts a long Brake hold
+- **WHEN** a long Touch Brake hold is interrupted by `emergencyStop()`, the user releases Brake, and resumes via `resetEmergencyStop()` to `READY`
+- **THEN** the canceled brake-completion gate is cleared on recovery without waiting for `{ completed: true }`, prior pointer drags remain ignored, and a new Touch throttle pointer interaction resumes driving

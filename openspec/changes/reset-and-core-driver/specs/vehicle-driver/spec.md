@@ -179,27 +179,38 @@ While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port 
 - **WHEN** telemetry notifications from the monitored port arrive within `WATCHDOG_TIMEOUT_MS` while `DRIVING` or `CALIBRATING`
 - **THEN** the watchdog timer resets and no spurious emergency stop occurs
 
-### Requirement: Emergency stop and resume
-In `DISCONNECTED`, `emergencyStop()` SHALL clear local state/routines and preserve `DISCONNECTED` without GATT writes. In any other state, it SHALL synchronously latch `EMERGENCY_STOP` and abort active routines BEFORE starting/awaiting drive electrical brake (`127`) and steer coast (`0`) (rejecting concurrent motor/calibration commands while pending) using full `GATT_WRITE_TIMEOUT_MS`; `resetEmergencyStop()` returns `READY` only if connected and battery >= `LOW_BATTERY_CUTOFF_PCT`.
+### Requirement: Emergency stop
+In `DISCONNECTED`, `emergencyStop()` SHALL clear local state and stay `DISCONNECTED` without GATT writes. Otherwise, it SHALL synchronously latch `EMERGENCY_STOP` and abort routines BEFORE sending drive electrical brake (`127`) and steer coast (`0`) (rejecting motor/calibration calls while pending) using full `GATT_WRITE_TIMEOUT_MS`.
 
 #### Scenario: Emergency stop while disconnected preserves DISCONNECTED without GATT writes
 - **WHEN** `emergencyStop()` is called while `getState() === 'DISCONNECTED'`
 - **THEN** local speed/calibration state clears, no drive or steer GATT writes are attempted, and state remains `DISCONNECTED`
 
-#### Scenario: Emergency stop latches EMERGENCY_STOP synchronously before awaiting writes
-- **WHEN** `emergencyStop()` is invoked while driving and `setSpeed(0.5)` is called before the stop writes settle
-- **THEN** `getState()` is already `EMERGENCY_STOP` before the stop writes resolve, `setSpeed(0.5)` rejects immediately, and no post-brake drive command can execute
-
 #### Scenario: Emergency stop halts motors immediately
 - **WHEN** `emergencyStop()` is invoked during driving or calibration
 - **THEN** active timers/routines abort, `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` are sent, and state becomes `EMERGENCY_STOP`
+
+#### Scenario: Emergency stop latches EMERGENCY_STOP synchronously before awaiting writes
+- **WHEN** `emergencyStop()` is invoked while driving and `setSpeed(0.5)` is called before the stop writes settle
+- **THEN** `getState()` is already `EMERGENCY_STOP` before the stop writes resolve, `setSpeed(0.5)` rejects immediately, and no post-brake drive command can execute
 
 #### Scenario: Watchdog-triggered emergency stop uses full write deadline when session is valid
 - **WHEN** `WATCHDOG_TIMEOUT_MS` expires (`0` ms remaining watchdog budget) while the GATT session is still valid/connected and triggers `emergencyStop()`
 - **THEN** drive electrical brake and steer coast writes each execute with the full `GATT_WRITE_TIMEOUT_MS` per-write deadline (whereas a simultaneous ordinary-write timeout invalidates GATT first and transitions to `DISCONNECTED` via link-loss cutoff without post-invalidation writes)
 
-#### Scenario: Resume blocked while disconnected or low battery
-- **WHEN** `resetEmergencyStop()` is called while BLE is disconnected or battery is below `LOW_BATTERY_CUTOFF_PCT`
+### Requirement: Emergency stop resume
+`resetEmergencyStop()` SHALL reject while `emergencyStop()` writes are pending, if BLE is disconnected, or if battery < `LOW_BATTERY_CUTOFF_PCT`, returning to `READY` only once stop writes settle while connected with battery >= `LOW_BATTERY_CUTOFF_PCT`.
+
+#### Scenario: Reset rejected while emergency-stop writes are pending
+- **WHEN** `emergencyStop()` is in progress with brake/coast writes still pending and `resetEmergencyStop()` is called
+- **THEN** `resetEmergencyStop()` rejects without transitioning to `READY`, preventing any subsequent `setSpeed()` from queuing before the stop completes
+
+#### Scenario: Resume blocked when BLE is disconnected
+- **WHEN** `resetEmergencyStop()` is called while BLE is disconnected (`DISCONNECTED`)
+- **THEN** `resetEmergencyStop()` rejects and state remains `DISCONNECTED`
+
+#### Scenario: Resume blocked while connected below low-battery cutoff
+- **WHEN** `resetEmergencyStop()` is called while BLE is connected and battery is below `LOW_BATTERY_CUTOFF_PCT`
 - **THEN** `resetEmergencyStop()` rejects and state remains `EMERGENCY_STOP`
 
 ### Requirement: Low-battery cutoff protection
