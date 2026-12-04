@@ -19,7 +19,7 @@ Manages per-hub persistent configuration in browser `localStorage`, combining of
 
 #### Scenario: Storage unavailable or corrupt falls back gracefully
 - **WHEN** `localStorage` throws or contains malformed JSON for a `hubId`
-- **THEN** the system falls back to in-memory storage or re-seeds a valid profile without crashing
+- **THEN** malformed entries re-seed a valid profile without crashing; when `localStorage` is unavailable, profiles fall back to tab-local in-memory storage (no cross-tab persistence), and epoch rotations still broadcast over `BroadcastChannel` when supported so peer tabs invalidate active calibrations for that `hubId` (if neither `localStorage` nor `BroadcastChannel` is available, epoch tracking is strictly single-tab)
 
 ### Requirement: Calibration persistence
 When `saveHubCalibration(hubId, patch, expectedEpoch?)` runs, it SHALL serialize under the per-hub lock (`navigator.locks` across tabs; single-context mutex otherwise), reject if `expectedEpoch` differs from current epoch, merge `patch`, and validate finite numbers (`Number.isFinite(kCal) && kCal > 0`, finite limits with `leftLimit < rightLimit` and `leftLimit <= centerPos <= rightLimit`) before writing; invalid/missing hubs throw without persisting.
@@ -67,7 +67,7 @@ When the effective tire diameter changes without a preset switch, the system SHA
 - **THEN** the new diameter and `kCal: 1.0` remain persisted and saving the stale calibration run is rejected
 
 ### Requirement: Remembered hubs registry management
-The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` descending), `resetHubCalibration(hubId)` (restoring stock defaults, clearing calibration, keeping `name` and `ledColor`), and `forgetHub(hubId)` (deleting stored profile). `resetHubCalibration`, `forgetHub`, and preset/diameter changes SHALL rotate a unique epoch token (`crypto.randomUUID()`) under the per-hub lock (`navigator.locks` across tabs; single-context mutex otherwise).
+The system SHALL provide `listRememberedHubs()` (newest `lastConnectedAt` first), `resetHubCalibration(hubId)` (stock defaults, clear calibration, keep `name`/`ledColor`), and `forgetHub(hubId)`. Reset, forget, and preset/diameter updates SHALL rotate a `crypto.randomUUID()` epoch under the per-hub lock and broadcast it via `BroadcastChannel` when available (scoping epochs tab-locally if both `localStorage` and `BroadcastChannel` are unavailable).
 
 #### Scenario: Remembered hubs list is sorted most-recent first
 - **WHEN** multiple hubs exist in storage with distinct `lastConnectedAt` timestamps alongside a corrupt entry

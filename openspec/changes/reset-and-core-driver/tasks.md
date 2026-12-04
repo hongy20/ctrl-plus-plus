@@ -29,7 +29,7 @@
 ## 6. Integration & Quality Gate Verification
 
 - [ ] 6.1 Run full `npm run lint && npm test && npm run build` and verify zero lint/type errors, all tests pass, coverage across `src/` meets or exceeds 80% on lines, functions, branches, and statements, and `dist/` builds cleanly.
-- [ ] 6.2 Bench-test on physical `42124` (`TechnicHub 88012`) while actively driving and induce an out-of-range / abrupt BLE link loss, verifying motor outputs stop within `<= 2000` ms (failing if output persists past `2000` ms per Design Decision #5).
+- [ ] 6.2 Bench-test on physical `42124` (`TechnicHub 88012`) while actively driving to verify both: (a) out-of-range / abrupt BLE link loss cuts motor outputs within `<= 2000` ms (failing if output persists past `2000` ms per Design Decision #5), and (b) explicit `disconnect()` at driving speed holds electrical brake until the vehicle stops (comparing stopping distance against held-brake stop to confirm GATT closure does not release the brake early).
 
 ## Workflow follow-up
 

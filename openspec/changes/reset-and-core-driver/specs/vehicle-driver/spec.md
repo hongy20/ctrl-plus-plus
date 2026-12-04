@@ -139,7 +139,7 @@ In `READY` or `DRIVING`, `setSteering(angleNorm)` SHALL reject unless `isSteerin
 - **THEN** calibration persists ordered bounds `{ leftLimit: -110, rightLimit: 90, centerPos: -10 }` and `setSteering(1.0)` commands `GoToAbsolutePosition` toward `-110` (physical right)
 
 ### Requirement: Runtime speed control
-In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ramp, compute `maxSpeedMps = ((motorMaxRpm / 60) / driveGearRatio) * Math.PI * (tireDiameterMm / 1000) * kCal`, map `targetMps` to integer `[-100, +100]` respecting `drivePolarity`, send `StartSpeed`, and set `DRIVING` (non-zero) or `READY` (`0`).
+In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ramp, compute `maxSpeedMps = ((motorMaxRpm / 60) / driveGearRatio) * Math.PI * (tireDiameterMm / 1000) * kCal`, map `targetMps` to integer `[-100, +100]` respecting `drivePolarity`, send `StartSpeed`, and—if still the current command epoch—set `DRIVING` (non-zero) or `READY` (`0`).
 
 #### Scenario: Non-zero speed enters DRIVING with polarity applied
 - **WHEN** `setSpeed(maxSpeedMps)` is called on a `42124` vehicle (`drivePolarity: -1`)
@@ -180,7 +180,7 @@ While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port 
 - **THEN** the watchdog timer resets and no spurious emergency stop occurs
 
 ### Requirement: Emergency stop
-In `DISCONNECTED`, `emergencyStop()` SHALL clear local state and stay `DISCONNECTED` without GATT writes. Otherwise, it SHALL synchronously latch `EMERGENCY_STOP` and abort routines BEFORE sending drive electrical brake (`127`) and steer coast (`0`) (rejecting motor/calibration calls while pending) using full `GATT_WRITE_TIMEOUT_MS`.
+In `DISCONNECTED`, `emergencyStop()` SHALL clear local state and stay `DISCONNECTED` without GATT writes. Otherwise, it SHALL synchronously latch `EMERGENCY_STOP`, advance the command epoch so any in-flight command completion cannot alter state, and abort routines BEFORE sending drive electrical brake (`127`) and steer coast (`0`) (rejecting motor/calibration calls while pending) using full `GATT_WRITE_TIMEOUT_MS`.
 
 #### Scenario: Emergency stop while disconnected preserves DISCONNECTED without GATT writes
 - **WHEN** `emergencyStop()` is called while `getState() === 'DISCONNECTED'`
@@ -193,6 +193,10 @@ In `DISCONNECTED`, `emergencyStop()` SHALL clear local state and stay `DISCONNEC
 #### Scenario: Emergency stop latches EMERGENCY_STOP synchronously before awaiting writes
 - **WHEN** `emergencyStop()` is invoked while driving and `setSpeed(0.5)` is called before the stop writes settle
 - **THEN** `getState()` is already `EMERGENCY_STOP` before the stop writes resolve, `setSpeed(0.5)` rejects immediately, and no post-brake drive command can execute
+
+#### Scenario: In-flight setSpeed completion cannot overwrite EMERGENCY_STOP
+- **WHEN** `setSpeed(0.5)` has an in-flight write when `emergencyStop()` latches `EMERGENCY_STOP`, and that `setSpeed(0.5)` write subsequently settles
+- **THEN** the stale command completion does not transition state to `DRIVING` or restart the watchdog, and `getState()` remains `EMERGENCY_STOP` until an allowed `resetEmergencyStop()`
 
 #### Scenario: Watchdog-triggered emergency stop uses full write deadline when session is valid
 - **WHEN** `WATCHDOG_TIMEOUT_MS` expires (`0` ms remaining watchdog budget) while the GATT session is still valid/connected and triggers `emergencyStop()`
@@ -221,11 +225,15 @@ When reported Hub Battery Level drops below `LOW_BATTERY_CUTOFF_PCT` while conne
 - **THEN** `emergencyStop()` fires immediately and subsequent `setSpeed()`, `setSteering()`, `calibrateSteering()`, and `resetEmergencyStop()` calls reject
 
 ### Requirement: Clean BLE disconnect handling
-On explicit `disconnect()` while connected, `VehicleDriver` SHALL synchronously latch a disconnecting interlock (rejecting motor/calibration calls until GATT closes) BEFORE sending emergency-priority electrical brake (`127`) and steer coast (`0`) (`GATT_WRITE_TIMEOUT_MS`, ignoring link errors) and entering `DISCONNECTED`. Unexpected `gattserverdisconnected` clears ops/timers and enters `DISCONNECTED`, setting `hasUnexpectedDisconnect()` if `DRIVING`/`CALIBRATING`.
+On explicit `disconnect()` while connected, `VehicleDriver` SHALL latch a disconnecting interlock (rejecting motor/calibration calls), send emergency drive brake (`127`) and steer coast (`0`) (`GATT_WRITE_TIMEOUT_MS`), wait while moving until speed `< HOLD_BRAKE_SPEED_MPS` (capped at `WATCHDOG_TIMEOUT_MS` or link error), then close GATT (`DISCONNECTED`). Unexpected disconnect clears ops, enters `DISCONNECTED`, and sets `hasUnexpectedDisconnect()` if `DRIVING`/`CALIBRATING`.
 
 #### Scenario: Explicit disconnect supersedes queued commands to brake drive and coast steer
 - **WHEN** `disconnect()` is called while connected in `DRIVING` or `READY` with ordinary motor commands queued
 - **THEN** active operations abort, queued ordinary motor writes are superseded, `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` run before closing GATT, and state becomes `DISCONNECTED` with `hasUnexpectedDisconnect()` false
+
+#### Scenario: Explicit disconnect while moving holds electrical brake until stopped
+- **WHEN** `disconnect()` is called while the vehicle is moving (`|speed| >= HOLD_BRAKE_SPEED_MPS`) and the brake write succeeds
+- **THEN** `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` execute and GATT stays open under the disconnecting interlock until drive speed drops below `HOLD_BRAKE_SPEED_MPS` (or `WATCHDOG_TIMEOUT_MS` / link error occurs), then closes GATT and enters `DISCONNECTED`
 
 #### Scenario: Disconnect interlock rejects concurrent motor commands before GATT closes
 - **WHEN** `disconnect()` starts and `setSpeed(0.5)` or `calibrateSteering()` is called before GATT finishes closing
