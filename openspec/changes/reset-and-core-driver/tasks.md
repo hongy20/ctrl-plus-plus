@@ -8,12 +8,12 @@
 
 ## 2. Core Contracts, Constants & Vehicle Catalog
 
-- [ ] 2.1 Implement `src/core/contracts.ts` (`DRIVER_STATES`, `HUB_LED_COLORS`, `VehicleProfile`, `HubCalibration`, `HubProfile`, `MotorTelemetry`, `HubAdapter`) and `src/core/constants.ts` exporting all canonical tuning constants, adhering to `as const` union rules. Verify `npm run lint` passes with zero errors.
-- [ ] 2.2 Implement `src/core/catalog.ts` (`OFFICIAL_VEHICLE_CATALOG`, `listVehicleProfiles()`, `getVehicleProfile(legoSetId?)`) with the `42124` Off-Road Buggy baseline and fallback behavior, and write unit tests in `tests/catalog.test.ts` verifying catalog immutability, `42124` defaults, and unknown-ID fallback. Verify `npm test -- --coverage.enabled=false tests/catalog.test.ts` passes.
+- [x] 2.1 Implement `src/core/contracts.ts` (`DRIVER_STATES`, `HUB_LED_COLORS`, `VehicleProfile`, `HubCalibration`, `HubProfile`, `MotorTelemetry`, `HubAdapter`) and `src/core/constants.ts` exporting all canonical tuning constants, adhering to `as const` union rules. Verify `npm run lint` passes with zero errors.
+- [x] 2.2 Implement `src/core/catalog.ts` (`OFFICIAL_VEHICLE_CATALOG`, `listVehicleProfiles()`, `getVehicleProfile(legoSetId?)`) with the `42124` Off-Road Buggy baseline and fallback behavior, and write unit tests in `tests/catalog.test.ts` verifying catalog immutability, `42124` defaults, and unknown-ID fallback. Verify `npm test -- --coverage.enabled=false tests/catalog.test.ts` passes.
 
 ## 3. Per-Hub Profile Storage
 
-- [ ] 3.1 Implement `src/core/storage.ts` (`getOrCreateHubProfile(hubId, hubName, legoSetId?)`, `saveHubCalibration`, `updateHubParameters`, `listRememberedHubs`, `resetHubCalibration`, `forgetHub`) with strict parameter validation, preset-change reset logic, and in-memory fallback for restricted/corrupt `localStorage`. Write unit tests in `tests/storage.test.ts` covering creation, nickname preservation, calibration merge, parameter validation, preset switching, sorting, reset, and deletion. Verify `npm test -- --coverage.enabled=false tests/storage.test.ts` passes.
+- [x] 3.1 Implement `src/core/storage.ts` (`getOrCreateHubProfile(hubId, hubName, legoSetId?)`, `saveHubCalibration`, `updateHubParameters`, `listRememberedHubs`, `resetHubCalibration`, `forgetHub`) with strict parameter validation, preset-change reset logic, and in-memory fallback for restricted/corrupt `localStorage`. Write unit tests in `tests/storage.test.ts` covering creation, nickname preservation, calibration merge, parameter validation, preset switching, sorting, reset, and deletion. Verify `npm test -- --coverage.enabled=false tests/storage.test.ts` passes.
 
 ## 4. LWP v3 Transport & Codec
 
