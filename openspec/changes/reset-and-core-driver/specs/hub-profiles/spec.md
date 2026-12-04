@@ -33,19 +33,26 @@ When `saveHubCalibration(hubId, patch)` is called, the system SHALL validate fin
 - **THEN** the system throws an error indicating the hub was not found
 
 ### Requirement: User parameter overrides and preset switching
-When `updateHubParameters(hubId, patch)` is called, the system SHALL validate and persist changes to `name` (non-empty trimmed), `ledColor` (integer `1..10`), `setId`, `tireDiameterMm` (`> 0`), `steeringClampRatio` (`(0, 1]`), and `defaultBrakeIntensity` (`[0, 1]`); if `setId` changes to a different vehicle profile, it SHALL reset stock tuning defaults (unless specified in the same patch) and clear calibration.
+When `updateHubParameters(hubId, patch)` is called, the system SHALL validate and persist changes to `name` (non-empty trimmed), `ledColor` (integer `1..10`), `setId`, `tireDiameterMm` (a finite number greater than zero), `steeringClampRatio` (`(0, 1]`), and `defaultBrakeIntensity` (`[0, 1]`); if `setId` changes to a different vehicle profile, it SHALL reset stock tuning defaults (unless specified in the same patch) and clear calibration.
 
 #### Scenario: Valid parameter overrides are persisted
 - **WHEN** `updateHubParameters("hub-1", { name: "Desert Racer", tireDiameterMm: 81.6, defaultBrakeIntensity: 0.8 })` is called
 - **THEN** the updated values are persisted in storage and returned on subsequent reads
 
 #### Scenario: Invalid parameters are rejected without partial write
-- **WHEN** `updateHubParameters("hub-1", { name: "   ", tireDiameterMm: -10 })` or `steeringClampRatio: 1.5` is called
+- **WHEN** `updateHubParameters("hub-1", { name: "   ", tireDiameterMm: -10 })` or a patch containing `tireDiameterMm: Infinity` or `steeringClampRatio: 1.5` is applied
 - **THEN** the system throws a validation error and leaves the stored profile unchanged
 
 #### Scenario: Changing vehicle preset resets stock tuning and calibration
 - **WHEN** `updateHubParameters("hub-1", { setId: "other-set" })` is called with a `setId` differing from the stored `setId`
 - **THEN** `tireDiameterMm`, `steeringClampRatio`, and `defaultBrakeIntensity` reset to the selected vehicle's stock defaults and `calibration` resets to `{ leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 }`
+
+### Requirement: Tire diameter changes reset speed correction
+When the effective tire diameter changes without a preset switch, the system SHALL reset `kCal` to `1.0` in the same update and preserve steering calibration. The vehicle uses the new diameter without an empirical correction until a new speed calibration run is completed and saved for that diameter.
+
+#### Scenario: Changing tire diameter clears the previous speed correction
+- **WHEN** a hub with a saved non-default `kCal` receives a different `tireDiameterMm` without switching presets
+- **THEN** the new diameter and `kCal: 1.0` are persisted together, and the existing steering limits and center are preserved
 
 ### Requirement: Remembered hubs registry management
 The system SHALL provide `listRememberedHubs()` (returning valid stored profiles sorted by `lastConnectedAt` descending while ignoring corrupt entries), `resetHubCalibration(hubId)` (restoring stock vehicle defaults and clearing calibration while keeping `name` and `ledColor`), and `forgetHub(hubId)` (deleting the hub from storage).

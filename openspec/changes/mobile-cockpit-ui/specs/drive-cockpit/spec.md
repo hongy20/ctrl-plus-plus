@@ -18,7 +18,7 @@ The `Drive` cockpit SHALL export and reference the following canonical UI tuning
 - **THEN** each constant matches its specified canonical name and value
 
 ### Requirement: Live cockpit gauges and readiness gating
-While on `Drive`, the UI SHALL display live Speed in `m/s` (derived from drive encoder `speedDegPerSec`, `tireDiameterMm`, `kCal`, and `drivePolarity`), Target Throttle `%`, and Steering (`%` and encoder degrees), disabling driving controls unless `VehicleDriver` is `READY` or `DRIVING` and battery is above `LOW_BATTERY_CUTOFF_PCT`, and prompting calibration if steering limits are uncalibrated.
+While on `Drive`, the UI SHALL display live Speed in `m/s` (derived from drive encoder `speedDegPerSec`, `tireDiameterMm`, `kCal`, and `drivePolarity`), Target Throttle `%`, and Steering (`%` and encoder degrees), disabling driving controls unless `VehicleDriver` is `READY` or `DRIVING` and battery is at or above `LOW_BATTERY_CUTOFF_PCT`, and prompting calibration if steering limits are uncalibrated.
 
 #### Scenario: Gauges update from telemetry and uncalibrated steering warns user
 - **WHEN** the Hub is connected with `calibration.centerPos === null`
@@ -63,3 +63,10 @@ The Brake button SHALL be accessible in both Touch and Tilt modes; a tap shorter
 #### Scenario: Long brake hold brings vehicle to full stop
 - **WHEN** the user holds the Brake button for `>= BRAKE_TAP_MAX_MS`
 - **THEN** `driver.brake()` ramps speed to `0` and engages motor hold-brake
+
+### Requirement: Long Brake hold overrides Tilt throttle
+When the press reaches `BRAKE_TAP_MAX_MS`, the cockpit SHALL discard queued non-zero Tilt throttle setpoints and suppress all new Tilt throttle commands until Brake is released and the full stop completes. Tilt throttle SHALL regain authority only after a fresh post-release sample is within the throttle deadzone, received after the full stop with driving controls enabled. Only subsequent samples may command non-zero throttle.
+
+#### Scenario: Continued Tilt input cannot override a long Brake hold
+- **WHEN** Brake reaches `BRAKE_TAP_MAX_MS` with a non-zero Tilt throttle setpoint queued, and non-neutral Tilt input continues through the hold and after release
+- **THEN** the queued setpoint is discarded, Tilt does not override the ramp or hold-brake, and non-zero throttle stays blocked after release until a neutral sample arrives with driving controls enabled and the stop complete; a subsequent non-neutral sample can then command throttle

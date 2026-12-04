@@ -53,7 +53,7 @@ The codebase SHALL define each runtime constant list and its derived TypeScript 
 - **THEN** `npm run lint` reports an ESLint `no-restricted-syntax` error
 
 ### Requirement: Dependency version management hygiene
-Production and development dependencies SHALL be installed via `npm i` or `npm i -D` so `package.json` and `.github/workflows/ci-cd.yml` remain the single source of truth for exact package and action versions.
+Production and development dependencies SHALL be installed via `npm i` or `npm i -D` and the resulting `package-lock.json` SHALL be committed as the source of resolved dependency versions used by CI's `npm ci`. The `package.json` manifest SHALL declare dependency ranges, and `.github/workflows/ci-cd.yml` SHALL declare GitHub Actions versions.
 
 #### Scenario: Automated maintenance keeps dependencies current
 - **WHEN** dependency updates are applied via `npm update` or Dependabot

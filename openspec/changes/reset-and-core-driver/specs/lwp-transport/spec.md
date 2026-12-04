@@ -24,9 +24,23 @@ Defines the LEGO Wireless Protocol v3 binary codec, Web Bluetooth GATT transport
 ### Requirement: Serialized outbound GATT writes
 `WebBleHubAdapter.send(packet)` SHALL serialize outbound GATT characteristic writes sequentially so concurrent callers never issue overlapping WebBLE writes, and SHALL reject if called while disconnected.
 
-#### Scenario: Concurrent send calls execute strictly in FIFO order
-- **WHEN** two `send(packet)` calls are initiated before the first write promise settles
+#### Scenario: Ordinary send calls execute in FIFO order
+- **WHEN** two ordinary `send(packet)` calls are initiated before the first write promise settles
 - **THEN** the second GATT characteristic write does not begin until the first write resolves or rejects
+
+### Requirement: Emergency brake priority
+For a write explicitly marked as an emergency brake by the caller, the adapter SHALL reject queued drive commands that the brake supersedes and write the brake ahead of ordinary pending traffic once the active write settles.
+
+#### Scenario: Emergency brake supersedes queued drive writes
+- **WHEN** an emergency-brake write is submitted while a GATT write is active and older drive commands are queued
+- **THEN** the superseded sends reject without reaching GATT and the emergency brake is the next write after the active write settles
+
+### Requirement: GATT write timeout recovery
+If any in-flight GATT write does not settle within a configured finite write deadline, the adapter SHALL reject that send and all pending sends, invalidate the session, and disconnect GATT. It SHALL accept new writes only after the old GATT session is confirmed closed and a new connection is established. A timeout alone SHALL NOT release the write queue, and invalidated writes SHALL NOT be replayed.
+
+#### Scenario: A stuck GATT write forces disconnect before writes resume
+- **WHEN** the active write exceeds the write deadline while the emergency brake is queued
+- **THEN** both sends reject, the adapter disconnects, and no new GATT write occurs until the old session is confirmed closed and a new connection is established
 
 ### Requirement: Volatile-only hardware safety invariant
 The protocol codec and transport SHALL emit only volatile per-session LWP commands that reset when the Hub powers off (motor commands, Hub LED, port input format setup, port value requests, and Hub Property operations `0x02`, `0x03`, `0x05`), and SHALL reject persistent Hub Property operations (`0x01` Set or `0x04` Reset).

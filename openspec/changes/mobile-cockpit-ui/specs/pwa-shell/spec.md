@@ -14,7 +14,7 @@ The application SHALL provide bottom tab navigation across `Connect`, `Calibrate
 - **THEN** the shared `VehicleDriver` instance and connected `HubAdapter` remain active with no page reload
 
 ### Requirement: Persistent safety and telemetry top header
-The application SHALL render a pinned top bar showing the active Hub nickname (or app title when disconnected), `ledColor` swatch, driver state badge, Battery `%` (warning styling below `LOW_BATTERY_WARNING_PCT`), Hub Temperature in `°C` (decoded as `raw / 10`), and an E-STOP / Resume button whose Resume action is disabled unless connected and above `LOW_BATTERY_CUTOFF_PCT`.
+The application SHALL render a pinned top bar showing the active Hub nickname (or app title when disconnected), `ledColor` swatch, driver state badge, Battery `%` (warning styling below `LOW_BATTERY_WARNING_PCT`), Hub Temperature in `°C` (decoded as `raw / 10`), and an E-STOP / Resume button whose Resume action is disabled unless connected and battery is at or above `LOW_BATTERY_CUTOFF_PCT`.
 
 #### Scenario: Top bar highlights low battery warning and E-STOP control
 - **WHEN** Hub Battery is `18%` (`< LOW_BATTERY_WARNING_PCT`) and Temperature telemetry is `245`
@@ -23,6 +23,10 @@ The application SHALL render a pinned top bar showing the active Hub nickname (o
 #### Scenario: Resume button disabled when disconnected or under low-battery cutoff
 - **WHEN** `VehicleDriver` is in `EMERGENCY_STOP` while BLE is disconnected or battery is below `LOW_BATTERY_CUTOFF_PCT`
 - **THEN** the Resume button is disabled or rejects until connection and battery requirements are met
+
+#### Scenario: Resume is available at the low-battery cutoff
+- **WHEN** `VehicleDriver` is in `EMERGENCY_STOP`, BLE is connected, and battery equals `LOW_BATTERY_CUTOFF_PCT`
+- **THEN** the Resume action is enabled and can return the driver to `READY`
 
 ### Requirement: Screen wake lock lifecycle management
 While the application is visible in the foreground (`document.visibilityState === 'visible'`), it SHALL request `navigator.wakeLock.request('screen')`, re-acquire it when returning to `'visible'`, and release any active sentinel on unmount while ignoring unsupported or denied requests.

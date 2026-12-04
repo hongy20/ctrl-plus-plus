@@ -46,8 +46,15 @@ Upon `connect()`, `VehicleDriver` SHALL transition from `DISCONNECTED` through `
 - **WHEN** `Math.abs(rightLimit - leftLimit) < MIN_STEER_SPAN_DEG`
 - **THEN** calibration fails without overwriting stored limits and restores `READY` (or `EMERGENCY_STOP` on fault)
 
-### Requirement: Two-step empirical speed calibration with cancel
-`startSpeedCalRun()` SHALL enter `CALIBRATING`, compute `targetDeg = Math.round((SPEED_CAL_TARGET_METERS / (Math.PI * tireDiameterMm / 1000)) * 360)`, drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until encoder delta reaches `targetDeg`, and stop; `saveSpeedCal(measuredMeters)` SHALL compute `kCal = measuredMeters / theoreticalMeters`, persist `kCal`, and return to `READY`; `cancelSpeedCal()` SHALL stop the motor and return to `READY`.
+### Requirement: Speed calibration run
+`startSpeedCalRun()` SHALL enter `CALIBRATING`, compute `targetDeg = Math.round((SPEED_CAL_TARGET_METERS / (Math.PI * tireDiameterMm / 1000)) * 360)`, drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until the absolute drive encoder displacement `Math.abs(currentAngleDeg - startAngleDeg)` reaches or exceeds `targetDeg` for either drive polarity, and stop.
+
+#### Scenario: Either drive polarity stops at the target encoder displacement
+- **WHEN** the drive encoder moves by `+targetDeg` or `-targetDeg` from its starting angle during a speed calibration run
+- **THEN** the drive motor stops in either case
+
+### Requirement: Save or cancel empirical speed calibration
+`saveSpeedCal(measuredMeters)` SHALL compute `kCal = measuredMeters / theoreticalMeters`, persist `kCal`, and return to `READY`; `cancelSpeedCal()` SHALL stop the motor and return to `READY`.
 
 #### Scenario: Completed speed calibration run saves empirical kCal
 - **WHEN** `startSpeedCalRun()` completes its target encoder travel and `saveSpeedCal(1.08)` is called
@@ -98,14 +105,14 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 - **THEN** speed ramps down to `0.4` m/s, remains in `DRIVING`, and does not send hold-brake `StartPower(127)`
 
 ### Requirement: Telemetry heartbeat polling and watchdog
-While in `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the active motor port via `PortValueRequest` at `WATCHDOG_POLL_HZ` and maintain a `WATCHDOG_TIMEOUT_MS` timer reset by incoming port telemetry; if no telemetry arrives before timeout, it SHALL trigger `emergencyStop()`.
+While in `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored motor port via `PortValueRequest` at `WATCHDOG_POLL_HZ`. It SHALL monitor the drive motor port in `DRIVING` and the port of the motor controlled by the active calibration routine in `CALIBRATING`. Only telemetry from the monitored port SHALL reset the `WATCHDOG_TIMEOUT_MS` timer; if that port does not report before timeout, the driver SHALL trigger `emergencyStop()`.
 
 #### Scenario: Telemetry silence triggers emergency stop
-- **WHEN** the driver is `DRIVING` or `CALIBRATING` and no port telemetry arrives for `WATCHDOG_TIMEOUT_MS`
-- **THEN** `emergencyStop()` is triggered automatically
+- **WHEN** the driver is `DRIVING` or `CALIBRATING` and no telemetry from the monitored port arrives for `WATCHDOG_TIMEOUT_MS`
+- **THEN** `emergencyStop()` is triggered automatically even if another port, such as steering during `DRIVING`, continues reporting telemetry
 
 #### Scenario: Regular poll responses keep watchdog armed
-- **WHEN** port telemetry notifications arrive within `WATCHDOG_TIMEOUT_MS` while `DRIVING` or `CALIBRATING`
+- **WHEN** telemetry notifications from the monitored port arrive within `WATCHDOG_TIMEOUT_MS` while `DRIVING` or `CALIBRATING`
 - **THEN** the watchdog timer resets and no spurious emergency stop occurs
 
 ### Requirement: Emergency stop and resume
