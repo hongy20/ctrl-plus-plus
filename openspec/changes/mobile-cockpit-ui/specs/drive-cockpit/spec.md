@@ -47,15 +47,19 @@ When Cruise Hold is OFF in Touch mode, pointer release or `pointercancel` on the
 - **THEN** target throttle remains at `60%` and the vehicle continues cruising
 
 ### Requirement: Orientation-aware Tilt mode
-Toggling Tilt mode ON SHALL invoke `DeviceOrientationEvent.requestPermission()` if present, capture initial `(beta, gamma)` as the zero baseline, adapt pitch/roll axes for portrait vs. landscape (`screen.orientation.angle`), map deltas outside `±TILT_DEADZONE_DEG` up to `±TILT_MAX_DEG` to throttle and steering `[-1, +1]`, provide a "Re-Center Tilt" button, and command `brake()` plus `setSteering(0)` when toggled OFF.
+Toggling Tilt ON SHALL first cancel pending Touch coalescer setpoints and active Touch pointer tracking, request `DeviceOrientationEvent.requestPermission()` if present, capture `(beta, gamma)` baseline, adapt portrait/landscape axes (`screen.orientation.angle`), map `±TILT_DEADZONE_DEG..±TILT_MAX_DEG` to `[-1, +1]`, and provide "Re-Center Tilt". Toggling Tilt OFF SHALL first cancel pending Tilt coalescer setpoints before calling `brake()` and `setSteering(0)`.
 
 #### Scenario: Tilt mode normalizes pitch and roll beyond deadzone
 - **WHEN** Tilt mode captures baseline `(beta: 45, gamma: 0)` in portrait and receives `(beta: 27.5, gamma: 17.5)`
 - **THEN** deltas inside `±TILT_DEADZONE_DEG` yield `0` and deltas halfway between `TILT_DEADZONE_DEG` and `TILT_MAX_DEG` yield `0.5` normalized output
 
-#### Scenario: Toggling Tilt mode OFF stops and centers vehicle
-- **WHEN** the user switches from Tilt mode back to Touch mode
-- **THEN** `driver.brake()` and `driver.setSteering(0)` are invoked immediately
+#### Scenario: Toggling Tilt mode ON invalidates pending Touch commands before capturing baseline
+- **WHEN** a Touch throttle command is pending in the coalescer or a Touch pointer is active and the user toggles Tilt mode ON
+- **THEN** pending Touch coalescer setpoints and active Touch pointer tracking cancel before Tilt captures its neutral baseline, preventing stale Touch commands from overriding neutral Tilt
+
+#### Scenario: Toggling Tilt mode OFF cancels pending samples and stops vehicle
+- **WHEN** a non-zero Tilt setpoint is pending in the coalescer and the user switches from Tilt mode back to Touch mode
+- **THEN** pending Tilt coalescer setpoints are canceled/invalidated first so they cannot restart motion after `driver.brake()` and `driver.setSteering(0)` run
 
 ### Requirement: Tap-vs-Hold progressive brake in Touch and Tilt modes
 The Brake button SHALL be accessible in both Touch and Tilt modes; a tap shorter than `BRAKE_TAP_MAX_MS` SHALL step active target speed toward `0` by `BRAKE_TAP_STEP_RATIO` of max speed and ramp smoothly to that target, whereas a press held for at least `BRAKE_TAP_MAX_MS` SHALL ramp smoothly to `0` and engage hold-brake.
@@ -76,11 +80,11 @@ When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Tilt mode, the cockpit
 - **THEN** queued Tilt throttle setpoints are discarded, continuing full Tilt samples do not cancel the `80%` brake ramp, and Tilt regains acceleration authority only after the reduced target is reached and a fresh neutral deadzone sample arrives
 
 ### Requirement: Short Brake tap precedence in Touch mode
-When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Touch mode, the cockpit SHALL discard queued Touch throttle setpoints (including zero) and ignore active Touch throttle drags until the reduced target speed is reached. Touch throttle SHALL resume commanding speed only on a new pointer interaction started after the tap ramp completes and driving controls are enabled.
+When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Touch mode, the cockpit SHALL discard queued Touch throttle setpoints (including zero), ignore active drags, and ensure throttle release or `pointercancel` during the active tap ramp preserves the reduced target rather than triggering zero-target release braking. Touch throttle resumes only on a new pointer interaction after the ramp completes with controls enabled.
 
-#### Scenario: Touch throttle drag cannot cancel a short Brake tap
-- **WHEN** the user drags Touch throttle while tapping Brake for `< BRAKE_TAP_MAX_MS` and continues dragging
-- **THEN** queued Touch throttle setpoints are discarded, the active drag does not cancel or override the `80%` tap ramp, and Touch throttle resumes commanding speed only on a new pointer interaction after the ramp completes with driving controls enabled
+#### Scenario: Touch throttle drag or release cannot cancel a short Brake tap
+- **WHEN** the user drags Touch throttle (Cruise Hold OFF or ON) while tapping Brake for `< BRAKE_TAP_MAX_MS`, then continues dragging, releases, or triggers `pointercancel` during the tap ramp
+- **THEN** queued Touch throttle setpoints are discarded, the `80%` tap ramp preserves its reduced target speed without zero-target release braking, and Touch throttle resumes commanding speed only on a new pointer interaction after the ramp completes with controls enabled
 
 ### Requirement: Long Brake hold overrides Tilt throttle
 When the press reaches `BRAKE_TAP_MAX_MS`, the cockpit SHALL discard every queued Tilt throttle setpoint (including zero) and prevent any Tilt setpoint from reaching the driver until Brake is released, the full stop completes, and driving controls are enabled. Tilt throttle SHALL regain authority only after a fresh post-release sample within the deadzone arrives under those conditions; only subsequent samples may command non-zero throttle.

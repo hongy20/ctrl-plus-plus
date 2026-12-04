@@ -74,7 +74,7 @@ Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D` read-o
 - **THEN** the drive motor stops, calibration aborts without modifying `kCal`, the run rejects, and state returns to `READY`
 
 ### Requirement: Save or cancel empirical speed calibration
-`saveSpeedCal(measuredMeters)` SHALL require `state === 'CALIBRATING'`, an active connection, completed run, finite `measuredMeters > 0`, and matching `tireDiameterMm`/epoch, persisting `kCal` and returning `READY`; `emergencyStop()` and disconnect clear pending runs so stale saves cannot override safety states. `cancelSpeedCal()` returns `READY` only from active connected `CALIBRATING` (preserving `EMERGENCY_STOP` or `DISCONNECTED`).
+`saveSpeedCal(measuredMeters)` SHALL require `state === 'CALIBRATING'`, an active connection, completed run, finite `measuredMeters > 0`, and matching `tireDiameterMm`/epoch, persisting `kCal` and returning `READY`; `emergencyStop()` and disconnect clear pending runs. `cancelSpeedCal()` SHALL abort the active run, clear its `SPEED_CAL_TIMEOUT_MS` timeout/callbacks (ignoring post-cancel callbacks), cut drive power if connected, and return `READY` only from connected `CALIBRATING`.
 
 #### Scenario: Completed speed calibration run saves empirical kCal
 - **WHEN** `startSpeedCalRun()` completes its target encoder travel and `saveSpeedCal(1.08)` is called
@@ -98,7 +98,11 @@ Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D` read-o
 
 #### Scenario: Canceling speed calibration restores READY without saving
 - **WHEN** `cancelSpeedCal()` is called during or after `startSpeedCalRun()` while `getState() === 'CALIBRATING'` and BLE is connected
-- **THEN** motor power is cut to `0`, `kCal` is not modified, and state returns to `READY`
+- **THEN** the active run aborts, its `SPEED_CAL_TIMEOUT_MS` timeout and callbacks are cleared/ignored, motor power cuts to `0`, `kCal` is unchanged, and state returns to `READY`
+
+#### Scenario: Canceled speed calibration timer cannot interfere with a later drive
+- **WHEN** `startSpeedCalRun()` is canceled via `cancelSpeedCal()`, the user immediately begins driving via `setSpeed()`, and `SPEED_CAL_TIMEOUT_MS` later elapses
+- **THEN** no stale timeout or callback from the canceled run stops the drive motor or alters driver state
 
 #### Scenario: Canceling speed calibration after emergency stop or disconnect preserves safety state
 - **WHEN** `emergencyStop()` or BLE disconnect occurs after `startSpeedCalRun()`, and `cancelSpeedCal()` is subsequently called
@@ -168,15 +172,23 @@ While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port 
 - **THEN** the watchdog timer resets and no spurious emergency stop occurs
 
 ### Requirement: Emergency stop and resume
-`emergencyStop()` from any state SHALL abort active routines, send drive hold-brake `StartPower(drivePort, 127)` and steer coast `StartPower(steerPort, 0)` using the full `GATT_WRITE_TIMEOUT_MS` per-write deadline (never an expired `0` ms watchdog budget), and enter `EMERGENCY_STOP`; `resetEmergencyStop()` returns to `READY` only if BLE is connected and battery >= `LOW_BATTERY_CUTOFF_PCT`.
+In `DISCONNECTED`, `emergencyStop()` SHALL clear local state/routines and preserve `DISCONNECTED` without GATT writes. In any other state, it SHALL synchronously latch `EMERGENCY_STOP` and abort active routines BEFORE starting/awaiting drive hold-brake (`127`) and steer coast (`0`) (rejecting concurrent motor/calibration commands while pending) using full `GATT_WRITE_TIMEOUT_MS`; `resetEmergencyStop()` returns `READY` only if connected and battery >= `LOW_BATTERY_CUTOFF_PCT`.
+
+#### Scenario: Emergency stop while disconnected preserves DISCONNECTED without GATT writes
+- **WHEN** `emergencyStop()` is called while `getState() === 'DISCONNECTED'`
+- **THEN** local speed/calibration state clears, no drive or steer GATT writes are attempted, and state remains `DISCONNECTED`
+
+#### Scenario: Emergency stop latches EMERGENCY_STOP synchronously before awaiting writes
+- **WHEN** `emergencyStop()` is invoked while driving and `setSpeed(0.5)` is called before the stop writes settle
+- **THEN** `getState()` is already `EMERGENCY_STOP` before the stop writes resolve, `setSpeed(0.5)` rejects immediately, and no post-brake drive command can execute
 
 #### Scenario: Emergency stop halts motors immediately
 - **WHEN** `emergencyStop()` is invoked during driving or calibration
 - **THEN** active timers/routines abort, `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` are sent, and state becomes `EMERGENCY_STOP`
 
-#### Scenario: Watchdog-triggered emergency stop uses full write deadline
-- **WHEN** `WATCHDOG_TIMEOUT_MS` expires (`0` ms remaining watchdog budget) and triggers `emergencyStop()`
-- **THEN** drive hold-brake and steer coast writes each execute with the full `GATT_WRITE_TIMEOUT_MS` per-write deadline instead of failing immediately on a `0` ms budget
+#### Scenario: Watchdog-triggered emergency stop uses full write deadline when session is valid
+- **WHEN** `WATCHDOG_TIMEOUT_MS` expires (`0` ms remaining watchdog budget) while the GATT session is still valid/connected and triggers `emergencyStop()`
+- **THEN** drive hold-brake and steer coast writes each execute with the full `GATT_WRITE_TIMEOUT_MS` per-write deadline (whereas a simultaneous ordinary-write timeout invalidates GATT first and transitions to `DISCONNECTED` via link-loss cutoff without post-invalidation writes)
 
 #### Scenario: Resume blocked while disconnected or low battery
 - **WHEN** `resetEmergencyStop()` is called while BLE is disconnected or battery is below `LOW_BATTERY_CUTOFF_PCT`
@@ -190,11 +202,11 @@ When reported Hub Battery Level drops below `LOW_BATTERY_CUTOFF_PCT` while conne
 - **THEN** `emergencyStop()` fires immediately and subsequent `setSpeed()`, `setSteering()`, `calibrateSteering()`, and `resetEmergencyStop()` calls reject
 
 ### Requirement: Clean BLE disconnect handling
-On explicit `disconnect()` while connected, `VehicleDriver` SHALL first send drive hold-brake `StartPower(drivePort, 127)` and steer coast `StartPower(steerPort, 0)` (bounded by `GATT_WRITE_TIMEOUT_MS`, ignoring link errors) before closing GATT and entering `DISCONNECTED`. Unexpected `gattserverdisconnected` SHALL clear active ops/timers and enter `DISCONNECTED` directly, flagging `hasUnexpectedDisconnect()` if `DRIVING`/`CALIBRATING`.
+On explicit `disconnect()` while connected, `VehicleDriver` SHALL first issue drive hold-brake (`127`) and steer coast (`0`) with emergency priority (superseding queued ordinary motor commands, bounded by `GATT_WRITE_TIMEOUT_MS`, ignoring link errors) before closing GATT and entering `DISCONNECTED`. Unexpected `gattserverdisconnected` SHALL clear ops/timers and enter `DISCONNECTED` directly, flagging `hasUnexpectedDisconnect()` if `DRIVING`/`CALIBRATING`.
 
-#### Scenario: Explicit disconnect brakes drive and coasts steer before closing GATT
-- **WHEN** `disconnect()` is called while connected in `DRIVING` or `READY`
-- **THEN** active operations abort, `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` are sent before closing GATT, and state becomes `DISCONNECTED` with `hasUnexpectedDisconnect()` false
+#### Scenario: Explicit disconnect supersedes queued commands to brake drive and coast steer
+- **WHEN** `disconnect()` is called while connected in `DRIVING` or `READY` with ordinary motor commands queued
+- **THEN** active operations abort, queued ordinary motor writes are superseded, `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` run before closing GATT, and state becomes `DISCONNECTED` with `hasUnexpectedDisconnect()` false
 
 #### Scenario: Unexpected BLE drop while driving allows direct reconnect
 - **WHEN** `gattserverdisconnected` fires while `DRIVING`

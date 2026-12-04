@@ -29,18 +29,22 @@ Defines the LEGO Wireless Protocol v3 binary codec, Web Bluetooth GATT transport
 - **THEN** the second GATT characteristic write does not begin until the first write resolves or rejects
 
 ### Requirement: Emergency brake priority
-For writes marked as emergency-stop commands (covering drive hold-brake and steering coast), the adapter SHALL reject all superseded ordinary pending motor commands—for both drive and steering ports—and write the emergency commands ahead of remaining ordinary traffic once the active write settles.
+For writes marked as emergency-stop commands (drive hold-brake and steer coast), the codec SHALL encode LWP immediate-execution startup flags (`0x11` on `0x81` `StartPower`), and the adapter SHALL reject all superseded ordinary pending motor commands (both drive and steering) and write the emergency commands ahead of remaining ordinary traffic once the active write settles.
 
-#### Scenario: Emergency stop supersedes queued drive and steering writes
+#### Scenario: Emergency stop encodes immediate-execution flags and supersedes queued writes
 - **WHEN** emergency-stop writes (drive hold-brake and steer coast) are submitted while a GATT write is active and ordinary drive and steering commands are queued
-- **THEN** the superseded drive and steering sends reject without reaching GATT and the emergency writes execute next once the active write settles
+- **THEN** the superseded drive and steering sends reject without reaching GATT, both emergency packets encode LWP immediate-execution startup byte `0x11`, and they execute next once the active write settles
 
 ### Requirement: GATT write timeout recovery
-`WebBleHubAdapter` SHALL enforce a finite write deadline capped at `GATT_WRITE_TIMEOUT_MS = 500` and bounded by any remaining `WATCHDOG_TIMEOUT_MS` budget. On expiration, it SHALL reject active/pending sends, invalidate the session, and disconnect GATT (the fail-safe fallback engaging Hub link-loss cutoff and notifying `VehicleDriver` to enter `DISCONNECTED` without writing on a dead pipe), without replaying invalidated writes.
+`WebBleHubAdapter` SHALL cap ordinary writes at `min(GATT_WRITE_TIMEOUT_MS = 500, remaining WATCHDOG_TIMEOUT_MS budget)`. On expiration (including when coinciding with `WATCHDOG_TIMEOUT_MS` expiry), session invalidation and GATT disconnect win immediately (transitioning `VehicleDriver` to `DISCONNECTED` via link-loss cutoff without post-invalidation writes), rejecting active/pending sends without replay. Emergency-stop writes on a still-valid session always receive full `GATT_WRITE_TIMEOUT_MS`.
 
-#### Scenario: Stuck GATT write expires within watchdog budget and triggers fail-safe disconnect
-- **WHEN** telemetry last arrived at `0` ms, a write starts at `900` ms with `100` ms remaining watchdog budget (`< GATT_WRITE_TIMEOUT_MS`), and the write stalls past `1000` ms
-- **THEN** active and queued sends reject by the `100` ms deadline, the adapter invalidates the session and disconnects GATT (notifying `VehicleDriver` to enter `DISCONNECTED` instead of writing over a stalled pipe), invalidated writes are not replayed, and new writes wait until closed and reconnected
+#### Scenario: Ordinary write timeout coinciding with watchdog expiry invalidates session first
+- **WHEN** telemetry last arrived at `0` ms, an ordinary write starts at `900` ms with `100` ms remaining watchdog budget, and stalls past `1000` ms when `WATCHDOG_TIMEOUT_MS` also expires
+- **THEN** session invalidation and GATT disconnect win at `1000` ms, active/queued sends reject without replay, and `VehicleDriver` enters `DISCONNECTED` (relying on Hub link-loss cutoff) without attempting writes on the dead session
+
+#### Scenario: Emergency-stop writes retain full GATT_WRITE_TIMEOUT_MS on a valid connected session
+- **WHEN** `WATCHDOG_TIMEOUT_MS` expires (`0` ms remaining watchdog budget) while the GATT session is still valid/connected and `emergencyStop()` submits drive hold-brake and steer coast writes
+- **THEN** those emergency-stop writes do not reject immediately on a `0` ms budget and each executes with the full `GATT_WRITE_TIMEOUT_MS` (`500` ms) deadline
 
 ### Requirement: Volatile-only hardware safety invariant
 The protocol codec and transport SHALL emit only volatile per-session LWP commands that reset when the Hub powers off (motor commands, Hub LED, port input format setup, port value requests, and Hub Property operations `0x02`, `0x03`, `0x05`), and SHALL reject persistent Hub Property operations (`0x01` Set or `0x04` Reset).
