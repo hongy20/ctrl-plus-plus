@@ -29,3 +29,7 @@
 ## 6. Integration & Quality Gate Verification
 
 - [ ] 6.1 Run full `npm run lint && npm test && npm run build` and verify zero lint/type errors, all tests pass, coverage across `src/` meets or exceeds 80% on lines, functions, branches, and statements, and `dist/` builds cleanly.
+
+## Workflow follow-up
+
+- Remove `openspec/specs/.gitkeep` and `openspec/changes/archive/.gitkeep` once `reset-and-core-driver` is archived and both directories contain real files.
