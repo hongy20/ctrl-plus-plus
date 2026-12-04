@@ -62,7 +62,8 @@ src/
    - *Decision*: Battery `< LOW_BATTERY_CUTOFF_PCT` (`10%`) enters `EMERGENCY_STOP` and blocks `resetEmergencyStop()` until battery recovers `>= 10%` or the hub disconnects.
 
 7. **Calibration Reset Epoch Tracking**
-   - *Decision*: `storage.ts` maintains a monotonic per-hub calibration epoch persisted in `localStorage` (`ctrlpp:epoch:<hubId>`, falling back to in-memory storage when `localStorage` is unavailable) that survives `forgetHub()` deletion (incremented on `resetHubCalibration()`, `forgetHub()`, and preset/diameter changes) so `VehicleDriver` detects resets or deletions—including from other browser tabs—and rejects stale `calibrateSteering()` completions and `saveSpeedCal()` saves even when `tireDiameterMm` remains unchanged or the profile is recreated under the same `hubId`.
+   - *Decision*: `storage.ts` maintains a per-hub calibration epoch token (`crypto.randomUUID()`) persisted in `localStorage` (`ctrlpp:epoch:<hubId>`, synced via `storage` event listener and falling back to an in-memory map when `localStorage` is unavailable) that rotates on `resetHubCalibration()`, `forgetHub()`, and preset/diameter changes. `VehicleDriver` snapshots the token when starting calibration and verifies the current token immediately prior to persisting/homing.
+   - *Rationale*: Using unique random tokens eliminates concurrent read-modify-write integer increment races across tabs; a single WebBLE `BluetoothDevice` GATT session is inherently single-tab, so single-tab in-memory fallback when `localStorage` is blocked introduces no cross-tab drift.
 
 ## Risks / Trade-offs
 

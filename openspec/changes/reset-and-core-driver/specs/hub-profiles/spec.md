@@ -63,7 +63,7 @@ When the effective tire diameter changes without a preset switch, the system SHA
 - **THEN** the new diameter and `kCal: 1.0` remain persisted and saving the stale calibration run is rejected
 
 ### Requirement: Remembered hubs registry management
-The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` descending), `resetHubCalibration(hubId)` (restoring stock defaults, clearing calibration, keeping `name` and `ledColor`), and `forgetHub(hubId)` (deleting stored profile). `resetHubCalibration`, `forgetHub`, and preset/diameter changes SHALL advance a monotonic per-hub calibration epoch persisted in `localStorage` (with in-memory fallback) blocking stale steering/speed completions across tabs.
+The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` descending), `resetHubCalibration(hubId)` (restoring stock defaults, clearing calibration, keeping `name` and `ledColor`), and `forgetHub(hubId)` (deleting stored profile). `resetHubCalibration`, `forgetHub`, and preset/diameter changes SHALL rotate a unique calibration epoch token (`crypto.randomUUID()`) in `localStorage` (single-tab in-memory fallback) blocking stale steering/speed completions.
 
 #### Scenario: Remembered hubs list is sorted most-recent first
 - **WHEN** multiple hubs exist in storage with distinct `lastConnectedAt` timestamps alongside a corrupt entry

@@ -29,8 +29,12 @@ While on `Calibrate`, the UI SHALL provide an official vehicle preset selector, 
 - **THEN** the active `HubProfile` updates in storage immediately and reflects across tabs
 
 ### Requirement: Debug view manual actuators and LWP inspector
-While on `Debug`, the UI SHALL provide Forward/Reverse speed preset buttons, a manual steering slider (disabled unless `READY`/`DRIVING` and `driver.isSteeringHomed()` is `true`), a progressive Brake button, live drive/steer encoder telemetry readouts, and live tables for decoded Hub Properties and Attached I/O ports. Manual actuator controls SHALL be blocked below `LOW_BATTERY_CUTOFF_PCT` and eligible at or above that level when ready.
+While on `Debug`, the UI SHALL provide Forward/Reverse presets, a manual steering slider (disabled unless `READY`/`DRIVING` and `isSteeringHomed()` is `true`), Brake button, live encoder telemetry, and Hub Properties/Attached I/O tables. Manual controls block below `LOW_BATTERY_CUTOFF_PCT`. Leaving `Debug` cancels pending commands and calls `brake()` plus `setSteering(0)` (if homed) while keeping BLE connected.
 
 #### Scenario: Debug inspector renders live properties, ports, and telemetry
 - **WHEN** Hub Properties (`0x01..0x0D`), Attached I/O (`0x04`), and encoder telemetry (`0x45`) arrive
 - **THEN** `Debug` renders the current port angles/speeds, property values, and attached I/O type IDs
+
+#### Scenario: Navigating away from Debug stops active manual motion
+- **WHEN** a Forward/Reverse speed preset or manual steering is active on `Debug` and the user switches to `Connect`
+- **THEN** pending Debug actuator writes cancel and `driver.brake()` plus `driver.setSteering(0)` (when homed) run while preserving the BLE session
