@@ -18,11 +18,11 @@ The `Drive` cockpit SHALL export and reference the following canonical UI tuning
 - **THEN** each constant matches its specified canonical name and value
 
 ### Requirement: Live cockpit gauges and readiness gating
-While on `Drive`, the UI SHALL display live Speed in `m/s` (from drive `speedDegPerSec`, `driveGearRatio`, `tireDiameterMm`, `kCal`, and `drivePolarity`), Target Throttle `%`, and Steering (`%` and encoder degrees), disabling driving controls unless `VehicleDriver` is `READY` or `DRIVING` and battery >= `LOW_BATTERY_CUTOFF_PCT`, and gating steering until `driver.isSteeringHomed()` is `true`.
+While on `Drive`, the UI SHALL display live Speed in `m/s` (from drive `speedDegPerSec`, `driveGearRatio`, `tireDiameterMm`, `kCal`, and `drivePolarity`), Target Throttle `%`, and Steering (`%` and encoder degrees), disabling driving controls unless `VehicleDriver` is `READY` or `DRIVING` and battery >= `LOW_BATTERY_CUTOFF_PCT`, and gating steering until `driver.isSteeringReady()` is `true`.
 
-#### Scenario: Gauges update from telemetry and unhomed steering warns user
-- **WHEN** the Hub is connected while `driver.isSteeringHomed()` is `false`
-- **THEN** live telemetry gauges render `m/s` and encoder values while steering controls are gated and prompt for session steering homing
+#### Scenario: Gauges update from telemetry and unready steering warns user
+- **WHEN** the Hub is connected while `driver.isSteeringReady()` is `false`
+- **THEN** live telemetry gauges render `m/s` and encoder values while steering controls are gated and prompt for session steering calibration
 
 ### Requirement: Simultaneous multi-touch steering and throttle controls
 In Touch mode, the UI SHALL render a spring-return horizontal steering pad (`-100%..+100%`, snapping back to `0` on pointer release/cancel) and a vertical throttle pad (`-100%..+100%`), each tracking its own captured `pointerId` so simultaneous two-thumb steering and throttle operate independently with coalesced outbound commands.

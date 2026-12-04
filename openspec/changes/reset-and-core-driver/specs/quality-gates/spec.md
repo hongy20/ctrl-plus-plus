@@ -65,3 +65,14 @@ Vite SHALL configure `base: '/ctrl-plus-plus/'` for both dev and production buil
 #### Scenario: Production build emits valid PWA manifest
 - **WHEN** `vite build` completes
 - **THEN** `dist/manifest.webmanifest` contains `start_url: '/ctrl-plus-plus/'`, `scope: '/ctrl-plus-plus/'`, `display: 'standalone'`, and both `192x192` and `512x512` icon entries
+
+### Requirement: Architectural import boundary enforcement
+`eslint.config.js` SHALL enforce `no-restricted-imports` layer boundaries: UI modules (`src/App.tsx`, `src/components/**`, `src/hooks/**`, `src/lifecycle/**`) MUST only control hardware via `VehicleDriver` (`src/driver/vehicle-driver`), never importing `src/lwp/**` or internal `src/driver/` submodules (`src/main.tsx` wires `WebBleHubAdapter` into `VehicleDriver`); `src/core/**` MUST NOT import upward; `src/lwp/**` MUST NOT import `src/driver/**` or UI; and `src/driver/**` MUST NOT import UI.
+
+#### Scenario: UI importing LWP or internal driver submodule is rejected by lint
+- **WHEN** a file under `src/App.tsx`, `src/components/`, `src/hooks/`, or `src/lifecycle/` imports from `src/lwp/` or `src/driver/calibration`
+- **THEN** `npm run lint` fails with `no-restricted-imports`
+
+#### Scenario: Composition root wires adapter into driver cleanly
+- **WHEN** `src/main.tsx` instantiates `WebBleHubAdapter` and passes it to `VehicleDriver` for `<App driver={driver} />`
+- **THEN** `npm run lint` succeeds

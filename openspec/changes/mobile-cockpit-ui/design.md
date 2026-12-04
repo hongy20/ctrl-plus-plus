@@ -7,7 +7,7 @@ This change builds the React 19 + Tailwind CSS v4 mobile PWA interface on top of
 ## Goals / Non-Goals
 
 **Goals:**
-- Keep every React component, custom hook, and helper module focused and `<= 300` lines.
+- Keep React components, custom hooks, and helper modules focused by responsibility, enforcing the UI ↔ `VehicleDriver` boundary via ESLint `no-restricted-imports` (UI modules never import `src/lwp/*` or internal `src/driver/*` submodules).
 - Make simultaneous two-thumb driving effortless on Android Chrome using pointer-captured touch pads instead of native `<input type="range">` elements.
 - Support portrait and landscape Tilt driving with accessible emergency/progressive braking in every drive mode.
 
@@ -19,9 +19,9 @@ This change builds the React 19 + Tailwind CSS v4 mobile PWA interface on top of
 
 ```text
 src/
-├── main.tsx
+├── main.tsx                      # Composition root: wires WebBleHubAdapter into VehicleDriver & renders <App driver={driver} />
 ├── index.css
-├── App.tsx                       # Tab routing, global banners, TopBar + BottomNav
+├── App.tsx                       # Tab routing, global banners, TopBar + BottomNav (receives driver prop; no lwp/* imports)
 ├── lifecycle/
 │   └── mobile-guards.ts          # Screen Wake Lock + visibilitychange/pagehide failsafe
 ├── hooks/

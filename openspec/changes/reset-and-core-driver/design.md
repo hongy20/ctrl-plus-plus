@@ -4,10 +4,19 @@
 
 `Ctrl++` is a 100% client-side TypeScript/React PWA controlling stock LEGO Powered Up / Control+ BLE hubs via Web Bluetooth (`navigator.bluetooth`). The existing `src/` tree has reliability defects and spec contradictions; we are wiping `src/` and legacy application tests while keeping the Vite + TypeScript + Tailwind + PWA + GitHub Pages infrastructure. See `proposal.md` for the motivation and capability breakdown.
 
+## Glossary
+
+- **BLE**: Bluetooth Low Energy wireless link between the browser and the LEGO Hub.
+- **GATT**: Generic Attribute Profile — BLE's standard connection and data read/write channel (e.g., "GATT write" = sending a BLE packet to the Hub; `gattserverdisconnected` is the browser's BLE disconnect event).
+- **LWP**: LEGO Wireless Protocol v3 binary message format used by Powered Up / Control+ hubs.
+- **POS**: Hub Mode `0x02` relative motor encoder angle in degrees, which resets to `0` whenever the hub powers off.
+- **Steering Homing / Calibration**: Sweeping steering left/right to physical stops each BLE session to find center and mark `isSteeringReady()` true.
+- **`kCal`**: Empirical speed correction multiplier measured from the 1 m floor run to compensate for tire squash and floor slip.
+
 ## Goals / Non-Goals
 
 **Goals:**
-- Replace the tangled legacy `src/` implementation with clean, modular TypeScript layers (`core/`, `lwp/`, `driver/`) with no circular dependencies and strict `<= 300`-line source files.
+- Replace the tangled legacy `src/` implementation with clean, modular TypeScript layers (`core/`, `lwp/`, `driver/`) with no circular dependencies and cohesive, responsibility-based modules enforced via ESLint layer import boundaries (without arbitrary line-count caps).
 - Resolve every hardware/protocol conflict discovered during the spec audit before any UI code is written.
 - Enforce >= 80% test coverage via `@vitest/coverage-v8` while removing arbitrary documentation line-count caps.
 
@@ -46,8 +55,8 @@ src/
    - *Decision*: `emergencyStop()` sends `StartPower(drivePort, 127)` (LWP unregulated electrical **BRAKE**, motor leads shorted—not active `StartSpeed(0)` `HOLD POSITION`) on drive and `StartPower(steerPort, 0)` (coast/float) on steering.
    - *Rationale*: `StartPower(0)` on drive lets a fast car roll freely into obstacles, while `StartPower(127)` on steering locks gears against mechanical stops, and `StartSpeed(0)` PID position hold fights external pushes on a stopped car. Splitting electrical brake on drive (`127`) and coast on steer (`0`) stops the car fast without gear strain.
 
-3. **Explicit Uncalibrated & Session-Homed Steering Guard**
-   - *Decision*: `setSteering(angleNorm)` rejects unless `isSteeringHomed()` is `true` in the active connection session and `leftLimit`, `rightLimit`, and `centerPos` are non-null (`isSteeringHomed()` resets to `false` on every `connect()`/`disconnect()` and on `resetHubCalibration()` / preset change), rather than silently guessing `[-100, +100]` or trusting `POS` coordinates across hub power cycles.
+3. **Explicit Uncalibrated & Session-Calibrated Steering Guard**
+   - *Decision*: `setSteering(angleNorm)` rejects unless `isSteeringReady()` is `true` in the active connection session and `leftLimit`, `rightLimit`, and `centerPos` are non-null (`isSteeringReady()` resets to `false` on every `connect()`/`disconnect()` and on `resetHubCalibration()` / preset change), rather than silently guessing `[-100, +100]` or trusting `POS` coordinates across hub power cycles.
    - *Rationale*: LEGO Control+ `POS` (Mode `0x02`, used by `GoToAbsolutePosition`) starts from `0` at whatever angle the steering motor rests when the hub powers on, and assembly gear meshing shifts limits; trusting prior-power-cycle `POS` limits can drive the rack into hard stops. Session homing takes ~1 second and guarantees exact physical alignment.
 
 4. **Derived Speed Calibration Target & Physics Model**
@@ -64,6 +73,9 @@ src/
 7. **Calibration Reset Epoch Tracking & Atomic Locking**
    - *Decision*: `storage.ts` maintains a per-hub calibration epoch token (`crypto.randomUUID()`) persisted in `localStorage` (`ctrlpp:epoch:<hubId>`, synced via `storage` event listener and `BroadcastChannel('ctrlpp:hub-epochs')` with single-tab in-memory fallback) that rotates on `resetHubCalibration()`, `forgetHub()`, and preset/diameter changes. Every hub profile read-modify-write and mutation (`getOrCreateHubProfile()`, `saveHubCalibration()`, `resetHubCalibration()`, `forgetHub()`, `updateHubParameters()`) plus `VehicleDriver`'s epoch-validation + save/homing commit serialize per hub via `navigator.locks.request('ctrlpp:hub:' + hubId, ...)` in browser sessions (where WebBLE + `navigator.locks` are always present).
    - *Rationale*: Cross-tab atomic epoch validation and persistence apply **only when `localStorage` and `navigator.locks` are both available** (unique random tokens in shared storage checked under `navigator.locks` serialize reconnect updates, resets, epoch checks, saves, and homing). When `localStorage` is unavailable, profiles are strictly tab-local in-memory only (no shared cross-tab state exists to enforce atomic epoch checks across tabs); `BroadcastChannel('ctrlpp:hub-epochs')` provides best-effort invalidation of active calibrations across open tabs rather than atomic cross-tab save rejection (and if `BroadcastChannel` is also unavailable, epoch tracking is strictly single-tab). When `navigator.locks` is unavailable (e.g., `jsdom` unit tests or non-WebBLE environments), operations serialize through an in-process per-hub async mutex scoped strictly to single-context execution—never pretending synchronous JS provides cross-tab `localStorage` atomicity.
+
+8. **ESLint Layer & UI ↔ Driver Import Boundaries**
+   - *Decision*: Enforce `no-restricted-imports` in `eslint.config.js` so UI files (`src/App.tsx`, `src/components/**`, `src/hooks/**`, `src/lifecycle/**`) only interact with vehicle hardware via `VehicleDriver` (`src/driver/vehicle-driver`), with `src/main.tsx` as the sole composition root wiring `WebBleHubAdapter` into `VehicleDriver`, and lower layers (`core/`, `lwp/`, `driver/`) unable to import upward.
 
 ## Risks / Trade-offs
 
