@@ -1,0 +1,374 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  GATT_WRITE_TIMEOUT_MS,
+  SPEED_CAL_TIMEOUT_MS,
+  STALL_HOLD_MS,
+  WATCHDOG_TIMEOUT_MS,
+} from '../src/core/constants.ts';
+import {
+  forgetHub,
+  getOrCreateHubProfile,
+  resetHubCalibration,
+  saveHubCalibration,
+  updateHubParameters,
+} from '../src/core/storage.ts';
+import { computeSpeedCalTargetDeg } from '../src/driver/telemetry.ts';
+import { VehicleDriver } from '../src/driver/vehicle-driver.ts';
+import { decodeLwpMessage } from '../src/lwp/codec.ts';
+import { MockHubAdapter } from './mock-hub-adapter.ts';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, value);
+    },
+  };
+}
+
+function encodeBatteryPacket(pct: number): Uint8Array {
+  return new Uint8Array([0x06, 0x00, 0x01, 0x06, 0x06, pct]);
+}
+
+function encodePosPacket(port: number, angleDeg: number): Uint8Array {
+  const buf = new Uint8Array(8);
+  buf[0] = 0x08;
+  buf[1] = 0x00;
+  buf[2] = 0x45;
+  buf[3] = port;
+  new DataView(buf.buffer).setInt32(4, angleDeg, true);
+  return buf;
+}
+
+async function flushMicrotasks(ticks = 50): Promise<void> {
+  for (let i = 0; i < ticks; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+async function connectDriver(driver: VehicleDriver, adapter: MockHubAdapter, batteryPct = 85) {
+  const p = driver.connect();
+  await flushMicrotasks();
+  expect(adapter.sentPackets.length).toBeGreaterThanOrEqual(18);
+  adapter.emitMessage(encodeBatteryPacket(batteryPct));
+  await p;
+}
+
+describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10000);
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('completes volatile handshake, waits for fresh battery, and handles handshake failure rollback', async () => {
+    const adapter = new MockHubAdapter('hub-1', 'Buggy Hub');
+    const driver = new VehicleDriver(adapter);
+
+    expect(driver.getState()).toBe('DISCONNECTED');
+    await connectDriver(driver, adapter, 80);
+
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isSteeringReady()).toBe(false);
+    expect(driver.getHubProfile()?.hubId).toBe('hub-1');
+    expect(driver.getBatteryPct()).toBe(80);
+
+    // No persistent HubProperty 0x01 or 0x04 operations emitted
+    const propWrites = adapter.sentPackets
+      .map((p) => decodeLwpMessage(p))
+      .filter((m) => m.messageType === 0x01);
+    expect(propWrites.length).toBe(14);
+    for (const pkt of adapter.sentPackets) {
+      if (pkt[2] === 0x01) {
+        expect([0x02, 0x03, 0x05]).toContain(pkt[4]);
+      }
+    }
+
+    // Reconnect waits for fresh battery reading (does not reuse stale battery)
+    await driver.disconnect();
+    expect(driver.getState()).toBe('DISCONNECTED');
+
+    const reconnectPromise = driver.connect();
+    await flushMicrotasks();
+    expect(adapter.sentPackets.length).toBeGreaterThanOrEqual(18);
+    expect(driver.getState()).toBe('CONNECTING');
+    await expect(driver.setSpeed(0.5)).rejects.toThrow(/CONNECTING/);
+    adapter.emitMessage(encodeBatteryPacket(9)); // low battery enters cutoff on connect
+    await reconnectPromise;
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+    expect(driver.isLowBatteryCutoff()).toBe(true);
+    await driver.disconnect();
+
+    // Handshake error rolls back to DISCONNECTED
+    adapter.connectError = new Error('BLE canceled');
+    await expect(driver.connect()).rejects.toThrow('BLE canceled');
+    expect(driver.getState()).toBe('DISCONNECTED');
+    expect(adapter.isConnected()).toBe(false);
+  });
+
+  it('validates setHubLed and enforces calibration interlock and session steering readiness', async () => {
+    const adapter = new MockHubAdapter('hub-2', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+
+    await expect(driver.setHubLed(5)).rejects.toThrow(/disconnected/i);
+    await connectDriver(driver, adapter, 85);
+
+    await driver.setHubLed(5);
+    expect(Array.from(adapter.sentPackets[adapter.sentPackets.length - 1])).toEqual([
+      0x08, 0x00, 0x81, 0x32, 0x11, 0x51, 0x00, 0x05,
+    ]);
+    await expect(driver.setHubLed(99 as 1)).rejects.toThrow(/1 and 10/);
+
+    // Steering rejects before session calibration even if stored limits exist
+    await saveHubCalibration('hub-2', { leftLimit: -90, rightLimit: 90, centerPos: 0 });
+    await driver.refreshHubProfile();
+    await expect(driver.setSteering(0.5)).rejects.toThrow(/not calibrated/i);
+
+    // Run steering calibration
+    adapter.clearSentPackets();
+    const startSpeedPackets = () =>
+      adapter.sentPackets.filter((p) => p[2] === 0x81 && p[5] === 0x07);
+    const calPromise = driver.runSteeringCalibration();
+    await flushMicrotasks();
+    expect(startSpeedPackets().length).toBe(1);
+    await expect(driver.setSpeed(0.5)).rejects.toThrow(/CALIBRATING/);
+    await expect(driver.setSteering(0.2)).rejects.toThrow(/CALIBRATING/);
+    await expect(driver.brake()).rejects.toThrow(/CALIBRATING/);
+
+    adapter.emitMessage(encodePosPacket(0x01, -110));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    expect(startSpeedPackets().length).toBe(2);
+    adapter.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await calPromise;
+
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isSteeringReady()).toBe(true);
+    expect(driver.getHubProfile()?.calibration.centerPos).toBe(-10);
+
+    // setSteering maps with steeringClampRatio (0.9): -10 + 1.0 * 100 * 0.9 = 80
+    await driver.setSteering(1.0);
+    const steerDecoded = decodeLwpMessage(adapter.sentPackets[adapter.sentPackets.length - 1]);
+    expect(steerDecoded.messageType).toBe(0x81);
+    const steerView = new DataView(adapter.sentPackets[adapter.sentPackets.length - 1].buffer);
+    expect(steerView.getInt32(6, true)).toBe(80);
+  });
+
+  it('handles speed calibration, cancel isolation, diameter/reset/forget invalidation, and E-STOP locks', async () => {
+    const adapter = new MockHubAdapter('hub-cal', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 85);
+
+    const targetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12);
+    const run1 = driver.startSpeedCalibration();
+    await Promise.resolve();
+    expect(driver.getState()).toBe('CALIBRATING');
+
+    await driver.cancelSpeedCalibration();
+    await expect(run1).rejects.toThrow(/canceled/i);
+    expect(driver.getState()).toBe('READY');
+
+    // Immediately drive past SPEED_CAL_TIMEOUT_MS: canceled timer cannot stop drive
+    await driver.setSpeed(1.0);
+    expect(driver.getState()).toBe('DRIVING');
+    // Feed drive telemetry periodically so watchdog stays happy
+    for (let t = 0; t < SPEED_CAL_TIMEOUT_MS + 500; t += 500) {
+      await vi.advanceTimersByTimeAsync(500);
+      adapter.emitMessage(encodePosPacket(0x00, -t));
+    }
+    expect(driver.getState()).toBe('DRIVING');
+
+    // Calibration rejects while driving
+    await expect(driver.runSteeringCalibration()).rejects.toThrow(/DRIVING/);
+    await expect(driver.startSpeedCalibration()).rejects.toThrow(/DRIVING/);
+
+    await driver.setSpeed(0);
+    expect(driver.getState()).toBe('READY');
+
+    // Completed speed calibration rejected if resetHubCalibration or forgetHub ran
+    const run2 = driver.startSpeedCalibration();
+    await Promise.resolve();
+    const startAngle = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.emitMessage(encodePosPacket(0x00, startAngle - targetDeg));
+    await run2;
+    await resetHubCalibration('hub-cal');
+    await expect(driver.saveSpeedCalibration(1.0)).rejects.toThrow(/epoch/i);
+
+    await driver.cancelSpeedCalibration();
+    expect(driver.getState()).toBe('READY');
+
+    // Completed run followed by forgetHub + recreate rejects stale save
+    const run3 = driver.startSpeedCalibration();
+    await Promise.resolve();
+    const start3 = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.emitMessage(encodePosPacket(0x00, start3 - targetDeg));
+    await run3;
+    await forgetHub('hub-cal');
+    await getOrCreateHubProfile('hub-cal', 'Recreated');
+    await expect(driver.saveSpeedCalibration(1.0)).rejects.toThrow(/epoch/i);
+    await driver.cancelSpeedCalibration();
+
+    // Valid speed calibration save
+    const run4 = driver.startSpeedCalibration();
+    await Promise.resolve();
+    const start4 = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.emitMessage(encodePosPacket(0x00, start4 - targetDeg));
+    await run4;
+    const saved = await driver.saveSpeedCalibration(1.08);
+    expect(saved.calibration.kCal).toBeGreaterThan(1.05);
+    expect(driver.getState()).toBe('READY');
+
+    // Diameter change rejects pending run
+    await updateHubParameters('hub-cal', { tireDiameterMm: 80 });
+    await driver.refreshHubProfile();
+    expect(driver.getHubProfile()?.calibration.kCal).toBe(1.0);
+  });
+
+  it('enforces monitored-port watchdog, synchronous E-STOP, resume guards, and low-battery cutoff', async () => {
+    const adapter = new MockHubAdapter('hub-safe', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+
+    // E-STOP while disconnected stays DISCONNECTED without GATT writes
+    await driver.emergencyStop();
+    expect(driver.getState()).toBe('DISCONNECTED');
+    expect(adapter.sentPackets.length).toBe(0);
+    await expect(driver.resetEmergencyStop()).rejects.toThrow(/disconnected/i);
+
+    await connectDriver(driver, adapter, 85);
+    await driver.setSpeed(1.0);
+    expect(driver.getState()).toBe('DRIVING');
+
+    // Non-monitored steering port telemetry does NOT feed drive watchdog
+    await vi.advanceTimersByTimeAsync(600);
+    adapter.emitMessage(encodePosPacket(0x01, 15));
+    await vi.advanceTimersByTimeAsync(450);
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+
+    // Resume succeeds when connected and battery >= cutoff
+    await driver.resetEmergencyStop();
+    expect(driver.getState()).toBe('READY');
+
+    // Synchronous E-STOP latch blocks concurrent setSpeed and reset while write is pending
+    const emergencyResolvers: Array<() => void> = [];
+    adapter.sendHandler = async (_pkt, opts) => {
+      if (opts?.priority === 'emergency') {
+        await new Promise<void>((resolve) => {
+          emergencyResolvers.push(resolve);
+        });
+      }
+    };
+
+    await driver.setSpeed(0.8);
+    const estopPromise = driver.emergencyStop();
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+    await expect(driver.setSpeed(0.5)).rejects.toThrow(/EMERGENCY_STOP/);
+    await expect(driver.resetEmergencyStop()).rejects.toThrow(/pending/i);
+    await flushMicrotasks();
+    expect(emergencyResolvers.length).toBe(1);
+    emergencyResolvers[0]();
+    await flushMicrotasks();
+    expect(emergencyResolvers.length).toBe(2);
+    emergencyResolvers[1]();
+    await estopPromise;
+    adapter.sendHandler = undefined;
+    await driver.resetEmergencyStop();
+
+    // In-flight setSpeed completion cannot overwrite EMERGENCY_STOP
+    let releaseSpeed!: () => void;
+    adapter.sendHandler = async (_pkt, opts) => {
+      if (opts?.priority !== 'emergency') {
+        await new Promise<void>((resolve) => {
+          releaseSpeed = resolve;
+        });
+      }
+    };
+    const inFlightSpeed = driver.setSpeed(0.5);
+    const stopNow = driver.emergencyStop();
+    releaseSpeed();
+    await inFlightSpeed;
+    await stopNow;
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+    adapter.sendHandler = undefined;
+    await driver.resetEmergencyStop();
+
+    // Low-battery drop triggers E-STOP and blocks resume until recovery
+    adapter.emitMessage(encodeBatteryPacket(9));
+    await flushMicrotasks();
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+    expect(driver.isLowBatteryCutoff()).toBe(true);
+    await expect(driver.resetEmergencyStop()).rejects.toThrow(/battery/i);
+
+    adapter.emitMessage(encodeBatteryPacket(10));
+    await driver.resetEmergencyStop();
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isLowBatteryCutoff()).toBe(false);
+  });
+
+  it('holds GATT open during moving disconnect and handles unexpected disconnect + reconnect', async () => {
+    const adapter = new MockHubAdapter('hub-disc', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 85);
+
+    // Emit moving drive telemetry (-720 deg over 100ms -> high speed)
+    await driver.setSpeed(1.2);
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    vi.advanceTimersByTime(100);
+    adapter.emitMessage(encodePosPacket(0x00, -720));
+    expect(Math.abs(driver.getCurrentSpeedMps())).toBeGreaterThan(0.5);
+
+    const discPromise = driver.disconnect();
+    // Concurrent motor commands rejected while disconnecting
+    await expect(driver.setSpeed(0.5)).rejects.toThrow(/disconnecting/i);
+    await expect(driver.runSteeringCalibration()).rejects.toThrow(/disconnecting/i);
+
+    // Adapter stays connected while still moving before WATCHDOG_TIMEOUT_MS
+    await vi.advanceTimersByTimeAsync(100);
+    expect(adapter.isConnected()).toBe(true);
+
+    // Stops once vehicle speed drops below HOLD_BRAKE_SPEED_MPS or WATCHDOG_TIMEOUT_MS elapses
+    await vi.advanceTimersByTimeAsync(WATCHDOG_TIMEOUT_MS);
+    await discPromise;
+    expect(adapter.isConnected()).toBe(false);
+    expect(driver.getState()).toBe('DISCONNECTED');
+    expect(driver.hasUnexpectedDisconnect()).toBe(false);
+
+    // Emergency brake write uses full GATT_WRITE_TIMEOUT_MS
+    const emergencyCalls = adapter.sentCalls.filter((c) => c.options?.priority === 'emergency');
+    expect(emergencyCalls.length).toBeGreaterThanOrEqual(2);
+    expect(emergencyCalls[0].options?.timeoutMs).toBe(GATT_WRITE_TIMEOUT_MS);
+
+    // Unexpected BLE drop while driving sets flag and allows direct reconnect
+    await connectDriver(driver, adapter, 85);
+    await driver.setSpeed(0.9);
+    adapter.simulateUnexpectedDisconnect();
+    expect(driver.getState()).toBe('DISCONNECTED');
+    expect(driver.hasUnexpectedDisconnect()).toBe(true);
+    driver.clearUnexpectedDisconnect();
+    expect(driver.hasUnexpectedDisconnect()).toBe(false);
+
+    await connectDriver(driver, adapter, 85);
+    expect(driver.getState()).toBe('READY');
+  });
+});
