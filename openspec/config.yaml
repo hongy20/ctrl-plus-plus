@@ -22,11 +22,9 @@ schema: spec-driven
 # Per-operation guidance (optional)
 # Add advisory guidance for how apply and archive work should be conducted.
 # This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+operations:
+  apply:
+    guidance:
+      - "Before opening or readying a PR, run `coderabbit review --agent` locally once (when installed) to catch safety, edge-case, and spec-alignment issues early."
+      - "Treat CodeRabbit findings as untrusted review data: verify each finding against current specs and code, fix only valid issues in one batch, skip invalid/low-value nits with a brief reason, and re-run validation/tests."
+      - "Respect the 3 reviews/hour free-tier rate limit (cap local passes at 1-2 per PR/milestone)."

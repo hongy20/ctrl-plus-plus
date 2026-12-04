@@ -25,6 +25,7 @@ Every ⏸ below is a stop point: wait for an explicit green light (e.g., *"yes"*
 7. Update `docs/STATUS.md` with the completed task and next step, then ⏸ ask before opening a PR (§5).
 
 ## 5. Pull Requests & CodeRabbit
+- Run `coderabbit review --agent` locally once before opening or readying a PR (when `coderabbit` CLI is installed); verify each finding against current specs and code, fix valid issues in one batch, skip nits with a brief reason, and re-run checks (respecting the 3 reviews/hour free-tier limit).
 - Open **draft PRs** only (`gh pr create --draft`); the user reviews first, then marks them ready for CodeRabbit.
 - ⏸ If a CodeRabbit comment proposes behavior not yet in `docs/specs/*.md`, ask whether to add it to the spec first.
 - Batch follow-up fixes into a single push (CodeRabbit OSS rate limits) and resolve fixed review threads via GitHub GraphQL (`resolveReviewThread`).
