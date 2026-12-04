@@ -7,7 +7,7 @@ Defines the vehicle runtime state machine, calibration workflows, closed-loop sp
 ## ADDED Requirements
 
 ### Requirement: Calibration tuning constants
-The driver SHALL export and enforce the calibration tuning constants `STALL_SPEED_DEG_S = 5`, `STALL_HOLD_MS = 250`, `CALIBRATION_STALL_TIMEOUT_MS = 5000`, `STEER_CAL_SPEED = 30`, `STEER_CAL_MAX_POWER = 40`, `MIN_STEER_SPAN_DEG = 20`, `SPEED_CAL_TARGET_METERS = 1.0`, and `SPEED_CAL_DRIVE_SPEED = 40`.
+The driver SHALL export and enforce the calibration tuning constants `STALL_SPEED_DEG_S = 5`, `STALL_HOLD_MS = 250`, `CALIBRATION_STALL_TIMEOUT_MS = 5000`, `STEER_CAL_SPEED = 30`, `STEER_CAL_MAX_POWER = 40`, `MIN_STEER_SPAN_DEG = 20`, `SPEED_CAL_TARGET_METERS = 1.0`, `SPEED_CAL_DRIVE_SPEED = 40`, and `SPEED_CAL_TIMEOUT_MS = 10000`.
 
 #### Scenario: Calibration constants are exported by name
 - **WHEN** consumer modules or unit tests import driver calibration constants
@@ -47,18 +47,34 @@ Upon `connect()`, `VehicleDriver` SHALL transition from `DISCONNECTED` through `
 - **THEN** calibration fails without overwriting stored limits and restores `READY` (or `EMERGENCY_STOP` on fault)
 
 ### Requirement: Speed calibration run
-`startSpeedCalRun()` SHALL enter `CALIBRATING`, compute `targetDeg = Math.round((SPEED_CAL_TARGET_METERS / (Math.PI * tireDiameterMm / 1000)) * 360)`, drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until the absolute drive encoder displacement `Math.abs(currentAngleDeg - startAngleDeg)` reaches or exceeds `targetDeg` for either drive polarity, and stop.
+`startSpeedCalRun()` SHALL bind to the active `tireDiameterMm`, enter `CALIBRATING`, drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `Math.abs(currentAngleDeg - startAngleDeg) >= targetDeg` (`SPEED_CAL_TARGET_METERS`), then stop. On drive stall (`|deg/s| < STALL_SPEED_DEG_S` for `STALL_HOLD_MS`) or `SPEED_CAL_TIMEOUT_MS` timeout, it SHALL stop the motor, abort without saving, reject, and return to `READY`.
 
 #### Scenario: Either drive polarity stops at the target encoder displacement
-- **WHEN** the drive encoder moves by `+targetDeg` or `-targetDeg` from its starting angle during a speed calibration run
+- **WHEN** the drive encoder moves by `+targetDeg` or `-targetDeg` (`targetDeg = Math.round((SPEED_CAL_TARGET_METERS / (Math.PI * tireDiameterMm / 1000)) * 360)`) from its starting angle during a speed calibration run
 - **THEN** the drive motor stops in either case
 
+#### Scenario: Speed calibration aborts on drive stall or timeout
+- **WHEN** the drive motor stalls for `STALL_HOLD_MS` or fails to reach `targetDeg` within `SPEED_CAL_TIMEOUT_MS`
+- **THEN** the drive motor stops, calibration aborts without modifying `kCal`, the run rejects, and state returns to `READY`
+
 ### Requirement: Save or cancel empirical speed calibration
-`saveSpeedCal(measuredMeters)` SHALL compute `kCal = measuredMeters / theoreticalMeters`, persist `kCal`, and return to `READY`; `cancelSpeedCal()` SHALL stop the motor and return to `READY`.
+`saveSpeedCal(measuredMeters)` SHALL reject without modifying `kCal` or exiting `CALIBRATING` if the run is incomplete, `measuredMeters` is not positive and finite, `tireDiameterMm` changed, or calibration was reset since `startSpeedCalRun()`; otherwise it SHALL persist `kCal = measuredMeters / theoreticalMeters` and return to `READY`. `cancelSpeedCal()` SHALL stop the motor and return to `READY`.
 
 #### Scenario: Completed speed calibration run saves empirical kCal
 - **WHEN** `startSpeedCalRun()` completes its target encoder travel and `saveSpeedCal(1.08)` is called
 - **THEN** `kCal` is updated to `1.08 / theoreticalMeters`, persisted in the active `HubProfile`, and state returns to `READY`
+
+#### Scenario: Early save before run completion is rejected
+- **WHEN** `saveSpeedCal(1.0)` is called while `startSpeedCalRun()` is still in progress and has not reached `targetDeg`
+- **THEN** `saveSpeedCal()` rejects without persisting `kCal`, motor calibration state remains governed by the active run, and the driver does not enter `READY` prematurely
+
+#### Scenario: Save after tire diameter change is rejected
+- **WHEN** `tireDiameterMm` changes after `startSpeedCalRun()` starts and `saveSpeedCal(1.0)` is subsequently called
+- **THEN** `saveSpeedCal()` rejects without persisting a stale `kCal`
+
+#### Scenario: Save after calibration reset with unchanged diameter is rejected
+- **WHEN** `resetHubCalibration()` clears calibration after `startSpeedCalRun()` starts or completes (even with `tireDiameterMm` unchanged) and `saveSpeedCal(1.0)` is called
+- **THEN** `saveSpeedCal()` rejects without persisting a stale `kCal`
 
 #### Scenario: Canceling speed calibration restores READY without saving
 - **WHEN** `cancelSpeedCal()` is called during or after `startSpeedCalRun()` before saving
@@ -105,7 +121,7 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 - **THEN** speed ramps down to `0.4` m/s, remains in `DRIVING`, and does not send hold-brake `StartPower(127)`
 
 ### Requirement: Telemetry heartbeat polling and watchdog
-While in `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored motor port via `PortValueRequest` at `WATCHDOG_POLL_HZ`. It SHALL monitor the drive motor port in `DRIVING` and the port of the motor controlled by the active calibration routine in `CALIBRATING`. Only telemetry from the monitored port SHALL reset the `WATCHDOG_TIMEOUT_MS` timer; if that port does not report before timeout, the driver SHALL trigger `emergencyStop()`.
+While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port (drive port when `DRIVING`, active calibration port when `CALIBRATING`) via `PortValueRequest` at `WATCHDOG_POLL_HZ` and bound outbound `HubAdapter` writes to the remaining `WATCHDOG_TIMEOUT_MS` budget. Only monitored-port telemetry resets `WATCHDOG_TIMEOUT_MS`; timeout triggers `emergencyStop()`.
 
 #### Scenario: Telemetry silence triggers emergency stop
 - **WHEN** the driver is `DRIVING` or `CALIBRATING` and no telemetry from the monitored port arrives for `WATCHDOG_TIMEOUT_MS`

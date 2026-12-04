@@ -64,9 +64,23 @@ The Brake button SHALL be accessible in both Touch and Tilt modes; a tap shorter
 - **WHEN** the user holds the Brake button for `>= BRAKE_TAP_MAX_MS`
 - **THEN** `driver.brake()` ramps speed to `0` and engages motor hold-brake
 
+### Requirement: Short Brake tap precedence in Tilt mode
+When a short Brake tap (`< BRAKE_TAP_MAX_MS`) triggers in Tilt mode, the cockpit SHALL discard queued Tilt throttle setpoints and block subsequent Tilt orientation samples from increasing speed or canceling the tap brake ramp until the reduced target speed is reached and a fresh post-tap Tilt sample falls within the throttle deadzone (or commands a lower magnitude toward `0`).
+
+#### Scenario: Continuing Tilt input cannot cancel a short Brake tap
+- **WHEN** cruising at full Tilt throttle, the user taps Brake for `< BRAKE_TAP_MAX_MS` and full Tilt orientation samples continue arriving
+- **THEN** queued Tilt throttle setpoints are discarded, continuing full Tilt samples do not cancel the `80%` brake ramp, and Tilt regains acceleration authority only after the reduced target is reached and a fresh neutral deadzone sample arrives
+
 ### Requirement: Long Brake hold overrides Tilt throttle
-When the press reaches `BRAKE_TAP_MAX_MS`, the cockpit SHALL discard queued non-zero Tilt throttle setpoints and suppress all new Tilt throttle commands until Brake is released and the full stop completes. Tilt throttle SHALL regain authority only after a fresh post-release sample is within the throttle deadzone, received after the full stop with driving controls enabled. Only subsequent samples may command non-zero throttle.
+When the press reaches `BRAKE_TAP_MAX_MS`, the cockpit SHALL discard every queued Tilt throttle setpoint (including zero) and prevent any Tilt setpoint from reaching the driver until Brake is released, the full stop completes, and driving controls are enabled. Tilt throttle SHALL regain authority only after a fresh post-release sample within the deadzone arrives under those conditions; only subsequent samples may command non-zero throttle.
 
 #### Scenario: Continued Tilt input cannot override a long Brake hold
-- **WHEN** Brake reaches `BRAKE_TAP_MAX_MS` with a non-zero Tilt throttle setpoint queued, and non-neutral Tilt input continues through the hold and after release
-- **THEN** the queued setpoint is discarded, Tilt does not override the ramp or hold-brake, and non-zero throttle stays blocked after release until a neutral sample arrives with driving controls enabled and the stop complete; a subsequent non-neutral sample can then command throttle
+- **WHEN** Brake reaches `BRAKE_TAP_MAX_MS` with any Tilt throttle setpoint (zero or non-zero) queued, and Tilt input continues through the hold and after release
+- **THEN** every queued Tilt setpoint is discarded, no Tilt setpoint reaches the driver until release, full stop completion, and enabled driving controls, and non-zero throttle stays blocked until a fresh post-release neutral sample arrives followed by a subsequent sample
+
+### Requirement: Long Brake hold overrides Touch throttle
+When a Touch-mode Brake press reaches `BRAKE_TAP_MAX_MS`, the cockpit SHALL discard queued Touch throttle setpoints (including zero), ignore active Touch throttle drags, and reset target throttle to `0%` until Brake is released, the full stop completes, and driving controls are enabled. Touch throttle SHALL resume commanding speed only on a new pointer interaction after those conditions are met.
+
+#### Scenario: Touch throttle cannot override a long Brake hold
+- **WHEN** the user drags Touch throttle while holding Brake for `>= BRAKE_TAP_MAX_MS`, and continues dragging after Brake release
+- **THEN** queued Touch throttle setpoints are discarded, active drags are ignored with target throttle reset to `0%`, and speed commands resume only on a new pointer interaction started after Brake release, stop completion, and enabled controls

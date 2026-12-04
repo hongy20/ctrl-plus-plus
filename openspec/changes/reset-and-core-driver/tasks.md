@@ -2,7 +2,7 @@
 
 ## 1. Repository Reset & Quality Gates
 
-- [ ] 1.1 Remove legacy `src/` files and legacy application test files (`tests/*.test.ts` except `tests/tech-config.test.ts`), add a minimal `src/main.tsx` entry stub so `vite build` succeeds, and remove `docs/` (`SPEC.md`, `STATUS.md`, `specs/`, `plans/`). Verify `git status` shows only expected deletions and minimal entry stub.
+- [ ] 1.1 Remove legacy `src/` files and legacy application test files (`tests/*.test.ts` except `tests/tech-config.test.ts`), add a minimal `src/main.tsx` entry stub so `vite build` succeeds on the rewrite integration branch (do not merge stub alone to `main`), and remove `docs/` (`SPEC.md`, `STATUS.md`, `specs/`, `plans/`). Verify `git status` shows only expected deletions and minimal entry stub.
 - [ ] 1.2 Migrate durable project constraints into `openspec/config.yaml` and update `AGENTS.md` to reflect OpenSpec-based workflow. Verify `openspec doctor` reports no errors.
 - [ ] 1.3 Update `.github/workflows/ci-cd.yml` to remove the Markdown `wc -l` line-cap step, install `@vitest/coverage-v8` via `npm i -D @vitest/coverage-v8`, configure Vitest coverage (`>= 80%` lines, functions, branches, statements across `src/`) and `"test": "vitest run --coverage"` in `package.json`, and update `tests/tech-config.test.ts` to verify CI/CD, Node engine sync, coverage config, and PWA manifest. Verify `npm run lint && npm test -- --coverage.enabled=false tests/tech-config.test.ts && npm run build` passes.
 
@@ -32,4 +32,5 @@
 
 ## Workflow follow-up
 
+- Keep `reset-and-core-driver` on a rewrite integration branch until `mobile-cockpit-ui` lands before merging to `main`, so GitHub Pages never deploys the temporary `src/main.tsx` stub.
 - Remove `openspec/specs/.gitkeep` and `openspec/changes/archive/.gitkeep` once `reset-and-core-driver` is archived and both directories contain real files.

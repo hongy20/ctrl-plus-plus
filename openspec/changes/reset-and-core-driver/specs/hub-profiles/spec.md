@@ -22,11 +22,15 @@ When `getOrCreateHubProfile(hubId, advertisedName, setId?)` is called, the syste
 - **THEN** the system falls back to in-memory storage or re-seeds a valid profile without crashing
 
 ### Requirement: Calibration persistence
-When `saveHubCalibration(hubId, patch)` is called, the system SHALL validate finite numeric calibration values (`kCal > 0` if supplied) and merge `leftLimit`, `rightLimit`, `centerPos`, and `kCal` into the hub's persisted `HubProfile`, throwing an error if `hubId` does not exist.
+When `saveHubCalibration(hubId, patch)` is called, the system SHALL validate finite numeric values (`kCal > 0` if supplied) and merge `leftLimit`, `rightLimit`, `centerPos`, and `kCal` into the persisted `HubProfile`; when all three steering values are non-null, it SHALL require `leftLimit < rightLimit` and `leftLimit <= centerPos <= rightLimit`, throwing without writing if invalid or `hubId` is missing.
 
 #### Scenario: Saving steering and speed calibration merges fields
 - **WHEN** `saveHubCalibration("hub-1", { leftLimit: -90, rightLimit: 90, centerPos: 0 })` is followed by `saveHubCalibration("hub-1", { kCal: 1.08 })`
 - **THEN** the persisted profile retains both the steering limits/center and `kCal: 1.08`
+
+#### Scenario: Invalid steering calibration range is rejected
+- **WHEN** `saveHubCalibration("hub-1", { leftLimit: -90, rightLimit: 90, centerPos: 500 })` or `leftLimit >= rightLimit` is called
+- **THEN** the system throws a validation error and leaves the stored calibration unchanged
 
 #### Scenario: Saving calibration for unknown hub rejects
 - **WHEN** `saveHubCalibration("missing-hub", { kCal: 1.0 })` is called
@@ -48,14 +52,18 @@ When `updateHubParameters(hubId, patch)` is called, the system SHALL validate an
 - **THEN** `tireDiameterMm`, `steeringClampRatio`, and `defaultBrakeIntensity` reset to the selected vehicle's stock defaults and `calibration` resets to `{ leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 }`
 
 ### Requirement: Tire diameter changes reset speed correction
-When the effective tire diameter changes without a preset switch, the system SHALL reset `kCal` to `1.0` in the same update and preserve steering calibration. The vehicle uses the new diameter without an empirical correction until a new speed calibration run is completed and saved for that diameter.
+When the effective tire diameter changes without a preset switch, the system SHALL reset `kCal` to `1.0` in the same update, preserve steering calibration, and invalidate any active or completed speed calibration run started for the prior diameter so saving that run is rejected until a new run completes for the updated diameter.
 
 #### Scenario: Changing tire diameter clears the previous speed correction
 - **WHEN** a hub with a saved non-default `kCal` receives a different `tireDiameterMm` without switching presets
 - **THEN** the new diameter and `kCal: 1.0` are persisted together, and the existing steering limits and center are preserved
 
+#### Scenario: Diameter change during speed calibration prevents saving stale correction
+- **WHEN** a hub's `tireDiameterMm` is updated after a speed calibration run was started for the previous diameter and a save is attempted for that run
+- **THEN** the new diameter and `kCal: 1.0` remain persisted and saving the stale calibration run is rejected
+
 ### Requirement: Remembered hubs registry management
-The system SHALL provide `listRememberedHubs()` (returning valid stored profiles sorted by `lastConnectedAt` descending while ignoring corrupt entries), `resetHubCalibration(hubId)` (restoring stock vehicle defaults and clearing calibration while keeping `name` and `ledColor`), and `forgetHub(hubId)` (deleting the hub from storage).
+The system SHALL provide `listRememberedHubs()` (sorted by `lastConnectedAt` descending, ignoring corrupt entries), `resetHubCalibration(hubId)` (restoring stock vehicle defaults, clearing calibration, preserving `name` and `ledColor`, and invalidating any active or completed speed calibration run even if `tireDiameterMm` is unchanged), and `forgetHub(hubId)` (deleting the hub from storage).
 
 #### Scenario: Remembered hubs list is sorted most-recent first
 - **WHEN** multiple hubs exist in storage with distinct `lastConnectedAt` timestamps alongside a corrupt entry
@@ -64,6 +72,10 @@ The system SHALL provide `listRememberedHubs()` (returning valid stored profiles
 #### Scenario: Reset calibration preserves identity and clears tuning
 - **WHEN** `resetHubCalibration("hub-1")` is called
 - **THEN** `tireDiameterMm`, `steeringClampRatio`, and `defaultBrakeIntensity` revert to stock defaults and `calibration` clears, while `name` and `ledColor` remain unchanged
+
+#### Scenario: Reset calibration invalidates pending speed run even when diameter is unchanged
+- **WHEN** a speed calibration run completes on stock `tireDiameterMm`, `resetHubCalibration("hub-1")` runs (keeping the same `tireDiameterMm`), and `saveSpeedCal()` is attempted
+- **THEN** saving the stale run's `kCal` is rejected until a new speed calibration run completes
 
 #### Scenario: Forget hub removes stored profile
 - **WHEN** `forgetHub("hub-1")` is called

@@ -56,17 +56,20 @@ src/
 
 5. **Clean Disconnect Transition to `DISCONNECTED`**
    - *Decision*: Both explicit `disconnect()` and unexpected `gattserverdisconnected` transition directly to `DISCONNECTED` (setting an `unexpectedDisconnect` flag when triggered mid-drive/calibration) instead of trapping the driver in `EMERGENCY_STOP` while disconnected.
-   - *Rationale*: Once BLE drops, the browser cannot send stop packets anyway (the Hub's firmware cuts motors on disconnect), and landing in `DISCONNECTED` allows immediate reconnection without needing an awkward `resetEmergencyStop` workaround.
+   - *Rationale*: Stock `TechnicHub 88012` LWP v3 firmware enforces a BLE link-loss timeout that cuts motor output power (float/coast) when the central connection drops, and once disconnected the browser cannot transmit any command regardless of driver state. Landing in `DISCONNECTED` lets the user reconnect directly while surfacing an alert. Any future non-`88012` hub model added to `vehicle-catalog` MUST have its link-loss motor-stop behavior bench-verified before inclusion.
 
 6. **Low-Battery Cutoff Latch**
    - *Decision*: Battery `< LOW_BATTERY_CUTOFF_PCT` (`10%`) enters `EMERGENCY_STOP` and blocks `resetEmergencyStop()` until battery recovers `>= 10%` or the hub disconnects.
+
+7. **Calibration Reset Epoch Tracking**
+   - *Decision*: `storage.ts` tracks a monotonic per-hub calibration revision/epoch (incremented by `resetHubCalibration()` and preset/diameter changes) so `VehicleDriver` detects resets and rejects stale `saveSpeedCal()` calls even when `tireDiameterMm` remains unchanged.
 
 ## Risks / Trade-offs
 
 - **Android Chrome WebBLE write contention** → Mitigated by strict promise-chained write serialization in `WebBleHubAdapter.send()`.
 - **Steering calibration hanging if motor unplugged or detached** → Mitigated by `CALIBRATION_STALL_TIMEOUT_MS = 5000` and `MIN_STEER_SPAN_DEG = 20` validation.
-- **Wiping `src/` temporarily leaves `index.html` without an entry script until `mobile-cockpit-ui` is applied** → Mitigated by keeping a minimal temporary `src/main.tsx` placeholder (or building only after `mobile-cockpit-ui` lands, OR verifying `vite build` with a minimal stub `src/main.tsx` + `src/App.tsx` during Change 1 if `npm run build` runs in CI). Let's keep a minimal 5-line `src/main.tsx` placeholder in Change 1 so `npm run build` passes cleanly in Change 1 independently.
+- **Wiping `src/` temporarily leaves `index.html` without an entry script until `mobile-cockpit-ui` is applied** → Mitigated by keeping a minimal temporary `src/main.tsx` placeholder so `npm run lint`, `npm test`, and `npm run build` pass in Change 1, AND landing Change 1 + Change 2 onto a shared rewrite integration branch before merging to `main` (never merging Change 1's stub alone to `main`, preventing GitHub Pages from deploying the placeholder stub over the live app).
 
 ## Migration / Reset Notes
 
-- Change 1 deletes legacy `src/` and app tests, removes `docs/`, updates `.github/workflows/ci-cd.yml` and `openspec/config.yaml`, and keeps a minimal `src/main.tsx` stub so `vite build` passes before `mobile-cockpit-ui` builds the full React UI.
+- Change 1 deletes legacy `src/` and app tests, removes `docs/`, updates `.github/workflows/ci-cd.yml` and `openspec/config.yaml`, and keeps a minimal `src/main.tsx` stub for local/PR verification. Do **not** merge Change 1 to `main` by itself; combine it with `mobile-cockpit-ui` on an integration branch (or gate `deploy` in `ci-cd.yml`) so GitHub Pages deploys only the full replacement cockpit UI.

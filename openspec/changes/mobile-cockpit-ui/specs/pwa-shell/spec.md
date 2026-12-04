@@ -36,11 +36,15 @@ While the application is visible in the foreground (`document.visibilityState ==
 - **THEN** `navigator.wakeLock.request('screen')` is invoked on mount and again on visibility restoration
 
 ### Requirement: Background and pagehide fail-safe
-When `document.visibilityState` transitions to `'hidden'` or `window` fires `pagehide`, the application SHALL immediately invoke `driver.emergencyStop()` and `driver.disconnect()` so hardware fail-safe stops motors reliably when leaving the app.
+When `document.visibilityState` transitions to `'hidden'` or `window` fires `pagehide`, the application SHALL invoke `driver.emergencyStop()` first and wait for its motor-stop writes (bounded by the transport write deadline) before calling `driver.disconnect()`; if `emergencyStop()` fails or times out, `driver.disconnect()` SHALL still run so BLE link-loss fail-safe cuts motor power.
 
-#### Scenario: Backgrounding tab triggers emergency stop and disconnect
+#### Scenario: Backgrounding tab flushes emergency stop before disconnect
 - **WHEN** `visibilitychange` fires with `document.visibilityState === 'hidden'` or `pagehide` fires
-- **THEN** both `driver.emergencyStop()` and `driver.disconnect()` are invoked immediately
+- **THEN** `driver.emergencyStop()` runs and flushes its drive hold-brake and steer coast writes before `driver.disconnect()` closes GATT
+
+#### Scenario: Transport failure during background stop still disconnects
+- **WHEN** `visibilitychange` (`'hidden'`) or `pagehide` fires and `driver.emergencyStop()` rejects or times out
+- **THEN** `driver.disconnect()` still executes to sever BLE and engage hub link-loss safety
 
 ### Requirement: Environment and safety alert banners
 The application SHALL display a compatibility banner on `Connect` (disabling the Connect button) when `navigator.bluetooth` is unavailable, a global low-battery cutoff alert when battery drops below `LOW_BATTERY_CUTOFF_PCT`, and a dismissible alert when an unexpected BLE disconnect occurs during driving or calibration.
