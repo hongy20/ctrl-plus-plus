@@ -7,11 +7,11 @@ Manages per-hub persistent configuration in browser `localStorage`, combining of
 ## ADDED Requirements
 
 ### Requirement: Per-hub profile creation and retrieval
-`getOrCreateHubProfile(hubId, advertisedName, setId?)` SHALL serialize under the per-hub lock (`navigator.locks` across tabs; single-context mutex otherwise) and return an existing `HubProfile` (updating `lastConnectedAt`, preserving `name`, tuning, calibration) or create one from `getVehicleProfile(setId)`, `advertisedName`, random `ledColor` (`1..10`), and uncalibrated defaults. Steering requires fresh session homing rather than reusing prior-power-cycle `POS` limits.
+`getOrCreateHubProfile(hubId, hubName, legoSetId?)` SHALL serialize under the per-hub lock (`navigator.locks` across tabs; single-context mutex otherwise) and return an existing `HubProfile` (updating `lastConnectedAt`, preserving `name`, tuning, calibration) or create one from `getVehicleProfile(legoSetId)`, `hubName`, random `ledColor` (`1..10`), and uncalibrated defaults. Steering requires fresh session homing rather than reusing prior-power-cycle `POS` limits.
 
 #### Scenario: Unknown hub is seeded from default vehicle profile
 - **WHEN** `getOrCreateHubProfile("hub-1", "Buggy Hub")` is called for an unstored `hubId`
-- **THEN** a new `HubProfile` is created and persisted with `setId: "42124"`, `name: "Buggy Hub"`, an integer `ledColor` between `1` and `10`, stock `42124` tuning defaults, and `calibration` `{ leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 }`
+- **THEN** a new `HubProfile` is created and persisted with `legoSetId: "42124"`, `name: "Buggy Hub"`, an integer `ledColor` between `1` and `10`, stock `42124` tuning defaults, and `calibration` `{ leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 }`
 
 #### Scenario: Reconnecting hub preserves custom nickname and tuning
 - **WHEN** `getOrCreateHubProfile("hub-1", "Technic Hub")` is called for a hub whose stored `name` is `"My Buggy"`
@@ -45,7 +45,7 @@ When `saveHubCalibration(hubId, patch, expectedEpoch?)` runs, it SHALL serialize
 - **THEN** the system throws an error indicating the hub was not found
 
 ### Requirement: User parameter overrides and preset switching
-When `updateHubParameters(hubId, patch)` is called, the system SHALL validate and persist changes to `name` (non-empty trimmed), `ledColor` (integer `1..10`), `setId`, `tireDiameterMm` (a finite number greater than zero), `steeringClampRatio` (`(0, 1]`), and `defaultBrakeIntensity` (`[0, 1]`); if `setId` changes to a different vehicle profile, it SHALL reset stock tuning defaults (unless specified in the same patch) and clear calibration.
+When `updateHubParameters(hubId, patch)` is called, the system SHALL validate and persist changes to `name` (non-empty trimmed), `ledColor` (integer `1..10`), `legoSetId`, `tireDiameterMm` (a finite number greater than zero), `steeringClampRatio` (`(0, 1]`), and `defaultBrakeIntensity` (`[0, 1]`); if `legoSetId` changes to a different vehicle profile, it SHALL reset stock tuning defaults (unless specified in the same patch) and clear calibration.
 
 #### Scenario: Valid parameter overrides are persisted
 - **WHEN** `updateHubParameters("hub-1", { name: "Desert Racer", tireDiameterMm: 81.6, defaultBrakeIntensity: 0.8 })` is called
@@ -56,7 +56,7 @@ When `updateHubParameters(hubId, patch)` is called, the system SHALL validate an
 - **THEN** the system throws a validation error and leaves the stored profile unchanged
 
 #### Scenario: Changing vehicle preset resets stock tuning and calibration
-- **WHEN** `updateHubParameters("hub-1", { setId: "other-set" })` is called with a `setId` differing from the stored `setId`
+- **WHEN** `updateHubParameters("hub-1", { legoSetId: "other-set" })` is called with a `legoSetId` differing from the stored `legoSetId`
 - **THEN** `tireDiameterMm`, `steeringClampRatio`, and `defaultBrakeIntensity` reset to the selected vehicle's stock defaults and `calibration` resets to `{ leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 }`
 
 ### Requirement: Tire diameter changes reset speed correction
@@ -82,16 +82,16 @@ The system SHALL provide `listRememberedHubs()` (newest `lastConnectedAt` first)
 - **THEN** `tireDiameterMm`, `steeringClampRatio`, and `defaultBrakeIntensity` revert to stock defaults and `calibration` clears, while `name` and `ledColor` remain unchanged
 
 #### Scenario: Reset calibration invalidates pending speed run even when diameter is unchanged
-- **WHEN** a speed calibration run completes on stock `tireDiameterMm`, `resetHubCalibration("hub-1")` runs (keeping the same `tireDiameterMm`), and `saveSpeedCal()` is attempted
+- **WHEN** a speed calibration run completes on stock `tireDiameterMm`, `resetHubCalibration("hub-1")` runs (keeping the same `tireDiameterMm`), and `saveSpeedCalibration()` is attempted
 - **THEN** saving the stale run's `kCal` is rejected until a new speed calibration run completes
 
 #### Scenario: Forgetting a hub prevents a prior speed run from saving to a recreated profile
-- **WHEN** a speed calibration run starts or completes for `"hub-1"`, `forgetHub("hub-1")` deletes the profile (even from another tab), a new profile is created under `"hub-1"`, and `saveSpeedCal()` is attempted for that old run
+- **WHEN** a speed calibration run starts or completes for `"hub-1"`, `forgetHub("hub-1")` deletes the profile (even from another tab), a new profile is created under `"hub-1"`, and `saveSpeedCalibration()` is attempted for that old run
 - **THEN** saving the stale run's `kCal` is rejected because the persisted calibration epoch advanced on deletion
 
 #### Scenario: Profile reset or forget invalidates an active steering calibration run
 - **WHEN** `resetHubCalibration("hub-1")`, `forgetHub("hub-1")`, or a preset change occurs while steering calibration is running
-- **THEN** the calibration epoch advances so the stale steering run cannot persist old limits or mark steering as homed
+- **THEN** the calibration epoch advances so the stale steering run cannot persist old limits or mark steering as ready (`isSteeringReady()`)
 
 #### Scenario: Forget hub removes stored profile
 - **WHEN** `forgetHub("hub-1")` is called

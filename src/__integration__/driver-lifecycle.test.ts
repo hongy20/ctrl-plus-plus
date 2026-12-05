@@ -1,0 +1,398 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  BRAKE_TICK_HZ,
+  STALL_HOLD_MS,
+  WATCHDOG_TIMEOUT_MS,
+} from '../core/constants.ts';
+import type { DebugTrace } from '../core/debug-logger.ts';
+import {
+  getOrCreateHubProfile,
+  listRememberedHubs,
+} from '../core/storage.ts';
+import { computeSpeedCalTargetDeg } from '../driver/telemetry.ts';
+import { decodeLwpMessage } from '../lwp/codec.ts';
+import { VehicleSession } from '../session/vehicle-session.ts';
+import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
+import { replayRxTrace } from '../__testing__/trace-replay.ts';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, value);
+    },
+  };
+}
+
+function encodeBatteryPacket(pct: number): Uint8Array {
+  return new Uint8Array([0x06, 0x00, 0x01, 0x06, 0x06, pct]);
+}
+
+function encodePosPacket(port: number, angleDeg: number): Uint8Array {
+  const buf = new Uint8Array(8);
+  buf[0] = 0x08;
+  buf[1] = 0x00;
+  buf[2] = 0x45;
+  buf[3] = port;
+  new DataView(buf.buffer).setInt32(4, angleDeg, true);
+  return buf;
+}
+
+async function flushMicrotasks(ticks = 50): Promise<void> {
+  for (let i = 0; i < ticks; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+async function connectWithBattery(session: VehicleSession, adapter: MockHubAdapter, pct = 90) {
+  const connectPromise = session.hub.connect();
+  await flushMicrotasks();
+  expect(adapter.sentPackets.length).toBeGreaterThanOrEqual(18);
+  adapter.emitMessage(encodeBatteryPacket(pct));
+  await connectPromise;
+}
+
+describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__/driver-lifecycle.test.ts)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(20000);
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('executes full session lifecycle: connect, personalize, calibrate, drive/brake, speed cal, and reconnect', async () => {
+    const adapter = new MockHubAdapter('hub-e2e-1', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+
+    await connectWithBattery(session, adapter, 90);
+    expect(session.getState()).toBe('READY');
+    expect(session.drive.isSteeringReady()).toBe(false);
+
+    // Update nickname & LED across storage and hardware
+    await session.hub.updateParameters('hub-e2e-1', { name: 'Desert Fox' });
+    await session.hub.setLed(4);
+    expect(session.hub.getProfile()?.name).toBe('Desert Fox');
+    expect(session.hub.getProfile()?.ledColor).toBe(4);
+    expect(Array.from(adapter.sentPackets[adapter.sentPackets.length - 1])).toEqual([
+      0x08, 0x00, 0x81, 0x32, 0x11, 0x51, 0x00, 0x04,
+    ]);
+
+    // Steering calibration
+    adapter.clearSentPackets();
+    const startSpeedPackets = () =>
+      adapter.sentPackets.filter((p) => p[2] === 0x81 && p[5] === 0x07);
+    const steerCal = session.calibration.runSteering();
+    await flushMicrotasks();
+    expect(startSpeedPackets().length).toBe(1);
+
+    adapter.emitMessage(encodePosPacket(0x01, -100));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    expect(startSpeedPackets().length).toBe(2);
+
+    adapter.emitMessage(encodePosPacket(0x01, 100));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await steerCal;
+
+    expect(session.drive.isSteeringReady()).toBe(true);
+    expect(session.hub.getProfile()?.calibration.centerPos).toBe(0);
+
+    // Drive & steer, then partial brake, then full brake
+    await session.drive.setSpeed(1.0);
+    await session.drive.setSteering(0.5);
+    expect(session.getState()).toBe('DRIVING');
+
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    vi.advanceTimersByTime(100);
+    adapter.emitMessage(encodePosPacket(0x00, -360));
+    expect(session.drive.getCurrentSpeedMps()).toBeGreaterThan(0.2);
+
+    const partialBrake = session.drive.brake(1.0, 0.2);
+    await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 6);
+    expect(await partialBrake).toEqual({ completed: true });
+    expect(session.getState()).toBe('DRIVING');
+
+    const fullBrake = session.drive.brake(1.0, 0);
+    await vi.advanceTimersByTimeAsync(500);
+    adapter.emitMessage(encodePosPacket(0x00, -370));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await fullBrake).toEqual({ completed: true });
+    expect(session.getState()).toBe('READY');
+
+    // 2-step 1m speed calibration
+    const targetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12);
+    const speedRun = session.calibration.startSpeed();
+    await flushMicrotasks();
+    const startAngle = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.emitMessage(encodePosPacket(0x00, startAngle - targetDeg));
+    await speedRun;
+    expect(session.calibration.isSpeedRunCompleted()).toBe(true);
+    const updated = await session.calibration.saveSpeed(1.08);
+    expect(updated.calibration.kCal).toBeGreaterThan(1.05);
+    expect(session.getState()).toBe('READY');
+
+    // Moving disconnect holds GATT open until stopped or WATCHDOG_TIMEOUT_MS
+    await session.drive.setSpeed(1.0);
+    adapter.emitMessage(encodePosPacket(0x00, startAngle - targetDeg));
+    vi.advanceTimersByTime(100);
+    adapter.emitMessage(encodePosPacket(0x00, startAngle - targetDeg - 500));
+    const disconnectPromise = session.hub.disconnect();
+    await vi.advanceTimersByTimeAsync(WATCHDOG_TIMEOUT_MS);
+    await disconnectPromise;
+    expect(session.getState()).toBe('DISCONNECTED');
+
+    // Reconnect preserves persisted name & kCal, while requiring fresh session steering calibration
+    await connectWithBattery(session, adapter, 88);
+    expect(session.hub.getProfile()?.name).toBe('Desert Fox');
+    expect(session.hub.getProfile()?.calibration.kCal).toBeGreaterThan(1.05);
+    expect(session.drive.isSteeringReady()).toBe(false);
+    await expect(session.drive.setSteering(0.2)).rejects.toThrow(/not calibrated/i);
+  });
+
+  it('handles safety and fault lifecycle: low-battery cutoff, watchdog E-STOP, and unexpected disconnect recovery', async () => {
+    const adapter = new MockHubAdapter('hub-e2e-safe', 'Buggy');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 80);
+
+    await session.drive.setSpeed(0.9);
+    expect(session.getState()).toBe('DRIVING');
+
+    // Low-battery notification drops below 10% mid-drive
+    adapter.emitMessage(encodeBatteryPacket(8));
+    await flushMicrotasks();
+    expect(session.getState()).toBe('EMERGENCY_STOP');
+    expect(session.drive.isLowBatteryCutoff()).toBe(true);
+    await expect(session.drive.resetEmergencyStop()).rejects.toThrow(/battery/i);
+
+    // Battery recovers >= 10% -> resume succeeds
+    adapter.emitMessage(encodeBatteryPacket(15));
+    await session.drive.resetEmergencyStop();
+    expect(session.getState()).toBe('READY');
+
+    // Watchdog silence triggers E-STOP
+    await session.drive.setSpeed(0.8);
+    await vi.advanceTimersByTimeAsync(WATCHDOG_TIMEOUT_MS + 50);
+    expect(session.getState()).toBe('EMERGENCY_STOP');
+    const lastEmergency = adapter.sentCalls.filter((c) => c.options?.priority === 'emergency');
+    expect(lastEmergency.length).toBeGreaterThanOrEqual(2);
+    expect(decodeLwpMessage(lastEmergency[0].packet).messageType).toBe(0x81);
+
+    await session.drive.resetEmergencyStop();
+    await session.drive.setSpeed(0.8);
+    expect(session.getState()).toBe('DRIVING');
+
+    // Unexpected BLE link loss sets flag and allows direct reconnect
+    adapter.simulateUnexpectedDisconnect();
+    expect(session.getState()).toBe('DISCONNECTED');
+    expect(session.hub.hasUnexpectedDisconnect()).toBe(true);
+
+    await connectWithBattery(session, adapter, 75);
+    expect(session.getState()).toBe('READY');
+    expect(session.hub.hasUnexpectedDisconnect()).toBe(false);
+  });
+
+  it('invalidates steering readiness and stale speed calibration across reset and forget', async () => {
+    const adapter = new MockHubAdapter('hub-e2e-reset', 'Buggy');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 85);
+
+    const startSpeedPackets = () =>
+      adapter.sentPackets.filter((p) => p[2] === 0x81 && p[5] === 0x07);
+    adapter.clearSentPackets();
+    const cal = session.calibration.runSteering();
+    await flushMicrotasks();
+    expect(startSpeedPackets().length).toBe(1);
+    adapter.emitMessage(encodePosPacket(0x01, -90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    expect(startSpeedPackets().length).toBe(2);
+    adapter.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await cal;
+    expect(session.drive.isSteeringReady()).toBe(true);
+
+    await session.calibration.reset();
+    expect(session.drive.isSteeringReady()).toBe(false);
+    await expect(session.drive.setSteering(0.1)).rejects.toThrow(/not calibrated/i);
+
+    const targetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12);
+    const speedRun = session.calibration.startSpeed();
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, -targetDeg));
+    await speedRun;
+
+    await session.hub.forget('hub-e2e-reset');
+    expect(listRememberedHubs().some((h) => h.hubId === 'hub-e2e-reset')).toBe(false);
+    await getOrCreateHubProfile('hub-e2e-reset', 'Recreated');
+    await expect(session.calibration.saveSpeed(1.0)).rejects.toThrow(/epoch/i);
+    await session.calibration.cancelSpeed();
+    expect(session.getState()).toBe('READY');
+  });
+
+  it('records a live session trace and replays rx frames deterministically into a fresh session', async () => {
+    const adapter1 = new MockHubAdapter('hub-trace', 'Buggy');
+    const session1 = new VehicleSession(adapter1);
+    session1.debugLog.setEnabled(true);
+
+    await connectWithBattery(session1, adapter1, 82);
+    await session1.drive.setSpeed(0.8);
+    adapter1.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(100);
+    adapter1.emitMessage(encodePosPacket(0x00, -180));
+    // Sudden battery drop mid-drive captured in trace
+    adapter1.emitMessage(encodeBatteryPacket(7));
+    await flushMicrotasks();
+    expect(session1.getState()).toBe('EMERGENCY_STOP');
+
+    const exportedTrace = session1.debugLog.exportTrace({ scenario: 'low-battery-replay' });
+
+    // Replay the exact recorded RX trace into a brand new session
+    const adapter2 = new MockHubAdapter('hub-trace-replay', 'Buggy');
+    const session2 = new VehicleSession(adapter2);
+    const connect2 = session2.hub.connect();
+    await flushMicrotasks();
+    adapter2.emitMessage(encodeBatteryPacket(82));
+    await connect2;
+    await session2.drive.setSpeed(0.8);
+
+    const replayed = await replayRxTrace(exportedTrace, adapter2, async (ms) => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+    await flushMicrotasks();
+
+    expect(replayed).toBeGreaterThanOrEqual(4);
+    expect(session2.getState()).toBe('EMERGENCY_STOP');
+    expect(session2.drive.isLowBatteryCutoff()).toBe(true);
+  });
+
+  it('survives slow WebBLE picker delay before handshake and connects from recorded 42124 rx trace', async () => {
+    const adapter = new MockHubAdapter('42124-real', 'Technic Hub');
+    adapter.connectHandler = async () => {
+      // Simulate 9s spent in browser BLE device picker (> HANDSHAKE_BATTERY_TIMEOUT_MS = 3s)
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 9000);
+      });
+    };
+
+    const recordedConnectTrace: DebugTrace = {
+      version: 1,
+      createdAt: '2026-12-05T12:44:03.912Z',
+      entries: [
+        { dir: 'rx', tag: 'rx', hex: '0f 00 04 00 01 2e 00 00 10 00 00 00 10 00 00', t: 1796474640496 },
+        { dir: 'rx', tag: 'rx', hex: '0f 00 04 01 01 2e 00 00 10 00 00 00 10 00 00', t: 1796474640497 },
+        { dir: 'rx', tag: 'rx', hex: '10 00 01 01 06 54 65 63 68 6e 69 63 20 48 75 62', t: 1796474640541 },
+        { dir: 'rx', tag: 'rx', hex: '09 00 01 03 06 00 00 00 12', t: 1796474640585 },
+        { dir: 'rx', tag: 'rx', hex: '06 00 01 06 06 64', t: 1796474640676 },
+        { dir: 'rx', tag: 'rx', hex: '0b 00 01 0d 06 90 84 2b 66 de b9', t: 1796474640900 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 00 00 00 00', t: 1796474640979 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 01 00 00 00 00', t: 1796474641009 },
+      ],
+    };
+
+    const session = new VehicleSession(adapter);
+    const connectPromise = session.hub.connect();
+
+    // Advance 9s while user picks the hub in Chrome BLE dialog
+    await vi.advanceTimersByTimeAsync(9000);
+    await flushMicrotasks();
+
+    // Replay real 42124 rx responses arriving during handshake
+    await replayRxTrace(recordedConnectTrace, adapter);
+    await connectPromise;
+
+    expect(session.getState()).toBe('READY');
+    expect(session.hub.getBatteryPct()).toBe(100);
+    expect(session.hub.getProperties()[0x01]).toBe('Technic Hub');
+    expect(session.hub.getAttachedIo()[0x00]).toEqual({ attached: true, ioTypeId: 46 });
+  });
+
+  it('skips redundant watchdog polls while streaming, preserves speed across duplicate-angle jitter, ramps brake cleanly, and polls when stalled', async () => {
+    const adapter = new MockHubAdapter('42124-brake-regression', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 100);
+
+    // 1. Start driving with native LWP profile
+    adapter.clearSentPackets();
+    await session.drive.setSpeed(0.8);
+    const startDrivePacket = adapter.sentPackets.find(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07,
+    );
+    expect(startDrivePacket?.[8]).toBe(0x03);
+
+    // 2. Stream active 0x45 drive encoder notifications every 45ms past the 200ms poller tick
+    adapter.clearSentPackets();
+    let angleDeg = -8692;
+    for (let i = 0; i < 6; i += 1) {
+      adapter.emitMessage(encodePosPacket(0x00, angleDeg));
+      angleDeg -= 40;
+      await vi.advanceTimersByTimeAsync(45);
+    }
+    expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === 0x00)).toBe(false);
+
+    // 3. Inject short-interval duplicate angle (30ms later, matching 52311 -> 52341 trace)
+    const lastAngle = angleDeg + 40;
+    await vi.advanceTimersByTimeAsync(30);
+    adapter.emitMessage(encodePosPacket(0x00, lastAngle));
+    expect(session.drive.getCurrentSpeedMps()).toBeGreaterThan(0.15);
+
+    // 4. Full brake should ramp with multiple StartSpeed(useProfile=0) steps before StartPower(127)
+    adapter.clearSentPackets();
+    const brakePromise = session.drive.brake(0.6, 0);
+    for (let tick = 0; tick < 30; tick += 1) {
+      await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
+      if (session.getState() === 'READY') {
+        break;
+      }
+    }
+    expect(await brakePromise).toEqual({ completed: true });
+    expect(session.getState()).toBe('READY');
+
+    const startSpeedIndices = adapter.sentPackets
+      .map((p, idx) => (p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07 ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const brakeHoldIndex = adapter.sentPackets.findIndex(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127,
+    );
+    expect(startSpeedIndices.length).toBeGreaterThanOrEqual(2);
+    expect(startSpeedIndices.every((idx) => adapter.sentPackets[idx][8] === 0)).toBe(true);
+    expect(brakeHoldIndex).toBeGreaterThan(startSpeedIndices[startSpeedIndices.length - 1]);
+
+    // Stopped ±1° encoder jitter stays exact 0.00 (never -0.00)
+    adapter.emitMessage(encodePosPacket(0x00, lastAngle));
+    await vi.advanceTimersByTimeAsync(200);
+    adapter.emitMessage(encodePosPacket(0x00, lastAngle));
+    for (let step = 0; step < 4; step += 1) {
+      await vi.advanceTimersByTimeAsync(45);
+      adapter.emitMessage(encodePosPacket(0x00, step % 2 === 0 ? lastAngle - 1 : lastAngle));
+      const speed = session.drive.getCurrentSpeedMps();
+      expect(Object.is(speed, 0)).toBe(true);
+      expect(speed.toFixed(2)).toBe('0.00');
+    }
+
+    // 5. When stalled (no 0x45 notifications arriving), watchdog sends PortValueRequest(0x00) after >= 200ms
+    await session.drive.setSpeed(0.5);
+    adapter.clearSentPackets();
+    await vi.advanceTimersByTimeAsync(220);
+    expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === 0x00)).toBe(true);
+  });
+});

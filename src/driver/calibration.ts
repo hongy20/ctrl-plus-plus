@@ -1,264 +1,402 @@
-import type { HubAdapter, HubProfile } from '../contracts';
 import {
-  encodeGoToAbsolutePosition,
-  encodeStartSpeed,
-} from '../lego-protocol';
-import { getVehicleProfile } from '../profile';
-import { saveHubCalibration } from '../storage';
-import {
-  SPEED_CAL_TARGET_DEG,
+  CALIBRATION_STALL_TIMEOUT_MS,
+  MIN_STEER_SPAN_DEG,
+  SPEED_CAL_DRIVE_SPEED,
+  SPEED_CAL_TARGET_METERS,
+  SPEED_CAL_TIMEOUT_MS,
   STALL_HOLD_MS,
   STALL_SPEED_DEG_S,
-} from './constants';
-import type { PortValueListener } from './telemetry';
+  STEER_CAL_MAX_POWER,
+  STEER_CAL_SPEED,
+} from '../core/constants.ts';
+import type { HubProfile, MotorPolarity, MotorTelemetry } from '../core/contracts.ts';
+import {
+  commitHubCalibration,
+  getHubCalibrationEpoch,
+  onHubCalibrationEpochChange,
+} from '../core/storage.ts';
+import {
+  encodeGoToAbsolutePosition,
+  encodeStartPower,
+  encodeStartSpeed,
+} from '../lwp/codec.ts';
+import { computeSpeedCalTargetDeg, computeTheoreticalMeters } from './telemetry.ts';
 
-export interface StallDetectionOptions {
-  adapter: HubAdapter;
-  port: number;
-  speed: number;
-  stallSpeedDegS?: number;
-  stallHoldMs?: number;
-  addPortValueListener: (cb: PortValueListener) => () => void;
-  onTick?: () => void;
-  onAbortRegistered?: (abort: () => void) => void;
-}
+const STALL_POLL_INTERVAL_MS = 25;
 
-export async function detectStall(options: StallDetectionOptions): Promise<number> {
-  const {
-    adapter,
-    port,
-    speed,
-    stallSpeedDegS = STALL_SPEED_DEG_S,
-    stallHoldMs = STALL_HOLD_MS,
-    addPortValueListener,
-    onTick,
-    onAbortRegistered,
-  } = options;
-
-  await adapter.send(encodeStartSpeed(port, speed, 40));
-
-  return new Promise<number>((resolve) => {
-    let lastPos: number | null = null;
-    let lastSampleTime = Date.now();
-    let stallStartTime: number | null = null;
-    let intervalId: ReturnType<typeof setInterval> | null = null;
-    let removeListener: (() => void) | null = null;
-
-    const cleanup = () => {
-      if (intervalId !== null) {
-        clearInterval(intervalId);
-        intervalId = null;
-      }
-      if (removeListener !== null) {
-        removeListener();
-        removeListener = null;
-      }
-    };
-
-    const abort = () => {
-      cleanup();
-      resolve(lastPos ?? 0);
-    };
-    onAbortRegistered?.(abort);
-
-    const checkStall = (now: number) => {
-      if (stallStartTime !== null && now - stallStartTime >= stallHoldMs) {
-        cleanup();
-        resolve(lastPos ?? 0);
-      }
-    };
-
-    const onPortValue: PortValueListener = (p: number, value: number, now: number) => {
-      if (p !== port) return;
-      if (lastPos === null) {
-        lastPos = value;
-        lastSampleTime = now;
-        stallStartTime = now;
-      } else {
-        const dt = (now - lastSampleTime) / 1000;
-        if (dt > 0) {
-          const speedDegPerSec = Math.abs(value - lastPos) / dt;
-          if (speedDegPerSec >= stallSpeedDegS) {
-            stallStartTime = null;
-          } else if (stallStartTime === null) {
-            stallStartTime = lastSampleTime;
-          }
-        }
-        lastPos = value;
-        lastSampleTime = now;
-      }
-      checkStall(now);
-    };
-
-    removeListener = addPortValueListener(onPortValue);
-
-    intervalId = setInterval(() => {
-      onTick?.();
-      const now = Date.now();
-      if (lastPos !== null) {
-        if (stallStartTime === null) {
-          stallStartTime = lastSampleTime;
-        }
-        checkStall(now);
-      }
-    }, 25);
-  });
-}
-
-export interface SteeringCalibrationOptions {
-  adapter: HubAdapter;
+export interface SteeringCalibrationContext {
+  hubId: string;
   steerPort: number;
-  addPortValueListener: (cb: PortValueListener) => () => void;
-  onTick?: () => void;
-  onAbortRegistered: (abort: () => void) => void;
-  isCalibrating: () => boolean;
+  steerPolarity: MotorPolarity;
+  send: (packet: Uint8Array) => Promise<void>;
+  getPortTelemetry: (portId: number) => MotorTelemetry | null;
+  subscribeTelemetry: (listener: (portId: number, telemetry: MotorTelemetry) => void) => () => void;
+  registerAbort: (cleanup: () => void) => () => void;
+  onCommitted: (profile: HubProfile) => void;
 }
 
-export async function executeSteeringCalibration(
-  options: SteeringCalibrationOptions,
-): Promise<{ leftLimit: number; rightLimit: number; centerPos: number } | null> {
-  const { adapter, steerPort, addPortValueListener, onTick, onAbortRegistered, isCalibrating } =
-    options;
-
-  const leftLimit = await detectStall({
-    adapter,
-    port: steerPort,
-    speed: -30,
-    addPortValueListener,
-    onTick,
-    onAbortRegistered,
-  });
-
-  if (!isCalibrating()) {
-    return null;
-  }
-
-  const rightLimit = await detectStall({
-    adapter,
-    port: steerPort,
-    speed: 30,
-    addPortValueListener,
-    onTick,
-    onAbortRegistered,
-  });
-
-  if (!isCalibrating()) {
-    return null;
-  }
-
-  const centerPos = (leftLimit + rightLimit) / 2;
-
-  await adapter.send(
-    encodeGoToAbsolutePosition(steerPort, centerPos, 100, 100, 127),
-  );
-
-  return { leftLimit, rightLimit, centerPos };
-}
-
-export async function runSteeringCalibrationRoutine(
-  options: SteeringCalibrationOptions & { hubId: string },
-): Promise<HubProfile | null> {
-  const result = await executeSteeringCalibration(options);
-  if (!result || !options.isCalibrating()) {
-    return null;
-  }
-  return saveHubCalibration(options.hubId, result);
-}
-
-export interface SpeedCalRunOptions {
-  adapter: HubAdapter;
+export interface SpeedCalibrationContext {
+  hubId: string;
   drivePort: number;
-  drivePolarity?: 1 | -1;
-  targetDeg?: number;
-  initialAngle: number | null;
-  addPortValueListener: (cb: PortValueListener) => () => void;
-  onAbortRegistered?: (abort: () => void) => void;
+  drivePolarity: MotorPolarity;
+  tireDiameterMm: number;
+  driveGearRatio: number;
+  send: (packet: Uint8Array) => Promise<void>;
+  getPortTelemetry: (portId: number) => MotorTelemetry | null;
+  subscribeTelemetry: (listener: (portId: number, telemetry: MotorTelemetry) => void) => () => void;
+  registerAbort: (cleanup: () => void) => () => void;
 }
 
-export function runSpeedCalRun(options: SpeedCalRunOptions): Promise<void> {
-  const {
-    adapter,
-    drivePort,
-    drivePolarity = 1,
-    targetDeg = SPEED_CAL_TARGET_DEG,
-    initialAngle,
-    addPortValueListener,
-    onAbortRegistered,
-  } = options;
+/** Run 2-pass steering stall auto-homing, center steering, and atomically persist limits. */
+export async function runSteeringCalibrationFlow(
+  ctx: SteeringCalibrationContext,
+): Promise<HubProfile> {
+  const expectedEpoch = getHubCalibrationEpoch(ctx.hubId);
+  let abortReason: Error | null = null;
+  let activePassAbort: ((reason: Error) => void) | null = null;
 
-  let startAngle: number | null = initialAngle;
+  const triggerAbort = (reason: Error) => {
+    if (abortReason) {
+      return;
+    }
+    abortReason = reason;
+    activePassAbort?.(reason);
+  };
 
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let removeListener: (() => void) | null = null;
-
-    const cleanup = () => {
-      if (removeListener !== null) {
-        removeListener();
-        removeListener = null;
-      }
-    };
-
-    const finishResolve = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve();
-    };
-
-    const finishReject = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-
-    const abort = () => {
-      finishResolve();
-    };
-    onAbortRegistered?.(abort);
-
-    const onPortValue: PortValueListener = (p: number, value: number) => {
-      if (p !== drivePort) return;
-      if (startAngle === null) {
-        startAngle = value;
-      }
-      const deltaDeg = Math.abs(value - startAngle);
-      if (deltaDeg >= targetDeg) {
-        cleanup();
-        adapter.send(encodeStartSpeed(drivePort, 0)).then(finishResolve, finishReject);
-      }
-    };
-
-    removeListener = addPortValueListener(onPortValue);
-    adapter.send(encodeStartSpeed(drivePort, 40 * drivePolarity)).catch(finishReject);
+  const unsubscribeEpoch = onHubCalibrationEpochChange((changedHubId) => {
+    if (changedHubId === ctx.hubId) {
+      triggerAbort(new Error('Steering calibration invalidated by profile reset or change.'));
+    }
   });
-}
+  const unregisterAbort = ctx.registerAbort(() => {
+    triggerAbort(new Error('Steering calibration aborted.'));
+  });
 
-export function calculateSpeedCalKCal(
-  measuredMeters: number,
-  tireDiameterMm: number,
-  targetDeg: number = SPEED_CAL_TARGET_DEG,
-): number {
-  const revolutions = targetDeg / 360;
-  const circumferenceM = Math.PI * (tireDiameterMm / 1000);
-  const theoreticalMeters = revolutions * circumferenceM;
-  return measuredMeters / theoreticalMeters;
-}
+  const seekMechanicalStop = async (signedSpeed: number): Promise<number> => {
+    if (abortReason) {
+      throw abortReason;
+    }
 
-export function applySpeedCalibration(
-  profile: HubProfile,
-  measuredMeters: number,
-): HubProfile {
-  if (
-    typeof measuredMeters !== 'number' ||
-    measuredMeters <= 0 ||
-    !Number.isFinite(measuredMeters)
-  ) {
-    throw new Error('Invalid measuredMeters: must be a positive finite number');
+    const passStartAt = Date.now();
+    await ctx.send(encodeStartSpeed(ctx.steerPort, signedSpeed, STEER_CAL_MAX_POWER));
+    if (abortReason) {
+      throw abortReason;
+    }
+
+    return new Promise<number>((resolve, reject) => {
+      let settled = false;
+      let stallSinceMs: number | null = null;
+      let lastAngle: number | null = null;
+      let lastMotionAt = passStartAt;
+
+      const cleanup = () => {
+        clearInterval(pollTimer);
+        clearTimeout(timeoutTimer);
+        unsubscribeTelemetry();
+        if (activePassAbort === abortPass) {
+          activePassAbort = null;
+        }
+      };
+
+      const abortPass = (err: Error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      activePassAbort = abortPass;
+
+      const finishStop = (angleDeg: number) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(angleDeg);
+      };
+
+      const evaluateSample = (tel: MotorTelemetry, now: number) => {
+        if (settled || tel.updatedAt < passStartAt) {
+          return;
+        }
+        if (lastAngle === null) {
+          lastAngle = tel.angleDeg;
+          lastMotionAt = now;
+        } else if (tel.angleDeg !== lastAngle) {
+          lastAngle = tel.angleDeg;
+          lastMotionAt = now;
+          stallSinceMs = null;
+        }
+
+        if (Math.abs(tel.speedDegPerSec) < STALL_SPEED_DEG_S || now - lastMotionAt >= STALL_HOLD_MS) {
+          stallSinceMs ??= now - lastMotionAt >= STALL_HOLD_MS ? lastMotionAt : now;
+          if (now - stallSinceMs >= STALL_HOLD_MS) {
+            finishStop(tel.angleDeg);
+          }
+        } else {
+          stallSinceMs = null;
+        }
+      };
+
+      const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
+        if (portId === ctx.steerPort) {
+          evaluateSample(tel, Date.now());
+        }
+      });
+
+      const pollTimer = setInterval(() => {
+        const current = ctx.getPortTelemetry(ctx.steerPort);
+        if (current) {
+          evaluateSample(current, Date.now());
+        }
+      }, STALL_POLL_INTERVAL_MS);
+
+      const timeoutTimer = setTimeout(() => {
+        void ctx.send(encodeStartPower(ctx.steerPort, 0)).catch(() => undefined);
+        abortPass(
+          new Error(`Steering calibration timed out after ${CALIBRATION_STALL_TIMEOUT_MS} ms.`),
+        );
+      }, CALIBRATION_STALL_TIMEOUT_MS);
+
+      const initial = ctx.getPortTelemetry(ctx.steerPort);
+      if (initial && initial.updatedAt >= passStartAt) {
+        evaluateSample(initial, Date.now());
+      }
+    });
+  };
+
+  try {
+    const firstStop = await seekMechanicalStop(-STEER_CAL_SPEED * ctx.steerPolarity);
+    const secondStop = await seekMechanicalStop(STEER_CAL_SPEED * ctx.steerPolarity);
+
+    if (abortReason) {
+      throw abortReason;
+    }
+
+    const leftLimit = Math.min(firstStop, secondStop);
+    const rightLimit = Math.max(firstStop, secondStop);
+    if (Math.abs(rightLimit - leftLimit) < MIN_STEER_SPAN_DEG) {
+      await ctx.send(encodeStartPower(ctx.steerPort, 0)).catch(() => undefined);
+      throw new Error(
+        `Steering calibration span too small (${rightLimit - leftLimit}° < ${MIN_STEER_SPAN_DEG}°).`,
+      );
+    }
+
+    const centerPos = Math.round((leftLimit + rightLimit) / 2);
+    await ctx.send(
+      encodeGoToAbsolutePosition(
+        ctx.steerPort,
+        centerPos,
+        STEER_CAL_SPEED,
+        STEER_CAL_MAX_POWER,
+        127,
+      ),
+    );
+    if (abortReason) {
+      throw abortReason;
+    }
+
+    return await commitHubCalibration(
+      ctx.hubId,
+      expectedEpoch,
+      { leftLimit, rightLimit, centerPos },
+      ctx.onCommitted,
+    );
+  } finally {
+    unsubscribeEpoch();
+    unregisterAbort();
   }
-  const vehicle = getVehicleProfile(profile.setId);
-  const tireDiameterMm = profile.tireDiameterMm ?? vehicle.stockTireDiameterMm;
-  const kCal = calculateSpeedCalKCal(measuredMeters, tireDiameterMm);
-  return saveHubCalibration(profile.hubId, { kCal });
+}
+
+interface PendingSpeedCal {
+  hubId: string;
+  boundTireDiameterMm: number;
+  boundDriveGearRatio: number;
+  boundEpoch: string;
+  targetDeg: number;
+  completed: boolean;
+}
+
+/** Manages the 2-step 1m speed calibration run, save, and cancel lifecycle. */
+export class SpeedCalibrationSession {
+  private pending: PendingSpeedCal | null = null;
+  private activeAbort: ((err: Error) => void) | null = null;
+
+  hasPending(): boolean {
+    return this.pending !== null;
+  }
+
+  isCompleted(): boolean {
+    return this.pending?.completed === true;
+  }
+
+  async start(ctx: SpeedCalibrationContext): Promise<void> {
+    const targetDeg = computeSpeedCalTargetDeg(
+      ctx.tireDiameterMm,
+      ctx.driveGearRatio,
+      SPEED_CAL_TARGET_METERS,
+    );
+    if (!Number.isFinite(targetDeg) || targetDeg < 1) {
+      throw new Error(`Invalid speed calibration target displacement: ${targetDeg}°.`);
+    }
+
+    const boundEpoch = getHubCalibrationEpoch(ctx.hubId);
+    const startAngleDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? 0;
+    const runStartAt = Date.now();
+
+    const runState: PendingSpeedCal = {
+      hubId: ctx.hubId,
+      boundTireDiameterMm: ctx.tireDiameterMm,
+      boundDriveGearRatio: ctx.driveGearRatio,
+      boundEpoch,
+      targetDeg,
+      completed: false,
+    };
+    this.pending = runState;
+
+    let aborted = false;
+    const unregisterAbort = ctx.registerAbort(() => {
+      aborted = true;
+      this.activeAbort?.(new Error('Speed calibration aborted.'));
+    });
+
+    try {
+      await ctx.send(encodeStartSpeed(ctx.drivePort, SPEED_CAL_DRIVE_SPEED * ctx.drivePolarity));
+      if (aborted || this.pending !== runState) {
+        throw new Error('Speed calibration aborted.');
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let stallSinceMs: number | null = null;
+        let lastAngle: number | null = null;
+        let lastMotionAt = runStartAt;
+
+        const cleanup = () => {
+          clearInterval(pollTimer);
+          clearTimeout(timeoutTimer);
+          unsubscribeTelemetry();
+          if (this.activeAbort === abortRun) {
+            this.activeAbort = null;
+          }
+        };
+
+        const abortRun = (err: Error) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          if (this.pending === runState) {
+            this.pending = null;
+          }
+          reject(err);
+        };
+        this.activeAbort = abortRun;
+
+        const evaluateSample = (tel: MotorTelemetry, now: number) => {
+          if (settled || tel.updatedAt < runStartAt) {
+            return;
+          }
+
+          if (Math.abs(tel.angleDeg - startAngleDeg) >= targetDeg) {
+            settled = true;
+            cleanup();
+            void ctx
+              .send(encodeStartPower(ctx.drivePort, 127))
+              .catch(() => undefined)
+              .finally(() => {
+                if (this.pending === runState && !aborted) {
+                  runState.completed = true;
+                  resolve();
+                } else {
+                  reject(new Error('Speed calibration canceled before stop completed.'));
+                }
+              });
+            return;
+          }
+
+          if (lastAngle === null) {
+            lastAngle = tel.angleDeg;
+            lastMotionAt = now;
+          } else if (tel.angleDeg !== lastAngle) {
+            lastAngle = tel.angleDeg;
+            lastMotionAt = now;
+            stallSinceMs = null;
+          }
+
+          if (
+            Math.abs(tel.speedDegPerSec) < STALL_SPEED_DEG_S ||
+            now - lastMotionAt >= STALL_HOLD_MS
+          ) {
+            stallSinceMs ??= now - lastMotionAt >= STALL_HOLD_MS ? lastMotionAt : now;
+            if (now - stallSinceMs >= STALL_HOLD_MS) {
+              void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+              abortRun(new Error('Speed calibration aborted due to drive motor stall.'));
+            }
+          } else {
+            stallSinceMs = null;
+          }
+        };
+
+        const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
+          if (portId === ctx.drivePort) {
+            evaluateSample(tel, Date.now());
+          }
+        });
+
+        const pollTimer = setInterval(() => {
+          const current = ctx.getPortTelemetry(ctx.drivePort);
+          if (current) {
+            evaluateSample(current, Date.now());
+          }
+        }, STALL_POLL_INTERVAL_MS);
+
+        const timeoutTimer = setTimeout(() => {
+          void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+          abortRun(new Error(`Speed calibration timed out after ${SPEED_CAL_TIMEOUT_MS} ms.`));
+        }, SPEED_CAL_TIMEOUT_MS);
+      });
+    } finally {
+      unregisterAbort();
+    }
+  }
+
+  async save(
+    measuredMeters: number,
+    currentTireDiameterMm: number,
+    onCommitted: (profile: HubProfile) => void,
+  ): Promise<HubProfile> {
+    const runState = this.pending;
+    if (!runState || !runState.completed) {
+      throw new Error('No completed speed calibration run is ready to save.');
+    }
+    if (typeof measuredMeters !== 'number' || !Number.isFinite(measuredMeters) || measuredMeters <= 0) {
+      throw new Error('Measured distance must be a finite number greater than 0.');
+    }
+    if (currentTireDiameterMm !== runState.boundTireDiameterMm) {
+      this.pending = null;
+      throw new Error('Tire diameter changed since speed calibration run started.');
+    }
+
+    const theoreticalMeters = computeTheoreticalMeters(
+      runState.targetDeg,
+      runState.boundTireDiameterMm,
+      runState.boundDriveGearRatio,
+    );
+    const kCal = measuredMeters / theoreticalMeters;
+
+    try {
+      return await commitHubCalibration(runState.hubId, runState.boundEpoch, { kCal }, onCommitted);
+    } finally {
+      this.pending = null;
+    }
+  }
+
+  cancel(): void {
+    this.pending = null;
+    this.activeAbort?.(new Error('Speed calibration canceled.'));
+  }
 }

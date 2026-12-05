@@ -23,6 +23,6 @@ With the core driver and LWP transport rebuilt cleanly in `reset-and-core-driver
 
 ## Impact
 
-- **Added Source Files**: `src/App.tsx`, `src/main.tsx`, `src/index.css`, `src/lifecycle/mobile-guards.ts`, `src/hooks/*`, and focused `src/components/*` modules (`<= 300` lines each).
-- **Added Tests**: Unit and component tests under `tests/` using `jsdom` and `MockHubAdapter` covering lifecycle guards, shell safety bar, setup views, and `Drive` HUD interactions.
+- **Added Source Files**: `src/App.tsx`, `src/main.tsx` (replacing the temporary `BenchApp` mount), `src/index.css`, `src/lifecycle/mobile-guards.ts`, `src/hooks/*`, and focused `src/components/*` modules organized by responsibility.
+- **Added Tests**: Co-located unit/component tests (`src/**/*.test.{ts,tsx}`) plus end-to-end integration tests under `src/__integration__/cockpit-flows.test.tsx` using `jsdom` and `MockHubAdapter` covering lifecycle guards, shell safety bar, setup views, and `Drive` HUD interactions.
 - **Dependencies**: Depends on `reset-and-core-driver` being applied first; uses existing React 19, Tailwind CSS v4, and `lucide-react` dependencies.

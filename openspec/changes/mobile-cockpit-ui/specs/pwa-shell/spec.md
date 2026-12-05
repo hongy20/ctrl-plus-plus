@@ -7,7 +7,7 @@ Defines the mobile single-page application shell, shared driver lifecycle, persi
 ## ADDED Requirements
 
 ### Requirement: Client-side multi-tab navigation shell
-The app SHALL provide bottom tab navigation (`Connect`, `Calibrate`, `Drive`, `Debug`) without page reloads, keeping the shared `VehicleDriver` and WebBLE session. Leaving `Drive` SHALL always cancel queued steering writes and call `driver.setSteering(0)` if non-zero (even with Cruise Hold ON), and SHALL cancel queued throttle writes and call `driver.brake()` when Touch throttle is active with Cruise Hold OFF or Tilt mode is active.
+The app SHALL provide bottom tab navigation (`Connect`, `Calibrate`, `Drive`, `Debug`) without page reloads, keeping the shared `VehicleSession` and WebBLE session. Leaving `Drive` SHALL always cancel queued steering writes and call `session.drive.setSteering(0)` if non-zero (even with Cruise Hold ON), and SHALL cancel queued throttle writes and call `session.drive.brake()` when Touch throttle is active with Cruise Hold OFF or Tilt mode is active.
 
 #### Scenario: Switching tabs preserves active BLE session
 - **WHEN** the user connects a hub on `Connect` and navigates to `Calibrate`, `Drive`, and `Debug`
@@ -51,7 +51,7 @@ The app shell SHALL export and enforce `LIFECYCLE_STOP_TIMEOUT_MS = 1500` (`3 * 
 - **THEN** `LIFECYCLE_STOP_TIMEOUT_MS` equals `1500`
 
 ### Requirement: Background and pagehide fail-safe
-When `visibilityState` becomes `'hidden'` or `pagehide` fires, the app SHALL invoke `driver.emergencyStop()` first and wait up to `LIFECYCLE_STOP_TIMEOUT_MS` before calling `driver.disconnect()` (disconnecting immediately on error or deadline). Consecutive `hidden`/`pagehide` events SHALL share one in-flight stop-and-disconnect operation and deadline so a second event cannot disconnect early.
+When `visibilityState` becomes `'hidden'` or `pagehide` fires, the app SHALL invoke `session.drive.emergencyStop()` first and wait up to `LIFECYCLE_STOP_TIMEOUT_MS` before calling `session.hub.disconnect()` (disconnecting immediately on error or deadline). Consecutive `hidden`/`pagehide` events SHALL share one in-flight stop-and-disconnect operation and deadline so a second event cannot disconnect early.
 
 #### Scenario: Backgrounding tab flushes full emergency stop within overall deadline
 - **WHEN** `visibilitychange` fires with `document.visibilityState === 'hidden'` or `pagehide` fires

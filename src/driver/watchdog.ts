@@ -1,79 +1,116 @@
-import { TELEMETRY_MIN_HZ, WATCHDOG_TIMEOUT_MS } from './constants';
-
+/** Monitored-port telemetry deadline timer with remaining write budget tracking. */
 export class WatchdogTimer {
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private timerId: ReturnType<typeof setTimeout> | null = null;
+  private timeoutMs = 0;
+  private lastFeedAt = 0;
+  private armed = false;
+  private onTimeoutCallback: (() => void) | null = null;
 
-  constructor(
-    private readonly onTimeout: () => void,
-    private readonly timeoutMs: number = WATCHDOG_TIMEOUT_MS,
-  ) {}
-
-  arm(): void {
-    this.clear();
-    this.timer = setTimeout(this.onTimeout, this.timeoutMs);
+  arm(timeoutMs: number, onTimeout: () => void): void {
+    this.disarm();
+    this.timeoutMs = timeoutMs;
+    this.onTimeoutCallback = onTimeout;
+    this.armed = true;
+    this.lastFeedAt = Date.now();
+    this.schedule();
   }
 
-  reset(): void {
-    this.arm();
-  }
-
-  clear(): void {
-    if (this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
+  feed(): void {
+    if (!this.armed || !this.onTimeoutCallback) {
+      return;
     }
+    this.lastFeedAt = Date.now();
+    if (this.timerId !== null) {
+      clearTimeout(this.timerId);
+    }
+    this.schedule();
+  }
+
+  disarm(): void {
+    if (this.timerId !== null) {
+      clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+    this.armed = false;
+    this.onTimeoutCallback = null;
+    this.timeoutMs = 0;
+    this.lastFeedAt = 0;
+  }
+
+  isArmed(): boolean {
+    return this.armed;
+  }
+
+  getRemainingBudgetMs(now = Date.now()): number | null {
+    if (!this.armed) {
+      return null;
+    }
+    return Math.max(0, this.timeoutMs - (now - this.lastFeedAt));
+  }
+
+  private schedule(): void {
+    this.timerId = setTimeout(() => {
+      const cb = this.onTimeoutCallback;
+      this.disarm();
+      cb?.();
+    }, this.timeoutMs);
   }
 }
 
-export class AbortRegistry {
-  private brakeAbort: (() => void) | null = null;
-  private speedCalAbort: (() => void) | null = null;
-  private stallAbort: (() => void) | null = null;
+/** Periodic telemetry poll loop that prevents overlapping async poll calls. */
+export class HeartbeatPoller {
+  private intervalId: ReturnType<typeof setInterval> | null = null;
+  private inFlight = false;
 
-  setBrakeAbort(abort: (() => void) | null): void {
-    this.brakeAbort = abort;
-  }
-
-  setSpeedCalAbort(abort: (() => void) | null): void {
-    this.speedCalAbort = abort;
-  }
-
-  setStallAbort(abort: (() => void) | null): void {
-    this.stallAbort = abort;
-  }
-
-  abortAll(): void {
-    if (this.brakeAbort) {
-      const a = this.brakeAbort;
-      this.brakeAbort = null;
-      a();
-    }
-    if (this.speedCalAbort) {
-      const a = this.speedCalAbort;
-      this.speedCalAbort = null;
-      a();
-    }
-    if (this.stallAbort) {
-      const a = this.stallAbort;
-      this.stallAbort = null;
-      a();
-    }
-  }
-}
-
-export class TelemetryPoller {
-  private timer: ReturnType<typeof setInterval> | null = null;
-
-  start(onPoll: () => void): void {
+  start(intervalMs: number, pollFn: () => void | Promise<void>): void {
     this.stop();
-    const intervalMs = Math.max(20, Math.floor(1000 / TELEMETRY_MIN_HZ));
-    this.timer = setInterval(onPoll, intervalMs);
+    this.intervalId = setInterval(() => {
+      if (this.inFlight) {
+        return;
+      }
+      this.inFlight = true;
+      Promise.resolve()
+        .then(() => pollFn())
+        .catch(() => undefined)
+        .finally(() => {
+          this.inFlight = false;
+        });
+    }, intervalMs);
   }
 
   stop(): void {
-    if (this.timer !== null) {
-      clearInterval(this.timer);
-      this.timer = null;
+    if (this.intervalId !== null) {
+      clearInterval(this.intervalId);
+      this.intervalId = null;
+    }
+    this.inFlight = false;
+  }
+
+  isRunning(): boolean {
+    return this.intervalId !== null;
+  }
+}
+
+/** Registry of synchronous cleanup callbacks invoked on emergency stop or disconnect. */
+export class AbortRegistry {
+  private readonly cleanups = new Set<() => void>();
+
+  register(cleanup: () => void): () => void {
+    this.cleanups.add(cleanup);
+    return () => {
+      this.cleanups.delete(cleanup);
+    };
+  }
+
+  abortAll(): void {
+    const snapshot = Array.from(this.cleanups);
+    this.cleanups.clear();
+    for (const cleanup of snapshot) {
+      try {
+        cleanup();
+      } catch {
+        // Never allow one failing cleanup to block remaining abort handlers.
+      }
     }
   }
 }

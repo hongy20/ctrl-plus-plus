@@ -1,27 +1,10 @@
 schema: spec-driven
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
+context: |
+  - Strictly volatile per-session BLE commands only: never persist Hub properties (`0x01` Set / `0x04` Reset) or modify hub firmware.
+  - Primary reference rig is stock LEGO Technic `42124` Off-Road Buggy (`TechnicHub 88012`), non-destructive (no hardware/wire modifications).
+  - When fixing newly discovered bugs or edge cases, add regression scenarios to integration tests (`src/__integration__/`) whenever possible.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
-
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
 operations:
   apply:
     guidance:

@@ -1,0 +1,334 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  commitHubCalibration,
+  forgetHub,
+  getHubCalibrationEpoch,
+  getOrCreateHubProfile,
+  listRememberedHubs,
+  onHubCalibrationEpochChange,
+  resetHubCalibration,
+  saveHubCalibration,
+  updateHubParameters,
+  withHubLock,
+} from './storage.ts';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, value);
+    },
+  };
+}
+
+describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
+  let mockStorage: Storage;
+
+  beforeEach(() => {
+    mockStorage = createMemoryStorage();
+    vi.stubGlobal('localStorage', mockStorage);
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('seeds unknown hub from 42124 defaults and preserves custom name/tuning on reconnect', async () => {
+    await expect(getOrCreateHubProfile('   ', 'Blank')).rejects.toThrow(/non-empty/i);
+
+    const seeded = await getOrCreateHubProfile('hub-1', 'Buggy Hub');
+    expect(seeded.legoSetId).toBe('42124');
+    expect(seeded.name).toBe('Buggy Hub');
+    expect(Number.isInteger(seeded.ledColor)).toBe(true);
+    expect(seeded.ledColor).toBeGreaterThanOrEqual(1);
+    expect(seeded.ledColor).toBeLessThanOrEqual(10);
+    expect(seeded.tireDiameterMm).toBe(71.6);
+    expect(seeded.steeringClampRatio).toBe(0.9);
+    expect(seeded.defaultBrakeIntensity).toBe(0.6);
+    expect(seeded.calibration).toEqual({
+      leftLimit: null,
+      rightLimit: null,
+      centerPos: null,
+      kCal: 1.0,
+    });
+
+    await updateHubParameters('hub-1', { name: 'My Buggy', ledColor: 4, tireDiameterMm: 80 });
+    await saveHubCalibration('hub-1', { leftLimit: -90, rightLimit: 90, centerPos: 0, kCal: 1.05 });
+
+    vi.spyOn(Date, 'now').mockReturnValue(seeded.lastConnectedAt + 5000);
+    const reconnected = await getOrCreateHubProfile('hub-1', 'Technic Hub');
+    expect(reconnected.name).toBe('My Buggy');
+    expect(reconnected.ledColor).toBe(4);
+    expect(reconnected.tireDiameterMm).toBe(80);
+    expect(reconnected.calibration).toEqual({
+      leftLimit: -90,
+      rightLimit: 90,
+      centerPos: 0,
+      kCal: 1.05,
+    });
+    expect(reconnected.lastConnectedAt).toBe(seeded.lastConnectedAt + 5000);
+  });
+
+  it('handles corrupt JSON and unavailable localStorage via in-memory fallback', async () => {
+    mockStorage.setItem('ctrlpp:hub:hub-corrupt', '{bad json');
+    const recovered = await getOrCreateHubProfile('hub-corrupt', 'Recovered Hub');
+    expect(recovered.legoSetId).toBe('42124');
+    expect(recovered.name).toBe('Recovered Hub');
+
+    const throwingStorage: Storage = {
+      get length(): number {
+        throw new Error('SecurityError');
+      },
+      clear() {
+        throw new Error('SecurityError');
+      },
+      getItem() {
+        throw new Error('SecurityError');
+      },
+      key() {
+        throw new Error('SecurityError');
+      },
+      removeItem() {
+        throw new Error('SecurityError');
+      },
+      setItem() {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    vi.stubGlobal('localStorage', throwingStorage);
+
+    const memProfile = await getOrCreateHubProfile('hub-mem', 'Memory Hub');
+    expect(memProfile.name).toBe('Memory Hub');
+    const updated = await updateHubParameters('hub-mem', { name: 'Memory Updated' });
+    expect(updated.name).toBe('Memory Updated');
+    expect(listRememberedHubs().some((h) => h.hubId === 'hub-mem')).toBe(true);
+    await forgetHub('hub-mem');
+    expect(listRememberedHubs().some((h) => h.hubId === 'hub-mem')).toBe(false);
+  });
+
+  it('validates and merges calibration patches and enforces epoch checks', async () => {
+    await getOrCreateHubProfile('hub-1', 'Hub 1');
+
+    const withSpeed = await saveHubCalibration('hub-1', { kCal: 1.05 });
+    expect(withSpeed.calibration).toEqual({
+      leftLimit: null,
+      rightLimit: null,
+      centerPos: null,
+      kCal: 1.05,
+    });
+
+    const withSteer = await saveHubCalibration('hub-1', {
+      leftLimit: -90,
+      rightLimit: 90,
+      centerPos: 0,
+    });
+    const merged = await saveHubCalibration('hub-1', { kCal: 1.08 });
+    expect(withSteer.calibration.leftLimit).toBe(-90);
+    expect(merged.calibration).toEqual({
+      leftLimit: -90,
+      rightLimit: 90,
+      centerPos: 0,
+      kCal: 1.08,
+    });
+
+    await expect(saveHubCalibration('hub-1', { kCal: Infinity })).rejects.toThrow();
+    await expect(saveHubCalibration('hub-1', { kCal: NaN })).rejects.toThrow();
+    await expect(saveHubCalibration('hub-1', { kCal: 0 })).rejects.toThrow();
+    await expect(
+      saveHubCalibration('hub-1', { leftLimit: -90, rightLimit: 90, centerPos: 500 }),
+    ).rejects.toThrow();
+    await expect(saveHubCalibration('hub-1', { leftLimit: 100 })).rejects.toThrow();
+    await expect(saveHubCalibration('missing-hub', { kCal: 1.0 })).rejects.toThrow(/not found/i);
+
+    const currentEpoch = getHubCalibrationEpoch('hub-1');
+    await expect(saveHubCalibration('hub-1', { kCal: 1.2 }, 'stale-epoch')).rejects.toThrow(/epoch/i);
+
+    let committedName = '';
+    const committed = await commitHubCalibration('hub-1', currentEpoch, { kCal: 1.12 }, (p) => {
+      committedName = p.name;
+    });
+    expect(committed.calibration.kCal).toBe(1.12);
+    expect(committedName).toBe('Hub 1');
+  });
+
+  it('validates parameter overrides and resets calibration on preset or tire diameter change', async () => {
+    await getOrCreateHubProfile('hub-1', 'Hub 1');
+    await saveHubCalibration('hub-1', { leftLimit: -80, rightLimit: 80, centerPos: 0, kCal: 1.15 });
+
+    const overridden = await updateHubParameters('hub-1', {
+      name: 'Desert Racer',
+      tireDiameterMm: 81.6,
+      defaultBrakeIntensity: 0.8,
+    });
+    expect(overridden.name).toBe('Desert Racer');
+    expect(overridden.tireDiameterMm).toBe(81.6);
+    expect(overridden.defaultBrakeIntensity).toBe(0.8);
+    expect(overridden.calibration).toEqual({
+      leftLimit: -80,
+      rightLimit: 80,
+      centerPos: 0,
+      kCal: 1.0,
+    });
+
+    await expect(
+      saveHubCalibration('hub-1', { kCal: 1.3 }, 'prior-epoch'),
+    ).rejects.toThrow(/epoch/i);
+
+    await expect(
+      updateHubParameters('hub-1', { name: '   ', tireDiameterMm: -10 }),
+    ).rejects.toThrow();
+    await expect(updateHubParameters('hub-1', { tireDiameterMm: Infinity })).rejects.toThrow();
+    await expect(updateHubParameters('hub-1', { steeringClampRatio: 1.5 })).rejects.toThrow();
+    await expect(updateHubParameters('hub-1', { defaultBrakeIntensity: -0.1 })).rejects.toThrow();
+    await expect(updateHubParameters('hub-1', { legoSetId: '   ' })).rejects.toThrow();
+    await expect(updateHubParameters('hub-1', { ledColor: 99 as 1 })).rejects.toThrow();
+    await expect(updateHubParameters('missing-hub', { name: 'X' })).rejects.toThrow(/not found/i);
+
+    const afterInvalid = listRememberedHubs().find((h) => h.hubId === 'hub-1');
+    expect(afterInvalid?.name).toBe('Desert Racer');
+    expect(afterInvalid?.tireDiameterMm).toBe(81.6);
+
+    const switched = await updateHubParameters('hub-1', { legoSetId: 'other-set' });
+    expect(switched.legoSetId).toBe('other-set');
+    expect(switched.tireDiameterMm).toBe(71.6);
+    expect(switched.steeringClampRatio).toBe(0.9);
+    expect(switched.defaultBrakeIntensity).toBe(0.6);
+    expect(switched.calibration).toEqual({
+      leftLimit: null,
+      rightLimit: null,
+      centerPos: null,
+      kCal: 1.0,
+    });
+  });
+
+  it('lists hubs newest first, resets calibration keeping identity, and broadcasts epoch rotations', async () => {
+    const nowSpy = vi.spyOn(Date, 'now');
+    nowSpy.mockReturnValue(1000);
+    await getOrCreateHubProfile('hub-old', 'Old Hub');
+    nowSpy.mockReturnValue(3000);
+    await getOrCreateHubProfile('hub-new', 'New Hub');
+    mockStorage.setItem('ctrlpp:hub:hub-broken', 'not-json');
+    mockStorage.setItem('ctrlpp:hub:hub-invalid-shape', JSON.stringify({ hubId: 'x', ledColor: 99 }));
+
+    const hubs = listRememberedHubs();
+    expect(hubs.map((h) => h.hubId)).toEqual(['hub-new', 'hub-old']);
+
+    await updateHubParameters('hub-new', { name: 'Custom New', ledColor: 7, tireDiameterMm: 90 });
+    await saveHubCalibration('hub-new', { leftLimit: -70, rightLimit: 70, centerPos: 0, kCal: 1.2 });
+
+    const posted: unknown[] = [];
+    const bcHandlers = new Set<(event: MessageEvent) => void>();
+    class FakeBroadcastChannel {
+      addEventListener(_type: string, handler: (event: MessageEvent) => void) {
+        bcHandlers.add(handler);
+      }
+      removeEventListener(_type: string, handler: (event: MessageEvent) => void) {
+        bcHandlers.delete(handler);
+      }
+      postMessage(data: unknown) {
+        posted.push(data);
+        for (const handler of bcHandlers) {
+          handler({ data } as MessageEvent);
+        }
+      }
+      close() {
+        bcHandlers.clear();
+      }
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel);
+
+    const storageListeners = new Set<(event: StorageEvent) => void>();
+    vi.stubGlobal('addEventListener', (_type: string, handler: (event: StorageEvent) => void) => {
+      storageListeners.add(handler);
+    });
+    vi.stubGlobal('removeEventListener', (_type: string, handler: (event: StorageEvent) => void) => {
+      storageListeners.delete(handler);
+    });
+
+    const observedEvents: Array<{ hubId: string; epoch: string }> = [];
+    const unsubscribe = onHubCalibrationEpochChange((hubId, epoch) => {
+      observedEvents.push({ hubId, epoch });
+    });
+
+    const epochBeforeReset = getHubCalibrationEpoch('hub-new');
+    const resetProfile = await resetHubCalibration('hub-new');
+    expect(resetProfile.name).toBe('Custom New');
+    expect(resetProfile.ledColor).toBe(7);
+    expect(resetProfile.tireDiameterMm).toBe(71.6);
+    expect(resetProfile.calibration).toEqual({
+      leftLimit: null,
+      rightLimit: null,
+      centerPos: null,
+      kCal: 1.0,
+    });
+    expect(getHubCalibrationEpoch('hub-new')).not.toBe(epochBeforeReset);
+    await expect(saveHubCalibration('hub-new', { kCal: 1.1 }, epochBeforeReset)).rejects.toThrow(
+      /epoch/i,
+    );
+    await expect(resetHubCalibration('missing-hub')).rejects.toThrow(/not found/i);
+
+    for (const listener of storageListeners) {
+      listener({ key: 'ctrlpp:epoch:hub-remote', newValue: 'epoch-remote' } as StorageEvent);
+    }
+
+    const epochBeforeForget = getHubCalibrationEpoch('hub-new');
+    await forgetHub('hub-new');
+    expect(listRememberedHubs().map((h) => h.hubId)).toEqual(['hub-old']);
+
+    await getOrCreateHubProfile('hub-new', 'Recreated');
+    await expect(saveHubCalibration('hub-new', { kCal: 1.1 }, epochBeforeForget)).rejects.toThrow(
+      /epoch/i,
+    );
+
+    expect(posted.length).toBeGreaterThanOrEqual(2);
+    expect(observedEvents.some((e) => e.hubId === 'hub-remote' && e.epoch === 'epoch-remote')).toBe(
+      true,
+    );
+    unsubscribe();
+  });
+
+  it('serializes concurrent operations with in-process mutex and navigator.locks when present', async () => {
+    const order: string[] = [];
+    await Promise.all([
+      withHubLock('hub-lock', async () => {
+        order.push('start-1');
+        await new Promise((r) => setTimeout(r, 15));
+        order.push('end-1');
+      }),
+      withHubLock('hub-lock', async () => {
+        order.push('start-2');
+        order.push('end-2');
+      }),
+    ]);
+    expect(order).toEqual(['start-1', 'end-1', 'start-2', 'end-2']);
+
+    const lockRequests: string[] = [];
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: async (name: string, cb: () => Promise<unknown>) => {
+          lockRequests.push(name);
+          return cb();
+        },
+      },
+    });
+
+    await withHubLock('hub-web-lock', () => 'ok');
+    expect(lockRequests).toEqual(['ctrlpp:hub:hub-web-lock']);
+  });
+});

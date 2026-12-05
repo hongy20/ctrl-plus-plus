@@ -7,7 +7,7 @@ Provides an immutable, read-only catalog of official LEGO Technic and Powered Up
 ## ADDED Requirements
 
 ### Requirement: Static official vehicle catalog lookup
-The system SHALL expose read-only lookup functions `listVehicleProfiles()` and `getVehicleProfile(setId?)` returning vehicle entries containing `setId`, `displayName`, `hubType`, `drivePort`, `drivePolarity` (`1` or `-1`), `steerPort`, `steerPolarity` (`1` or `-1`), `stockTireDiameterMm`, `driveGearRatio`, `motorMaxRpm`, `defaultSteeringClampRatio`, and `defaultBrakeIntensity`.
+The system SHALL expose read-only lookup functions `listVehicleProfiles()` and `getVehicleProfile(legoSetId?)` returning vehicle entries containing `legoSetId`, `displayName`, `hubType`, `drivePort`, `drivePolarity` (`1` or `-1`), `steerPort`, `steerPolarity` (`1` or `-1`), `stockTireDiameterMm`, `driveGearRatio`, `motorMaxRpm`, `defaultSteeringClampRatio`, and `defaultBrakeIntensity`.
 
 #### Scenario: Catalog returns immutable official entries
 - **WHEN** `listVehicleProfiles()` is called
@@ -21,8 +21,8 @@ The catalog SHALL include set `"42124"` (`"Off-Road Buggy"`) configured for `Tec
 - **THEN** it returns the `"42124"` Off-Road Buggy profile with Port A CCW drive (`0x00`, `-1`), Port B steer (`0x01`, `1`), `71.6` mm tire diameter, `28 / 12` drive gear ratio, `380` max RPM, `0.9` steering clamp, and `0.6` brake intensity
 
 ### Requirement: Default vehicle profile fallback
-When `getVehicleProfile()` is called with no `setId` or an unknown `setId`, the system SHALL return the `"42124"` Off-Road Buggy profile.
+When `getVehicleProfile()` is called with no `legoSetId` or an unknown `legoSetId`, the system SHALL return the `"42124"` Off-Road Buggy profile.
 
-#### Scenario: Unknown or omitted setId falls back to 42124
+#### Scenario: Unknown or omitted legoSetId falls back to 42124
 - **WHEN** `getVehicleProfile()` or `getVehicleProfile("99999")` is called
 - **THEN** the system returns the `"42124"` Off-Road Buggy profile

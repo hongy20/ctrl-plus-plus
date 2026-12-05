@@ -1,0 +1,360 @@
+import { useEffect, useState } from 'react';
+import { HUB_LED_COLORS } from '../core/contracts.ts';
+import type { VehicleSession } from '../session/vehicle-session.ts';
+
+export interface BenchAppProps {
+  session: VehicleSession;
+}
+
+const SPEED_PRESETS = [
+  { label: '-50%', ratio: -0.5 },
+  { label: '0', ratio: 0 },
+  { label: '+30%', ratio: 0.3 },
+  { label: '+60%', ratio: 0.6 },
+  { label: '+100%', ratio: 1.0 },
+] as const;
+
+const STEER_PRESETS = [
+  { label: '-100%', norm: -1.0 },
+  { label: '-50%', norm: -0.5 },
+  { label: '0%', norm: 0 },
+  { label: '+50%', norm: 0.5 },
+  { label: '+100%', norm: 1.0 },
+] as const;
+
+/** Minimal functional hardware bench test UI wired exclusively to VehicleSession. */
+export function BenchApp({ session }: BenchAppProps) {
+  const [, setTick] = useState(0);
+  const [measuredMeters, setMeasuredMeters] = useState('1.00');
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [tracePreview, setTracePreview] = useState<string | null>(null);
+
+  useEffect(() => {
+    const bump = () => setTick((n) => n + 1);
+    const unsubSession = session.subscribe(bump);
+    const unsubLog = session.debugLog.subscribe(bump);
+    return () => {
+      unsubSession();
+      unsubLog();
+    };
+  }, [session]);
+
+  const runAction = async (label: string, fn: () => Promise<unknown>) => {
+    setStatusMessage(null);
+    try {
+      await fn();
+    } catch (error) {
+      setStatusMessage(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const state = session.getState();
+  const caps = session.getCapabilities();
+  const profile = session.hub.getProfile();
+  const battery = session.hub.getBatteryPct();
+  const voltageMv = session.hub.getVoltageMv();
+  const tempDeciC = session.hub.getTemperatureDeciC();
+  const driveTel = session.drive.getDriveTelemetry();
+  const steerTel = session.drive.getSteerTelemetry();
+  const speedMps = session.drive.getCurrentSpeedMps();
+  const maxSpeedMps = session.drive.getMaxSpeedMps();
+  const logEnabled = session.debugLog.isEnabled();
+  const logEntries = session.debugLog.getEntries();
+
+  const handleCopyTrace = async () => {
+    const json = session.debugLog.exportTraceJson();
+    setTracePreview(json);
+    try {
+      await navigator.clipboard?.writeText(json);
+      setStatusMessage('Copied JSON trace to clipboard.');
+    } catch {
+      setStatusMessage('Trace exported below (clipboard unavailable).');
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-4 p-4 font-sans text-slate-100">
+      <header className="rounded-lg border border-slate-700 bg-slate-800 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-lg font-bold">Ctrl++ Hardware Bench</h1>
+          <span data-testid="driver-state" className="rounded bg-slate-700 px-2 py-1 text-xs font-mono">
+            {state}
+          </span>
+        </div>
+        <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-slate-300 sm:grid-cols-3">
+          <div>Hub: {profile?.name ?? 'Disconnected'}</div>
+          <div>
+            Battery: {battery !== null ? `${battery}%` : '--'}
+            {voltageMv !== null ? ` (${(voltageMv / 1000).toFixed(2)}V)` : ''}
+          </div>
+          <div>Temp: {tempDeciC !== null ? `${(tempDeciC / 10).toFixed(1)}°C` : '--'}</div>
+          <div>Steering Ready: {session.drive.isSteeringReady() ? 'YES' : 'NO'}</div>
+          <div>Speed: {speedMps.toFixed(2)} m/s</div>
+          <div>
+            Enc: D {driveTel ? `${driveTel.angleDeg}°` : '--'} / S{' '}
+            {steerTel ? `${steerTel.angleDeg}°` : '--'}
+          </div>
+          <div>kCal: {profile ? profile.calibration.kCal.toFixed(3) : '--'}</div>
+        </div>
+      </header>
+
+      {session.hub.hasUnexpectedDisconnect() && (
+        <div className="flex items-center justify-between rounded border border-amber-500 bg-amber-950/60 p-2 text-xs text-amber-200">
+          <span>Unexpected BLE disconnect detected — motors stopped.</span>
+          <button
+            type="button"
+            className="rounded bg-amber-700 px-2 py-1 text-white"
+            onClick={() => session.hub.clearUnexpectedDisconnect()}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {session.drive.isLowBatteryCutoff() && (
+        <div className="rounded border border-red-500 bg-red-950/60 p-2 text-xs text-red-200">
+          Low battery cutoff active — driving and calibration locked.
+        </div>
+      )}
+
+      {statusMessage && (
+        <div role="status" className="rounded border border-slate-600 bg-slate-800 p-2 text-xs text-sky-200">
+          {statusMessage}
+        </div>
+      )}
+
+      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+        <h2 className="text-sm font-semibold">1. Hub & LED</h2>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={!caps.canConnect}
+            onClick={() => void runAction('Connect', () => session.hub.connect())}
+            className="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium disabled:opacity-40"
+          >
+            Connect
+          </button>
+          <button
+            type="button"
+            disabled={!caps.canDisconnect}
+            onClick={() => void runAction('Disconnect', () => session.hub.disconnect())}
+            className="rounded bg-slate-600 px-3 py-1.5 text-sm font-medium disabled:opacity-40"
+          >
+            Disconnect
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {HUB_LED_COLORS.map((color) => (
+            <button
+              key={color}
+              type="button"
+              disabled={!caps.canSetLed}
+              onClick={() => void runAction(`LED ${color}`, () => session.hub.setLed(color))}
+              className={`rounded border px-2 py-1 text-xs disabled:opacity-40 ${
+                profile?.ledColor === color
+                  ? 'border-sky-400 bg-sky-700 font-bold'
+                  : 'border-slate-600 bg-slate-700'
+              }`}
+            >
+              LED {color}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+        <h2 className="text-sm font-semibold">2. Calibration</h2>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={!caps.canCalibrate}
+            onClick={() => void runAction('Steering Cal', () => session.calibration.runSteering())}
+            className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+          >
+            Run Steering Cal
+          </button>
+          <button
+            type="button"
+            disabled={!caps.canCalibrate}
+            onClick={() => void runAction('Start Speed Cal', () => session.calibration.startSpeed())}
+            className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+          >
+            Start 1m Speed Cal
+          </button>
+          <button
+            type="button"
+            disabled={!caps.canCancelSpeedCalibration}
+            onClick={() =>
+              void runAction('Cancel Speed Cal', () => session.calibration.cancelSpeed())
+            }
+            className="rounded bg-slate-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+          >
+            Cancel Speed Cal
+          </button>
+          <button
+            type="button"
+            disabled={!profile}
+            onClick={() => void runAction('Reset Cal', () => session.calibration.reset())}
+            className="rounded bg-slate-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+          >
+            Reset Cal
+          </button>
+        </div>
+        <div className="flex items-center gap-2">
+          <label htmlFor="measured-meters" className="text-xs text-slate-300">
+            Measured (m):
+          </label>
+          <input
+            id="measured-meters"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={measuredMeters}
+            onChange={(e) => setMeasuredMeters(e.target.value)}
+            className="w-24 rounded border border-slate-600 bg-slate-900 px-2 py-1 text-xs"
+          />
+          <button
+            type="button"
+            disabled={!caps.canSaveSpeedCalibration}
+            onClick={() =>
+              void runAction('Save Speed Cal', () =>
+                session.calibration.saveSpeed(Number.parseFloat(measuredMeters)),
+              )
+            }
+            className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium disabled:opacity-40"
+          >
+            Save Speed Cal
+          </button>
+        </div>
+      </section>
+
+      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+        <h2 className="text-sm font-semibold">3. Drive & Safety</h2>
+        <div className="flex flex-wrap gap-1.5">
+          {SPEED_PRESETS.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              disabled={!caps.canDrive}
+              onClick={() =>
+                void runAction(`Speed ${preset.label}`, () =>
+                  session.drive.setSpeed(maxSpeedMps * preset.ratio),
+                )
+              }
+              className="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium disabled:opacity-40"
+            >
+              Speed {preset.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {STEER_PRESETS.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              disabled={!caps.canSteer}
+              onClick={() =>
+                void runAction(`Steer ${preset.label}`, () => session.drive.setSteering(preset.norm))
+              }
+              className="rounded bg-cyan-700 px-2.5 py-1 text-xs font-medium disabled:opacity-40"
+            >
+              Steer {preset.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            disabled={!caps.canBrake}
+            onClick={() =>
+              void runAction('Partial Brake', () =>
+                session.drive.brake(undefined, speedMps * 0.5),
+              )
+            }
+            className="rounded bg-amber-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+          >
+            Partial Brake (50%)
+          </button>
+          <button
+            type="button"
+            disabled={!caps.canBrake}
+            onClick={() => void runAction('Full Brake', () => session.drive.brake(undefined, 0))}
+            className="rounded bg-amber-700 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+          >
+            Full Brake
+          </button>
+          <button
+            type="button"
+            disabled={!caps.canEmergencyStop}
+            onClick={() => void runAction('E-STOP', () => session.drive.emergencyStop())}
+            className="rounded bg-red-600 px-4 py-1.5 text-xs font-bold text-white disabled:opacity-40"
+          >
+            E-STOP
+          </button>
+          <button
+            type="button"
+            disabled={!caps.canResume}
+            onClick={() => void runAction('Resume', () => session.drive.resetEmergencyStop())}
+            className="rounded bg-green-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+          >
+            Resume
+          </button>
+        </div>
+      </section>
+
+      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-2 text-sm font-semibold">
+            <input
+              type="checkbox"
+              checked={logEnabled}
+              onChange={(e) => session.debugLog.setEnabled(e.target.checked)}
+            />
+            Enable Debug Logging ({logEntries.length})
+          </label>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyTrace()}
+              className="rounded bg-slate-600 px-2.5 py-1 text-xs"
+            >
+              Copy JSON Trace
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                session.debugLog.clear();
+                setTracePreview(null);
+              }}
+              className="rounded bg-slate-700 px-2.5 py-1 text-xs"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+        <pre
+          data-testid="debug-log-view"
+          className="max-h-40 overflow-auto rounded bg-slate-950 p-2 text-[11px] text-slate-300"
+        >
+          {logEntries.length === 0
+            ? 'Debug logging is OFF or empty.'
+            : logEntries
+                .slice(-50)
+                .map(
+                  (e) =>
+                    `${e.t} [${e.dir}] ${e.tag}${e.hex ? ` ${e.hex}` : ''}${e.detail ? ` (${e.detail})` : ''}`,
+                )
+                .join('\n')}
+        </pre>
+        {tracePreview && (
+          <textarea
+            readOnly
+            aria-label="Exported JSON Trace"
+            value={tracePreview}
+            className="h-24 w-full rounded bg-slate-950 p-2 font-mono text-[11px] text-emerald-300"
+          />
+        )}
+      </section>
+    </div>
+  );
+}
