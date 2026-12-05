@@ -58,6 +58,36 @@ export function encodePortValueRequest(port: number): Uint8Array {
   return new Uint8Array([0x05, 0x00, 0x21, port, 0x00]);
 }
 
+/** Encode SetAccTime (0x81 / 0x05) acceleration ramp duration in ms (0..10000) for a profile slot. */
+export function encodeSetAccTime(port: number, timeMs: number, profileNo = 0x00): Uint8Array {
+  const clamped = Math.min(10000, Math.max(0, Math.round(timeMs)));
+  const buf = new Uint8Array(9);
+  buf[0] = 0x09;
+  buf[1] = 0x00;
+  buf[2] = 0x81;
+  buf[3] = port;
+  buf[4] = 0x11;
+  buf[5] = 0x05;
+  new DataView(buf.buffer, buf.byteOffset, buf.byteLength).setUint16(6, clamped, true);
+  buf[8] = profileNo;
+  return buf;
+}
+
+/** Encode SetDecTime (0x81 / 0x06) deceleration ramp duration in ms (0..10000) for a profile slot. */
+export function encodeSetDecTime(port: number, timeMs: number, profileNo = 0x00): Uint8Array {
+  const clamped = Math.min(10000, Math.max(0, Math.round(timeMs)));
+  const buf = new Uint8Array(9);
+  buf[0] = 0x09;
+  buf[1] = 0x00;
+  buf[2] = 0x81;
+  buf[3] = port;
+  buf[4] = 0x11;
+  buf[5] = 0x06;
+  new DataView(buf.buffer, buf.byteOffset, buf.byteLength).setUint16(6, clamped, true);
+  buf[8] = profileNo;
+  return buf;
+}
+
 /** Encode StartSpeed (0x81 / 0x07) with immediate execution startup flag 0x11. */
 export function encodeStartSpeed(
   port: number,

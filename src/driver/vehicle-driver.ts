@@ -1,9 +1,20 @@
 import { getVehicleProfile } from '../core/catalog.ts';
 import {
   DEFAULT_LEGO_SET_ID,
+  DRIVE_ACC_TIME_MS,
+  DRIVE_DEC_TIME_MS,
   GATT_WRITE_TIMEOUT_MS,
   HOLD_BRAKE_SPEED_MPS,
+  HUB_TEMP_DELTA_DECI_C,
+  HUB_TEMP_PORT,
+  HUB_VOLTAGE_DELTA_RAW,
+  HUB_VOLTAGE_PORT,
   LOW_BATTERY_CUTOFF_PCT,
+  LWP_USE_PROFILE_BOTH,
+  SPEED_ZERO_DEADBAND_MPS,
+  STEER_END_STATE,
+  STEER_MAX_POWER,
+  STEER_SPEED,
   WATCHDOG_POLL_HZ,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
@@ -26,6 +37,8 @@ import {
   encodeHubProperty,
   encodePortInputFormatSetup,
   encodePortValueRequest,
+  encodeSetAccTime,
+  encodeSetDecTime,
   encodeSetHubLed,
   encodeStartPower,
   encodeStartSpeed,
@@ -44,7 +57,7 @@ import { AbortRegistry, HeartbeatPoller, WatchdogTimer } from './watchdog.ts';
 
 const HANDSHAKE_BATTERY_TIMEOUT_MS = 3000;
 const DISCONNECT_HOLD_POLL_MS = 25;
-const HUB_TEMP_PORT = 0x3d;
+const WATCHDOG_POLL_SKIP_WINDOW_MS = 180;
 
 /** Runtime coordinator owning the BLE Hub connection, safety interlocks, calibration, and teleop. */
 export class VehicleDriver {
@@ -71,6 +84,7 @@ export class VehicleDriver {
   private commandEpoch = 0;
   private commandedSpeedMps = 0;
   private monitoredPort: number | null = null;
+  private lastMonitoredTelemetryAt = 0;
 
   private unsubMessage: (() => void) | null = null;
   private unsubDisconnect: (() => void) | null = null;
@@ -128,6 +142,10 @@ export class VehicleDriver {
     return this.telemetry.getTemperatureDeciC();
   }
 
+  getVoltageMv(): number | null {
+    return this.telemetry.getVoltageMv();
+  }
+
   getDriveTelemetry(): MotorTelemetry | null {
     return this.telemetry.getPortTelemetry(this.vehicleProfile.drivePort);
   }
@@ -159,12 +177,13 @@ export class VehicleDriver {
     const tireDiameterMm =
       this.hubProfile?.tireDiameterMm ?? this.vehicleProfile.stockTireDiameterMm;
     const kCal = this.hubProfile?.calibration.kCal ?? 1.0;
-    return computeSpeedMpsFromDegPerSec(
+    const speedMps = computeSpeedMpsFromDegPerSec(
       driveTel.speedDegPerSec,
       this.vehicleProfile,
       tireDiameterMm,
       kCal,
     );
+    return Math.abs(speedMps) < SPEED_ZERO_DEADBAND_MPS ? 0 : speedMps;
   }
 
   getHubProperties(): Record<number, string | number | Uint8Array> {
@@ -219,9 +238,9 @@ export class VehicleDriver {
     this.attachAdapterListeners();
 
     try {
+      await this.adapter.connect();
       const freshBatteryPromise = this.awaitFreshBattery();
       freshBatteryPromise.catch(() => undefined);
-      await this.adapter.connect();
 
       const hubId = this.adapter.getHubId() ?? 'unknown-hub';
       const hubName = this.adapter.getHubName() ?? 'Technic Hub';
@@ -243,7 +262,20 @@ export class VehicleDriver {
       await this.sendOrdinary(
         encodePortInputFormatSetup(this.vehicleProfile.steerPort, 0x02, 1, true),
       );
-      await this.sendOrdinary(encodePortInputFormatSetup(HUB_TEMP_PORT, 0x00, 1, true));
+      await this.sendOrdinary(
+        encodePortInputFormatSetup(HUB_TEMP_PORT, 0x00, HUB_TEMP_DELTA_DECI_C, true),
+      );
+      await this.sendOrdinary(encodePortValueRequest(HUB_TEMP_PORT));
+      await this.sendOrdinary(
+        encodePortInputFormatSetup(HUB_VOLTAGE_PORT, 0x00, HUB_VOLTAGE_DELTA_RAW, true),
+      );
+      await this.sendOrdinary(encodePortValueRequest(HUB_VOLTAGE_PORT));
+      await this.sendOrdinary(
+        encodeSetAccTime(this.vehicleProfile.drivePort, DRIVE_ACC_TIME_MS),
+      );
+      await this.sendOrdinary(
+        encodeSetDecTime(this.vehicleProfile.drivePort, DRIVE_DEC_TIME_MS),
+      );
 
       const batteryPct = await freshBatteryPromise;
       this.attachEpochListener(profile.hubId);
@@ -331,7 +363,9 @@ export class VehicleDriver {
       this.startWatchdog(this.vehicleProfile.drivePort);
     }
 
-    await this.sendOrdinary(encodeStartSpeed(this.vehicleProfile.drivePort, speedPct));
+    await this.sendOrdinary(
+      encodeStartSpeed(this.vehicleProfile.drivePort, speedPct, 100, LWP_USE_PROFILE_BOTH),
+    );
 
     if (
       this.commandEpoch !== epoch ||
@@ -379,7 +413,14 @@ export class VehicleDriver {
         : Math.round(cal.centerPos + signedNorm * (cal.centerPos - cal.leftLimit) * clampRatio);
 
     await this.sendOrdinary(
-      encodeGoToAbsolutePosition(this.vehicleProfile.steerPort, targetPos, 100, 100, 127),
+      encodeGoToAbsolutePosition(
+        this.vehicleProfile.steerPort,
+        targetPos,
+        STEER_SPEED,
+        STEER_MAX_POWER,
+        STEER_END_STATE,
+        0,
+      ),
     );
   }
 
@@ -396,7 +437,9 @@ export class VehicleDriver {
         const epoch = this.commandEpoch;
         const speedPct = this.mapMpsToSpeedPct(mps);
         this.commandedSpeedMps = mps;
-        await this.sendOrdinary(encodeStartSpeed(this.vehicleProfile.drivePort, speedPct));
+        await this.sendOrdinary(
+          encodeStartSpeed(this.vehicleProfile.drivePort, speedPct, 100, 0),
+        );
         if (this.commandEpoch === epoch && this.state === 'READY' && speedPct !== 0) {
           this.transitionState('DRIVING');
           this.notify();
@@ -639,11 +682,18 @@ export class VehicleDriver {
 
   private startWatchdog(portId: number): void {
     this.monitoredPort = portId;
+    this.lastMonitoredTelemetryAt = 0;
     this.watchdog.arm(WATCHDOG_TIMEOUT_MS, () => {
       void this.emergencyStop();
     });
     this.poller.start(1000 / WATCHDOG_POLL_HZ, () => {
       if (!this.adapter.isConnected() || this.state === 'DISCONNECTED' || this.disconnecting) {
+        return;
+      }
+      if (
+        this.lastMonitoredTelemetryAt > 0 &&
+        Date.now() - this.lastMonitoredTelemetryAt < WATCHDOG_POLL_SKIP_WINDOW_MS
+      ) {
         return;
       }
       return this.sendOrdinary(encodePortValueRequest(portId));
@@ -652,6 +702,7 @@ export class VehicleDriver {
 
   private stopWatchdog(): void {
     this.monitoredPort = null;
+    this.lastMonitoredTelemetryAt = 0;
     this.watchdog.disarm();
     this.poller.stop();
   }
@@ -716,8 +767,14 @@ export class VehicleDriver {
       }
     }
 
-    if (decoded.messageType === 0x45 && 'port' in decoded && decoded.port !== HUB_TEMP_PORT) {
+    if (
+      decoded.messageType === 0x45 &&
+      'port' in decoded &&
+      decoded.port !== HUB_TEMP_PORT &&
+      decoded.port !== HUB_VOLTAGE_PORT
+    ) {
       if (decoded.port === this.monitoredPort && this.watchdog.isArmed()) {
+        this.lastMonitoredTelemetryAt = Date.now();
         this.watchdog.feed();
       }
       const tel = this.telemetry.getPortTelemetry(decoded.port);
@@ -755,6 +812,10 @@ export class VehicleDriver {
   }
 
   private awaitFreshBattery(): Promise<number> {
+    const existing = this.telemetry.getBatteryPct();
+    if (existing !== null) {
+      return Promise.resolve(existing);
+    }
     return new Promise<number>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.batteryWaiter) {

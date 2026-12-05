@@ -1,8 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  BRAKE_TICK_HZ,
   GATT_WRITE_TIMEOUT_MS,
+  HUB_TEMP_DELTA_DECI_C,
+  HUB_TEMP_PORT,
+  HUB_VOLTAGE_DELTA_RAW,
+  HUB_VOLTAGE_PORT,
+  LWP_USE_PROFILE_BOTH,
   SPEED_CAL_TIMEOUT_MS,
   STALL_HOLD_MS,
+  STEER_END_STATE,
+  STEER_MAX_POWER,
+  STEER_SPEED,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
 import {
@@ -105,6 +114,37 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
       }
     }
 
+    // Hub Temp subscribed on HUB_TEMP_PORT (0x60) with 10 deci-C delta + initial read + SetAccTime/SetDecTime profiles
+    expect(
+      adapter.sentPackets.some(
+        (p) =>
+          p[2] === 0x41 &&
+          p[3] === HUB_TEMP_PORT &&
+          p[4] === 0x00 &&
+          p[5] === HUB_TEMP_DELTA_DECI_C,
+      ),
+    ).toBe(true);
+    expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === HUB_TEMP_PORT)).toBe(true);
+    expect(
+      adapter.sentPackets.some(
+        (p) =>
+          p[2] === 0x41 &&
+          p[3] === HUB_VOLTAGE_PORT &&
+          p[4] === 0x00 &&
+          p[5] === HUB_VOLTAGE_DELTA_RAW,
+      ),
+    ).toBe(true);
+    expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === HUB_VOLTAGE_PORT)).toBe(true);
+    adapter.emitMessage(new Uint8Array([0x06, 0x00, 0x45, HUB_VOLTAGE_PORT, 0x48, 0x0d]));
+    expect(driver.getVoltageMv()).toBe(8384);
+    expect(driver.getDriveTelemetry()).toBeNull();
+    expect(adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x05)).toBe(
+      true,
+    );
+    expect(adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x06)).toBe(
+      true,
+    );
+
     // Reconnect waits for fresh battery reading (does not reuse stale battery)
     await driver.disconnect();
     expect(driver.getState()).toBe('DISCONNECTED');
@@ -161,12 +201,26 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(driver.isSteeringReady()).toBe(true);
     expect(driver.getHubProfile()?.calibration.centerPos).toBe(-10);
 
-    // setSteering maps with steeringClampRatio (0.9): -10 + 1.0 * 100 * 0.9 = 80
+    // setSteering maps with steeringClampRatio (0.9), STEER_SPEED/STEER_MAX_POWER, STEER_END_STATE, and useProfile = 0
     await driver.setSteering(1.0);
-    const steerDecoded = decodeLwpMessage(adapter.sentPackets[adapter.sentPackets.length - 1]);
+    const steerPacket = adapter.sentPackets[adapter.sentPackets.length - 1];
+    const steerDecoded = decodeLwpMessage(steerPacket);
     expect(steerDecoded.messageType).toBe(0x81);
-    const steerView = new DataView(adapter.sentPackets[adapter.sentPackets.length - 1].buffer);
+    const steerView = new DataView(steerPacket.buffer);
     expect(steerView.getInt32(6, true)).toBe(80);
+    expect(steerPacket[10]).toBe(STEER_SPEED);
+    expect(steerPacket[11]).toBe(STEER_MAX_POWER);
+    expect(steerPacket[12]).toBe(STEER_END_STATE);
+    expect(steerPacket[13]).toBe(0);
+
+    // ±1° stationary encoder jitter is clamped to +0 (never -0.00)
+    adapter.emitMessage(encodePosPacket(0x00, -5052));
+    vi.advanceTimersByTime(45);
+    adapter.emitMessage(encodePosPacket(0x00, -5053));
+    expect(Object.is(driver.getCurrentSpeedMps(), 0)).toBe(true);
+    vi.advanceTimersByTime(45);
+    adapter.emitMessage(encodePosPacket(0x00, -5052));
+    expect(Object.is(driver.getCurrentSpeedMps(), 0)).toBe(true);
   });
 
   it('handles speed calibration, cancel isolation, diameter/reset/forget invalidation, and E-STOP locks', async () => {
@@ -192,6 +246,26 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
       adapter.emitMessage(encodePosPacket(0x00, -t));
     }
     expect(driver.getState()).toBe('DRIVING');
+
+    // setSpeed uses LWP_USE_PROFILE_BOTH while progressive brake ticks use useProfile = 0
+    adapter.clearSentPackets();
+    await driver.setSpeed(0.8);
+    const driveSpeedPkt = adapter.sentPackets.find((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07);
+    expect(driveSpeedPkt?.[8]).toBe(LWP_USE_PROFILE_BOTH);
+
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    vi.advanceTimersByTime(100);
+    adapter.emitMessage(encodePosPacket(0x00, -360));
+    adapter.clearSentPackets();
+
+    const brakePromise = driver.brake(1.0, 0.2);
+    await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 10);
+    expect(await brakePromise).toEqual({ completed: true });
+    const brakeSpeedPkts = adapter.sentPackets.filter(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07,
+    );
+    expect(brakeSpeedPkts.length).toBeGreaterThanOrEqual(2);
+    expect(brakeSpeedPkts.every((p) => p[8] === 0)).toBe(true);
 
     // Calibration rejects while driving
     await expect(driver.runSteeringCalibration()).rejects.toThrow(/DRIVING/);

@@ -7,7 +7,7 @@ Provides a minimal functional hardware bench UI (`src/bench/BenchApp.tsx`) mount
 ## ADDED Requirements
 
 ### Requirement: Hardware bench test interface
-`BenchApp` SHALL import only from `src/session/*` and `src/core/*` and expose minimal controls for Hub Connect/Disconnect, LED colors `1..10`, live state/battery/temp/speed/encoder readouts, Steering Calibration, 1m Speed Calibration (`Start`, `Save`, `Cancel`, `Reset`), Speed/Steer/Brake/`E-STOP`/`Resume`, and Debug Log toggle + Copy JSON Trace.
+`BenchApp` SHALL import only from `src/session/*` and `src/core/*` and expose minimal controls for Hub Connect/Disconnect, LED colors `1..10`, live state/battery/voltage/temp/speed/encoder readouts, Steering Calibration, 1m Speed Calibration (`Start`, `Save`, `Cancel`, `Reset`), Speed/Steer/Brake/`E-STOP`/`Resume`, and Debug Log toggle + Copy JSON Trace.
 
 #### Scenario: Bench UI operates solely through VehicleSession
 - **WHEN** `BenchApp` connects, runs calibration, adjusts LED, drives, triggers E-STOP, or exports a debug trace

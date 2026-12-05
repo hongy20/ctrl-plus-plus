@@ -14,14 +14,14 @@ Defines the declarative `DRIVER_STATES` state machine, connection handshake, clo
 - **THEN** `CALIBRATING` forbids `setSpeed`/`setSteering`/`brake`, `DRIVING` forbids calibration, `DISCONNECTED` allows only `connect` and `emergencyStop`, and `EMERGENCY_STOP` allows `resetEmergencyStop` and `disconnect`
 
 ### Requirement: Control and safety tuning constants
-The driver SHALL export and enforce the control and safety tuning constants `BRAKE_TICK_HZ = 20`, `BRAKE_MAX_DECEL_MPS2 = 2.0`, `HOLD_BRAKE_SPEED_MPS = 0.05`, `WATCHDOG_TIMEOUT_MS = 1000`, `WATCHDOG_POLL_HZ = 5`, `LOW_BATTERY_CUTOFF_PCT = 10`, and `LOW_BATTERY_WARNING_PCT = 20`.
+The driver SHALL export canonical braking, watchdog, low-battery, speed deadband (`SPEED_ZERO_DEADBAND_MPS`), Hub telemetry (`HUB_TEMP_PORT`, `HUB_VOLTAGE_PORT`), drive ramp (`DRIVE_ACC_TIME_MS`, `DRIVE_DEC_TIME_MS`), and steering tuning constants (`STEER_SPEED`, `STEER_MAX_POWER`, `STEER_END_STATE`, `LWP_USE_PROFILE_BOTH`).
 
 #### Scenario: Control and safety constants are exported by name
 - **WHEN** consumer modules or unit tests import driver control and safety constants
-- **THEN** every constant matches its specified canonical name and value
+- **THEN** `src/core/constants.ts` exports `BRAKE_TICK_HZ = 20`, `BRAKE_MAX_DECEL_MPS2 = 0.8`, `HOLD_BRAKE_SPEED_MPS = 0.05`, `SPEED_ZERO_DEADBAND_MPS = 0.01`, `WATCHDOG_TIMEOUT_MS = 1000`, `WATCHDOG_POLL_HZ = 5`, `LOW_BATTERY_CUTOFF_PCT = 10`, `LOW_BATTERY_WARNING_PCT = 20`, `HUB_TEMP_PORT = 0x60`, `HUB_TEMP_DELTA_DECI_C = 10`, `HUB_VOLTAGE_PORT = 0x3c`, `HUB_VOLTAGE_DELTA_RAW = 40`, `HUB_VOLTAGE_RAW_MAX = 3893`, `HUB_VOLTAGE_SCALE_MV = 9600`, `DRIVE_ACC_TIME_MS = 2000`, `DRIVE_DEC_TIME_MS = 2000`, `STEER_SPEED = 12`, `STEER_MAX_POWER = 75`, `STEER_END_STATE = 126`, and `LWP_USE_PROFILE_BOTH = 0x03`
 
 ### Requirement: Connection handshake and volatile session initialization
-Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D` read-only, enable Battery (`0x06`) updates, load `HubProfile`, set Hub LED (`0x32`), subscribe to drive/steer encoders (Mode `0x02`) and Hub Temp (`0x3D`, Mode `0x00`), reset `isSteeringReady()` false, and await a fresh session Battery reading (entering low-battery cutoff if `< LOW_BATTERY_CUTOFF_PCT` or failing on timeout) before entering `READY`.
+Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D`, enable Battery (`0x06`) updates, load `HubProfile`, set Hub LED (`0x32`), configure drive `SetAccTime`/`SetDecTime`, subscribe encoders (`0x02`), Hub Temp (`0x60`), and Hub Voltage (`0x3c`) with initial reads, reset `isSteeringReady()` false, and await fresh Battery before `READY`.
 
 #### Scenario: Successful connection initializes profile and telemetry subscriptions
 - **WHEN** `driver.connect()` completes on a connected `HubAdapter` and receives a fresh Battery (`0x06`) reading `>= LOW_BATTERY_CUTOFF_PCT`
@@ -36,7 +36,7 @@ Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D` read-o
 - **THEN** the driver disconnects the adapter and returns to `DISCONNECTED`
 
 ### Requirement: Runtime calibrated steering control
-In `READY` or `DRIVING`, `setSteering(angleNorm)` SHALL reject unless `isSteeringReady()` is `true` and `leftLimit`, `rightLimit`, and `centerPos` are non-null; otherwise it SHALL apply `signedNorm = clamp(angleNorm, -1.0, +1.0) * steerPolarity` around `centerPos` within `[leftLimit, rightLimit]` scaled by `steeringClampRatio`, and send `GoToAbsolutePosition`.
+In `READY` or `DRIVING`, `setSteering(angleNorm)` SHALL reject unless `isSteeringReady()` is `true` and `leftLimit`, `rightLimit`, and `centerPos` are non-null; otherwise it SHALL apply `signedNorm = clamp(angleNorm, -1.0, +1.0) * steerPolarity` around `centerPos` within `[leftLimit, rightLimit]` scaled by `steeringClampRatio`, and send `GoToAbsolutePosition` with `STEER_SPEED`, `STEER_MAX_POWER`, `STEER_END_STATE`, and `useProfile = 0`.
 
 #### Scenario: Uncalibrated steering rejects teleop steering
 - **WHEN** `setSteering(0.5)` is called while `calibration.centerPos === null`
@@ -55,7 +55,7 @@ In `READY` or `DRIVING`, `setSteering(angleNorm)` SHALL reject unless `isSteerin
 - **THEN** calibration persists ordered bounds `{ leftLimit: -110, rightLimit: 90, centerPos: -10 }` and `setSteering(1.0)` commands `GoToAbsolutePosition` toward `-110` (physical right)
 
 ### Requirement: Runtime speed control
-In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ramp, compute `maxSpeedMps = ((motorMaxRpm / 60) / driveGearRatio) * Math.PI * (tireDiameterMm / 1000) * kCal`, map `targetMps` to integer `[-100, +100]` respecting `drivePolarity`, send `StartSpeed`, and—if still the current command epoch—set `DRIVING` (non-zero) or `READY` (`0`).
+In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ramp, compute `maxSpeedMps = ((motorMaxRpm / 60) / driveGearRatio) * Math.PI * (tireDiameterMm / 1000) * kCal`, map `targetMps` to integer `[-100, +100]` respecting `drivePolarity`, send `StartSpeed` with `useProfile = LWP_USE_PROFILE_BOTH`, and—if still the current command epoch—set `DRIVING` (non-zero) or `READY` (`0`).
 
 #### Scenario: Non-zero speed enters DRIVING with polarity applied
 - **WHEN** `setSpeed(maxSpeedMps)` is called on a `42124` vehicle (`drivePolarity: -1`)
@@ -89,7 +89,7 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 - **THEN** the interrupted `brake()` promise resolves `{ completed: false }` rather than `{ completed: true }`
 
 ### Requirement: Telemetry heartbeat polling and watchdog
-While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL poll the monitored port (drive port when `DRIVING`, active calibration port when `CALIBRATING`) via `PortValueRequest` at `WATCHDOG_POLL_HZ` and bound regular outbound `HubAdapter` writes to the remaining `WATCHDOG_TIMEOUT_MS` budget. Only monitored-port telemetry resets `WATCHDOG_TIMEOUT_MS`; timeout triggers `emergencyStop()`.
+While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL send `PortValueRequest` for the monitored port on `WATCHDOG_POLL_HZ` ticks when no recent monitored-port `0x45` notification has arrived, and bound regular outbound writes to the remaining `WATCHDOG_TIMEOUT_MS` budget. Only monitored-port telemetry resets `WATCHDOG_TIMEOUT_MS`; timeout triggers `emergencyStop()`.
 
 #### Scenario: Telemetry silence triggers emergency stop
 - **WHEN** the driver is `DRIVING` or `CALIBRATING` and no telemetry from the monitored port arrives for `WATCHDOG_TIMEOUT_MS`

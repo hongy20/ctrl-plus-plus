@@ -349,9 +349,9 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await expect(controller.brake(0.6, 2.0, ctx)).rejects.toThrow(/exceed/i);
     await expect(controller.brake(0.6, -0.5, ctx)).rejects.toThrow(/oppose/i);
 
-    // Partial slowdown: 1.0 -> 0.4 at 1.0 * 2.0 m/s^2 = 0.6s / 2 = 0.3s
+    // Partial slowdown: 1.0 -> 0.4 at 1.0 * 0.8 m/s^2 = 0.75s (15 ticks @ 20Hz)
     const partialPromise = controller.brake(1.0, 0.4, ctx);
-    await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ * 8);
+    await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 16);
     expect(await partialPromise).toEqual({ completed: true });
     expect(holdCount).toBe(0);
     expect(speeds[speeds.length - 1]).toBeCloseTo(0.4, 6);
@@ -367,7 +367,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     liveSpeed = 0.5;
     commandedSpeed = 0.5;
     const fullPromise = controller.brake(1.0, 0, ctx);
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(700);
     expect(await fullPromise).toEqual({ completed: true });
     expect(holdCount).toBe(1);
     expect(stoppedCount).toBe(1);
@@ -379,7 +379,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(100);
     const second = controller.brake(1.0, 0, ctx);
     expect(await first).toEqual({ completed: false });
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1500);
     expect(await second).toEqual({ completed: true });
   });
 });

@@ -1,10 +1,15 @@
-import { SPEED_CAL_TARGET_METERS } from '../core/constants.ts';
+import {
+  HUB_TEMP_PORT,
+  HUB_VOLTAGE_PORT,
+  HUB_VOLTAGE_RAW_MAX,
+  HUB_VOLTAGE_SCALE_MV,
+  SPEED_CAL_TARGET_METERS,
+} from '../core/constants.ts';
 import type { MotorTelemetry, VehicleProfile } from '../core/contracts.ts';
 import { decodeLwpMessage, type DecodedLwpMessage } from '../lwp/codec.ts';
 
-const HUB_TEMP_PORT = 0x3d;
 const VELOCITY_EMA_ALPHA = 0.35;
-const ZERO_DELTA_SNAP_SEC = 0.05;
+const ZERO_DELTA_SNAP_MS = 150;
 const IDLE_ZERO_TIMEOUT_MS = 300;
 
 export interface AttachedIoInfo {
@@ -64,7 +69,8 @@ export class TelemetryStore {
   private attachedIo: Record<number, AttachedIoInfo> = {};
   private batteryPct: number | null = null;
   private temperatureDeciC: number | null = null;
-  private readonly ports = new Map<number, MotorTelemetry>();
+  private voltageMv: number | null = null;
+  private readonly ports = new Map<number, { telemetry: MotorTelemetry; lastChangedAt: number }>();
 
   ingest(packet: Uint8Array, now = Date.now()): DecodedLwpMessage {
     const decoded = decodeLwpMessage(packet);
@@ -90,30 +96,49 @@ export class TelemetryStore {
         this.temperatureDeciC = decoded.value;
         return decoded;
       }
+      if (decoded.port === HUB_VOLTAGE_PORT) {
+        this.voltageMv = Math.max(
+          0,
+          Math.round((decoded.value * HUB_VOLTAGE_SCALE_MV) / HUB_VOLTAGE_RAW_MAX),
+        );
+        return decoded;
+      }
 
       const prev = this.ports.get(decoded.port);
       let speedDegPerSec = 0;
+      let lastChangedAt = now;
 
       if (prev) {
-        const dtSec = (now - prev.updatedAt) / 1000;
-        if (dtSec > 0) {
-          if (decoded.value === prev.angleDeg && dtSec >= ZERO_DELTA_SNAP_SEC) {
+        if (decoded.value === prev.telemetry.angleDeg) {
+          lastChangedAt = prev.lastChangedAt;
+          if (now - prev.lastChangedAt >= ZERO_DELTA_SNAP_MS) {
             speedDegPerSec = 0;
           } else {
-            const instVel = (decoded.value - prev.angleDeg) / dtSec;
-            speedDegPerSec =
-              prev.speedDegPerSec * (1 - VELOCITY_EMA_ALPHA) + instVel * VELOCITY_EMA_ALPHA;
+            speedDegPerSec = prev.telemetry.speedDegPerSec;
           }
         } else {
-          speedDegPerSec = prev.speedDegPerSec;
+          const refTime =
+            prev.telemetry.speedDegPerSec === 0 ? prev.telemetry.updatedAt : prev.lastChangedAt;
+          const dtSec = (now - refTime) / 1000;
+          if (dtSec > 0) {
+            const instVel = (decoded.value - prev.telemetry.angleDeg) / dtSec;
+            speedDegPerSec =
+              prev.telemetry.speedDegPerSec * (1 - VELOCITY_EMA_ALPHA) +
+              instVel * VELOCITY_EMA_ALPHA;
+          } else {
+            speedDegPerSec = prev.telemetry.speedDegPerSec;
+          }
         }
       }
 
       this.ports.set(decoded.port, {
-        portId: decoded.port,
-        angleDeg: decoded.value,
-        speedDegPerSec,
-        updatedAt: now,
+        telemetry: {
+          portId: decoded.port,
+          angleDeg: decoded.value,
+          speedDegPerSec,
+          updatedAt: now,
+        },
+        lastChangedAt,
       });
     }
 
@@ -125,10 +150,10 @@ export class TelemetryStore {
     if (!entry) {
       return null;
     }
-    const isIdle = now - entry.updatedAt >= IDLE_ZERO_TIMEOUT_MS;
+    const isIdle = now - entry.telemetry.updatedAt >= IDLE_ZERO_TIMEOUT_MS;
     return {
-      ...entry,
-      speedDegPerSec: isIdle ? 0 : entry.speedDegPerSec,
+      ...entry.telemetry,
+      speedDegPerSec: isIdle ? 0 : entry.telemetry.speedDegPerSec,
     };
   }
 
@@ -138,6 +163,10 @@ export class TelemetryStore {
 
   getTemperatureDeciC(): number | null {
     return this.temperatureDeciC;
+  }
+
+  getVoltageMv(): number | null {
+    return this.voltageMv;
   }
 
   getHubProperties(): Record<number, string | number | Uint8Array> {
@@ -157,6 +186,7 @@ export class TelemetryStore {
     this.attachedIo = {};
     this.batteryPct = null;
     this.temperatureDeciC = null;
+    this.voltageMv = null;
     this.ports.clear();
   }
 }

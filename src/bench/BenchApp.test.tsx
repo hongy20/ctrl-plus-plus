@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { STALL_HOLD_MS } from '../core/constants.ts';
+import { HUB_VOLTAGE_PORT, STALL_HOLD_MS } from '../core/constants.ts';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
 import { VehicleSession } from '../session/vehicle-session.ts';
 import { BenchApp } from './BenchApp.tsx';
@@ -112,9 +112,11 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       findButton('Connect').click();
       await flushMicrotasks();
       adapter.emitMessage(encodeBatteryPacket(85));
+      adapter.emitMessage(new Uint8Array([0x06, 0x00, 0x45, HUB_VOLTAGE_PORT, 0x48, 0x0d]));
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
+    expect(container.textContent).toContain('Battery: 85% (8.38V)');
 
     // LED update
     await act(async () => {

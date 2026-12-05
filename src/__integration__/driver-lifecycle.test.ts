@@ -4,6 +4,7 @@ import {
   STALL_HOLD_MS,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
+import type { DebugTrace } from '../core/debug-logger.ts';
 import {
   getOrCreateHubProfile,
   listRememberedHubs,
@@ -127,12 +128,14 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(session.drive.getCurrentSpeedMps()).toBeGreaterThan(0.2);
 
     const partialBrake = session.drive.brake(1.0, 0.2);
-    await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 10);
+    await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 6);
     expect(await partialBrake).toEqual({ completed: true });
     expect(session.getState()).toBe('DRIVING');
 
     const fullBrake = session.drive.brake(1.0, 0);
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(500);
+    adapter.emitMessage(encodePosPacket(0x00, -370));
+    await vi.advanceTimersByTimeAsync(500);
     expect(await fullBrake).toEqual({ completed: true });
     expect(session.getState()).toBe('READY');
 
@@ -280,5 +283,116 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(replayed).toBeGreaterThanOrEqual(4);
     expect(session2.getState()).toBe('EMERGENCY_STOP');
     expect(session2.drive.isLowBatteryCutoff()).toBe(true);
+  });
+
+  it('survives slow WebBLE picker delay before handshake and connects from recorded 42124 rx trace', async () => {
+    const adapter = new MockHubAdapter('42124-real', 'Technic Hub');
+    adapter.connectHandler = async () => {
+      // Simulate 9s spent in browser BLE device picker (> HANDSHAKE_BATTERY_TIMEOUT_MS = 3s)
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 9000);
+      });
+    };
+
+    const recordedConnectTrace: DebugTrace = {
+      version: 1,
+      createdAt: '2026-12-05T12:44:03.912Z',
+      entries: [
+        { dir: 'rx', tag: 'rx', hex: '0f 00 04 00 01 2e 00 00 10 00 00 00 10 00 00', t: 1796474640496 },
+        { dir: 'rx', tag: 'rx', hex: '0f 00 04 01 01 2e 00 00 10 00 00 00 10 00 00', t: 1796474640497 },
+        { dir: 'rx', tag: 'rx', hex: '10 00 01 01 06 54 65 63 68 6e 69 63 20 48 75 62', t: 1796474640541 },
+        { dir: 'rx', tag: 'rx', hex: '09 00 01 03 06 00 00 00 12', t: 1796474640585 },
+        { dir: 'rx', tag: 'rx', hex: '06 00 01 06 06 64', t: 1796474640676 },
+        { dir: 'rx', tag: 'rx', hex: '0b 00 01 0d 06 90 84 2b 66 de b9', t: 1796474640900 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 00 00 00 00', t: 1796474640979 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 01 00 00 00 00', t: 1796474641009 },
+      ],
+    };
+
+    const session = new VehicleSession(adapter);
+    const connectPromise = session.hub.connect();
+
+    // Advance 9s while user picks the hub in Chrome BLE dialog
+    await vi.advanceTimersByTimeAsync(9000);
+    await flushMicrotasks();
+
+    // Replay real 42124 rx responses arriving during handshake
+    await replayRxTrace(recordedConnectTrace, adapter);
+    await connectPromise;
+
+    expect(session.getState()).toBe('READY');
+    expect(session.hub.getBatteryPct()).toBe(100);
+    expect(session.hub.getProperties()[0x01]).toBe('Technic Hub');
+    expect(session.hub.getAttachedIo()[0x00]).toEqual({ attached: true, ioTypeId: 46 });
+  });
+
+  it('skips redundant watchdog polls while streaming, preserves speed across duplicate-angle jitter, ramps brake cleanly, and polls when stalled', async () => {
+    const adapter = new MockHubAdapter('42124-brake-regression', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 100);
+
+    // 1. Start driving with native LWP profile
+    adapter.clearSentPackets();
+    await session.drive.setSpeed(0.8);
+    const startDrivePacket = adapter.sentPackets.find(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07,
+    );
+    expect(startDrivePacket?.[8]).toBe(0x03);
+
+    // 2. Stream active 0x45 drive encoder notifications every 45ms past the 200ms poller tick
+    adapter.clearSentPackets();
+    let angleDeg = -8692;
+    for (let i = 0; i < 6; i += 1) {
+      adapter.emitMessage(encodePosPacket(0x00, angleDeg));
+      angleDeg -= 40;
+      await vi.advanceTimersByTimeAsync(45);
+    }
+    expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === 0x00)).toBe(false);
+
+    // 3. Inject short-interval duplicate angle (30ms later, matching 52311 -> 52341 trace)
+    const lastAngle = angleDeg + 40;
+    await vi.advanceTimersByTimeAsync(30);
+    adapter.emitMessage(encodePosPacket(0x00, lastAngle));
+    expect(session.drive.getCurrentSpeedMps()).toBeGreaterThan(0.15);
+
+    // 4. Full brake should ramp with multiple StartSpeed(useProfile=0) steps before StartPower(127)
+    adapter.clearSentPackets();
+    const brakePromise = session.drive.brake(0.6, 0);
+    for (let tick = 0; tick < 30; tick += 1) {
+      await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
+      if (session.getState() === 'READY') {
+        break;
+      }
+    }
+    expect(await brakePromise).toEqual({ completed: true });
+    expect(session.getState()).toBe('READY');
+
+    const startSpeedIndices = adapter.sentPackets
+      .map((p, idx) => (p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07 ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const brakeHoldIndex = adapter.sentPackets.findIndex(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127,
+    );
+    expect(startSpeedIndices.length).toBeGreaterThanOrEqual(2);
+    expect(startSpeedIndices.every((idx) => adapter.sentPackets[idx][8] === 0)).toBe(true);
+    expect(brakeHoldIndex).toBeGreaterThan(startSpeedIndices[startSpeedIndices.length - 1]);
+
+    // Stopped ±1° encoder jitter stays exact 0.00 (never -0.00)
+    adapter.emitMessage(encodePosPacket(0x00, lastAngle));
+    await vi.advanceTimersByTimeAsync(200);
+    adapter.emitMessage(encodePosPacket(0x00, lastAngle));
+    for (let step = 0; step < 4; step += 1) {
+      await vi.advanceTimersByTimeAsync(45);
+      adapter.emitMessage(encodePosPacket(0x00, step % 2 === 0 ? lastAngle - 1 : lastAngle));
+      const speed = session.drive.getCurrentSpeedMps();
+      expect(Object.is(speed, 0)).toBe(true);
+      expect(speed.toFixed(2)).toBe('0.00');
+    }
+
+    // 5. When stalled (no 0x45 notifications arriving), watchdog sends PortValueRequest(0x00) after >= 200ms
+    await session.drive.setSpeed(0.5);
+    adapter.clearSentPackets();
+    await vi.advanceTimersByTimeAsync(220);
+    expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === 0x00)).toBe(true);
   });
 });

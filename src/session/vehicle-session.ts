@@ -140,6 +140,7 @@ export class VehicleSession {
     forget: (hubId: string) => Promise<void>;
     getBatteryPct: () => number | null;
     getTemperatureDeciC: () => number | null;
+    getVoltageMv: () => number | null;
     getProperties: () => Record<number, string | number | Uint8Array>;
     getAttachedIo: () => Record<number, AttachedIoInfo>;
     hasUnexpectedDisconnect: () => boolean;
@@ -204,6 +205,7 @@ export class VehicleSession {
       },
       getBatteryPct: () => this.driver.getBatteryPct(),
       getTemperatureDeciC: () => this.driver.getTemperatureDeciC(),
+      getVoltageMv: () => this.driver.getVoltageMv(),
       getProperties: () => this.driver.getHubProperties(),
       getAttachedIo: () => this.driver.getAttachedIo(),
       hasUnexpectedDisconnect: () => this.driver.hasUnexpectedDisconnect(),

@@ -12,6 +12,7 @@ export class MockHubAdapter implements HubAdapter {
   public hubId: string | null;
   public hubName: string | null;
   public connectError: Error | null = null;
+  public connectHandler?: () => Promise<void> | void;
   public sendHandler?: (packet: Uint8Array, options?: HubSendOptions) => Promise<void> | void;
 
   private connected = false;
@@ -26,6 +27,9 @@ export class MockHubAdapter implements HubAdapter {
   async connect(): Promise<void> {
     if (this.connectError) {
       throw this.connectError;
+    }
+    if (this.connectHandler) {
+      await this.connectHandler();
     }
     this.connected = true;
   }

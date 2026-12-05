@@ -52,6 +52,7 @@ export function BenchApp({ session }: BenchAppProps) {
   const caps = session.getCapabilities();
   const profile = session.hub.getProfile();
   const battery = session.hub.getBatteryPct();
+  const voltageMv = session.hub.getVoltageMv();
   const tempDeciC = session.hub.getTemperatureDeciC();
   const driveTel = session.drive.getDriveTelemetry();
   const steerTel = session.drive.getSteerTelemetry();
@@ -82,7 +83,10 @@ export function BenchApp({ session }: BenchAppProps) {
         </div>
         <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-slate-300 sm:grid-cols-3">
           <div>Hub: {profile?.name ?? 'Disconnected'}</div>
-          <div>Battery: {battery !== null ? `${battery}%` : '--'}</div>
+          <div>
+            Battery: {battery !== null ? `${battery}%` : '--'}
+            {voltageMv !== null ? ` (${(voltageMv / 1000).toFixed(2)}V)` : ''}
+          </div>
           <div>Temp: {tempDeciC !== null ? `${(tempDeciC / 10).toFixed(1)}°C` : '--'}</div>
           <div>Steering Ready: {session.drive.isSteeringReady() ? 'YES' : 'NO'}</div>
           <div>Speed: {speedMps.toFixed(2)} m/s</div>

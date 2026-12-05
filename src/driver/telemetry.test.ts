@@ -1,6 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { getVehicleProfile } from '../core/catalog.ts';
 import {
+  HUB_TEMP_PORT,
+  HUB_VOLTAGE_PORT,
+  HUB_VOLTAGE_RAW_MAX,
+  HUB_VOLTAGE_SCALE_MV,
+} from '../core/constants.ts';
+import {
   TelemetryStore,
   computeMaxSpeedMps,
   computeSpeedCalTargetDeg,
@@ -59,9 +65,15 @@ describe('Driver Telemetry & Watchdog (src/driver/telemetry.ts, src/driver/watch
     store.ingest(new Uint8Array([0x07, 0x00, 0x04, 0x00, 0x01, 0x2e, 0x00]), 1000);
     expect(store.getAttachedIo()[0x00]).toEqual({ attached: true, ioTypeId: 0x002e });
 
-    // Hub Temperature on port 0x3d = 245 (24.5°C)
-    store.ingest(new Uint8Array([0x06, 0x00, 0x45, 0x3d, 0xf5, 0x00]), 1000);
+    // Hub Temperature on port HUB_TEMP_PORT (0x60) = 245 (24.5°C)
+    store.ingest(new Uint8Array([0x06, 0x00, 0x45, HUB_TEMP_PORT, 0xf5, 0x00]), 1000);
     expect(store.getTemperatureDeciC()).toBe(245);
+
+    // Hub Voltage on port HUB_VOLTAGE_PORT (0x3c) raw = 3400 (int16 LE: 0x48, 0x0d)
+    store.ingest(new Uint8Array([0x06, 0x00, 0x45, HUB_VOLTAGE_PORT, 0x48, 0x0d]), 1000);
+    expect(store.getVoltageMv()).toBe(
+      Math.round((3400 * HUB_VOLTAGE_SCALE_MV) / HUB_VOLTAGE_RAW_MAX),
+    );
 
     // Motor port 0x00 EMA velocity & idle zeroing
     expect(store.getPortTelemetry(0x00)).toBeNull();
@@ -72,19 +84,31 @@ describe('Driver Telemetry & Watchdog (src/driver/telemetry.ts, src/driver/watch
     store.ingest(encodePosPacket(0x00, 36), 1100);
     expect(store.getPortTelemetry(0x00, 1100)?.speedDegPerSec).toBeCloseTo(126, 6);
 
-    // Zero-delta snap after >= 50 ms
+    // Short-interval duplicate angle (< 150 ms) preserves velocity without decaying/snapping
     store.ingest(encodePosPacket(0x00, 36), 1160);
-    expect(store.getPortTelemetry(0x00, 1160)?.speedDegPerSec).toBe(0);
+    expect(store.getPortTelemetry(0x00, 1160)?.speedDegPerSec).toBeCloseTo(126, 6);
+
+    // Next angle change uses lastChangedAt (1100ms -> 1200ms = 0.1s => 360 deg/s, no spike)
+    store.ingest(encodePosPacket(0x00, 72), 1200);
+    expect(store.getPortTelemetry(0x00, 1200)?.speedDegPerSec).toBeCloseTo(
+      126 * 0.65 + 360 * 0.35,
+      6,
+    );
+
+    // Sustained zero-delta dwell (>= 150 ms since lastChangedAt) snaps velocity to 0
+    store.ingest(encodePosPacket(0x00, 72), 1360);
+    expect(store.getPortTelemetry(0x00, 1360)?.speedDegPerSec).toBe(0);
 
     // Non-zero movement followed by >= 300 ms silence zeros reported velocity
-    store.ingest(encodePosPacket(0x00, 72), 1260);
-    expect(store.getPortTelemetry(0x00, 1260)?.speedDegPerSec).toBeGreaterThan(0);
-    expect(store.getPortTelemetry(0x00, 1560)?.speedDegPerSec).toBe(0);
+    store.ingest(encodePosPacket(0x00, 108), 1460);
+    expect(store.getPortTelemetry(0x00, 1460)?.speedDegPerSec).toBeGreaterThan(0);
+    expect(store.getPortTelemetry(0x00, 1760)?.speedDegPerSec).toBe(0);
 
     store.reset();
     expect(store.getBatteryPct()).toBeNull();
     expect(store.getTemperatureDeciC()).toBeNull();
-    expect(store.getPortTelemetry(0x00, 1560)).toBeNull();
+    expect(store.getVoltageMv()).toBeNull();
+    expect(store.getPortTelemetry(0x00, 1760)).toBeNull();
   });
 
   it('manages WatchdogTimer deadlines, HeartbeatPoller intervals, and AbortRegistry cleanups', async () => {
