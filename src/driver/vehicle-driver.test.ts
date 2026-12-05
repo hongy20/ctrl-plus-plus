@@ -4,18 +4,18 @@ import {
   SPEED_CAL_TIMEOUT_MS,
   STALL_HOLD_MS,
   WATCHDOG_TIMEOUT_MS,
-} from '../src/core/constants.ts';
+} from '../core/constants.ts';
 import {
   forgetHub,
   getOrCreateHubProfile,
   resetHubCalibration,
   saveHubCalibration,
   updateHubParameters,
-} from '../src/core/storage.ts';
-import { computeSpeedCalTargetDeg } from '../src/driver/telemetry.ts';
-import { VehicleDriver } from '../src/driver/vehicle-driver.ts';
-import { decodeLwpMessage } from '../src/lwp/codec.ts';
-import { MockHubAdapter } from './mock-hub-adapter.ts';
+} from '../core/storage.ts';
+import { computeSpeedCalTargetDeg } from './telemetry.ts';
+import { VehicleDriver } from './vehicle-driver.ts';
+import { decodeLwpMessage } from '../lwp/codec.ts';
+import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -127,18 +127,11 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(adapter.isConnected()).toBe(false);
   });
 
-  it('validates setHubLed and enforces calibration interlock and session steering readiness', async () => {
+  it('enforces calibration interlock and session steering readiness', async () => {
     const adapter = new MockHubAdapter('hub-2', 'Buggy');
     const driver = new VehicleDriver(adapter);
 
-    await expect(driver.setHubLed(5)).rejects.toThrow(/disconnected/i);
     await connectDriver(driver, adapter, 85);
-
-    await driver.setHubLed(5);
-    expect(Array.from(adapter.sentPackets[adapter.sentPackets.length - 1])).toEqual([
-      0x08, 0x00, 0x81, 0x32, 0x11, 0x51, 0x00, 0x05,
-    ]);
-    await expect(driver.setHubLed(99 as 1)).rejects.toThrow(/1 and 10/);
 
     // Steering rejects before session calibration even if stored limits exist
     await saveHubCalibration('hub-2', { leftLimit: -90, rightLimit: 90, centerPos: 0 });

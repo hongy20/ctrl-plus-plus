@@ -1,0 +1,369 @@
+import { GATT_WRITE_TIMEOUT_MS, LOW_BATTERY_CUTOFF_PCT } from '../core/constants.ts';
+import {
+  HUB_LED_COLORS,
+  type BrakeResult,
+  type DriverState,
+  type HubAdapter,
+  type HubLedColor,
+  type HubParametersPatch,
+  type HubProfile,
+  type HubSendOptions,
+  type MotorTelemetry,
+  type VehicleProfile,
+} from '../core/contracts.ts';
+import {
+  DebugLogger,
+  formatBytesHex,
+  type DebugLogEntry,
+  type DebugTrace,
+} from '../core/debug-logger.ts';
+import {
+  forgetHub,
+  listRememberedHubs,
+  resetHubCalibration,
+  updateHubParameters,
+} from '../core/storage.ts';
+import { assertActionAllowed, canPerformAction } from '../driver/state-machine.ts';
+import type { AttachedIoInfo } from '../driver/telemetry.ts';
+import { VehicleDriver } from '../driver/vehicle-driver.ts';
+import { decodeLwpMessage, encodeSetHubLed } from '../lwp/codec.ts';
+
+export interface SessionCapabilities {
+  canConnect: boolean;
+  canDisconnect: boolean;
+  canSetLed: boolean;
+  canCalibrate: boolean;
+  canSaveSpeedCalibration: boolean;
+  canCancelSpeedCalibration: boolean;
+  canDrive: boolean;
+  canSteer: boolean;
+  canBrake: boolean;
+  canEmergencyStop: boolean;
+  canResume: boolean;
+}
+
+class LoggingHubAdapter implements HubAdapter {
+  private readonly inner: HubAdapter;
+  private readonly logger: DebugLogger;
+
+  constructor(inner: HubAdapter, logger: DebugLogger) {
+    this.inner = inner;
+    this.logger = logger;
+
+    this.inner.onMessage((packet) => {
+      if (this.logger.isEnabled()) {
+        this.logger.record({
+          dir: 'rx',
+          tag: 'rx',
+          hex: formatBytesHex(packet),
+          decoded: decodeLwpMessage(packet),
+        });
+      }
+    });
+
+    this.inner.onDisconnect(() => {
+      this.logger.record({
+        dir: 'err',
+        tag: 'ble:disconnect',
+        detail: 'Unexpected BLE disconnect',
+      });
+    });
+  }
+
+  connect(): Promise<void> {
+    return this.inner.connect();
+  }
+
+  disconnect(): Promise<void> {
+    return this.inner.disconnect();
+  }
+
+  isConnected(): boolean {
+    return this.inner.isConnected();
+  }
+
+  getHubId(): string | null {
+    return this.inner.getHubId();
+  }
+
+  getHubName(): string | null {
+    return this.inner.getHubName();
+  }
+
+  async send(packet: Uint8Array, options?: HubSendOptions): Promise<void> {
+    const hex = this.logger.isEnabled() ? formatBytesHex(packet) : undefined;
+    if (this.logger.isEnabled()) {
+      this.logger.record({
+        dir: 'tx',
+        tag: options?.priority === 'emergency' ? 'tx:emergency' : 'tx',
+        hex,
+      });
+    }
+    try {
+      await this.inner.send(packet, options);
+    } catch (error) {
+      if (this.logger.isEnabled()) {
+        this.logger.record({
+          dir: 'err',
+          tag: 'tx:error',
+          hex,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+      throw error;
+    }
+  }
+
+  onMessage(handler: (data: Uint8Array) => void): () => void {
+    return this.inner.onMessage(handler);
+  }
+
+  onDisconnect(handler: () => void): () => void {
+    return this.inner.onDisconnect(handler);
+  }
+}
+
+/** UI-facing vehicle session facade isolating lower-level LWP & driver internals. */
+export class VehicleSession {
+  private readonly adapter: LoggingHubAdapter;
+  private readonly driver: VehicleDriver;
+  private readonly logger: DebugLogger;
+
+  public readonly hub: {
+    connect: () => Promise<void>;
+    disconnect: () => Promise<void>;
+    setLed: (color: HubLedColor) => Promise<void>;
+    updateParameters: (hubId: string, patch: HubParametersPatch) => Promise<HubProfile>;
+    getProfile: () => HubProfile | null;
+    getVehicleProfile: () => VehicleProfile;
+    listRemembered: () => HubProfile[];
+    forget: (hubId: string) => Promise<void>;
+    getBatteryPct: () => number | null;
+    getTemperatureDeciC: () => number | null;
+    getProperties: () => Record<number, string | number | Uint8Array>;
+    getAttachedIo: () => Record<number, AttachedIoInfo>;
+    hasUnexpectedDisconnect: () => boolean;
+    clearUnexpectedDisconnect: () => void;
+  };
+
+  public readonly calibration: {
+    runSteering: () => Promise<HubProfile>;
+    startSpeed: () => Promise<void>;
+    saveSpeed: (measuredMeters: number) => Promise<HubProfile>;
+    cancelSpeed: () => Promise<void>;
+    reset: (hubId?: string) => Promise<HubProfile>;
+    isSpeedRunCompleted: () => boolean;
+  };
+
+  public readonly drive: {
+    setSpeed: (targetMps: number) => Promise<void>;
+    setSteering: (angleNorm: number) => Promise<void>;
+    brake: (intensity?: number, targetSpeedMps?: number) => Promise<BrakeResult>;
+    emergencyStop: () => Promise<void>;
+    resetEmergencyStop: () => Promise<void>;
+    isSteeringReady: () => boolean;
+    isLowBatteryCutoff: () => boolean;
+    getDriveTelemetry: () => MotorTelemetry | null;
+    getSteerTelemetry: () => MotorTelemetry | null;
+    getCurrentSpeedMps: () => number;
+    getMaxSpeedMps: () => number;
+  };
+
+  public readonly debugLog: {
+    isEnabled: () => boolean;
+    setEnabled: (enabled: boolean) => void;
+    getEntries: () => readonly DebugLogEntry[];
+    clear: () => void;
+    exportTrace: (meta?: Record<string, unknown>) => DebugTrace;
+    exportTraceJson: (meta?: Record<string, unknown>) => string;
+    subscribe: (listener: () => void) => () => void;
+  };
+
+  constructor(adapter: HubAdapter, logger = new DebugLogger()) {
+    this.logger = logger;
+    this.adapter = new LoggingHubAdapter(adapter, this.logger);
+    this.driver = new VehicleDriver(this.adapter, this.logger);
+
+    this.hub = {
+      connect: () => this.runLogged('hub.connect', () => this.driver.connect()),
+      disconnect: () => this.runLogged('hub.disconnect', () => this.driver.disconnect()),
+      setLed: (color) => this.runLogged('hub.setLed', () => this.setHubLed(color), String(color)),
+      updateParameters: async (hubId, patch) => {
+        const updated = await updateHubParameters(hubId, patch);
+        if (this.driver.getHubProfile()?.hubId === hubId) {
+          await this.driver.refreshHubProfile();
+        }
+        return updated;
+      },
+      getProfile: () => this.driver.getHubProfile(),
+      getVehicleProfile: () => this.driver.getVehicleProfile(),
+      listRemembered: () => listRememberedHubs(),
+      forget: async (hubId) => {
+        await forgetHub(hubId);
+        await this.driver.refreshHubProfile();
+      },
+      getBatteryPct: () => this.driver.getBatteryPct(),
+      getTemperatureDeciC: () => this.driver.getTemperatureDeciC(),
+      getProperties: () => this.driver.getHubProperties(),
+      getAttachedIo: () => this.driver.getAttachedIo(),
+      hasUnexpectedDisconnect: () => this.driver.hasUnexpectedDisconnect(),
+      clearUnexpectedDisconnect: () => this.driver.clearUnexpectedDisconnect(),
+    };
+
+    this.calibration = {
+      runSteering: () =>
+        this.runLogged('calibration.runSteering', () => this.driver.runSteeringCalibration()),
+      startSpeed: () =>
+        this.runLogged('calibration.startSpeed', () => this.driver.startSpeedCalibration()),
+      saveSpeed: (measuredMeters) =>
+        this.runLogged(
+          'calibration.saveSpeed',
+          () => this.driver.saveSpeedCalibration(measuredMeters),
+          String(measuredMeters),
+        ),
+      cancelSpeed: () =>
+        this.runLogged('calibration.cancelSpeed', () => this.driver.cancelSpeedCalibration()),
+      reset: async (hubId) => {
+        const targetId = hubId ?? this.driver.getHubProfile()?.hubId;
+        if (!targetId) {
+          throw new Error('No hub specified or connected to reset calibration.');
+        }
+        const resetProfile = await resetHubCalibration(targetId);
+        if (this.driver.getHubProfile()?.hubId === targetId) {
+          await this.driver.refreshHubProfile();
+        }
+        return resetProfile;
+      },
+      isSpeedRunCompleted: () => this.driver.isSpeedCalibrationCompleted(),
+    };
+
+    this.drive = {
+      setSpeed: (targetMps) =>
+        this.runLogged('drive.setSpeed', () => this.driver.setSpeed(targetMps), String(targetMps)),
+      setSteering: (angleNorm) =>
+        this.runLogged(
+          'drive.setSteering',
+          () => this.driver.setSteering(angleNorm),
+          String(angleNorm),
+        ),
+      brake: (intensity, targetSpeedMps) =>
+        this.runLogged(
+          'drive.brake',
+          () => this.driver.brake(intensity, targetSpeedMps),
+          `${intensity ?? 'default'} -> ${targetSpeedMps ?? 0}`,
+        ),
+      emergencyStop: () =>
+        this.runLogged('drive.emergencyStop', () => this.driver.emergencyStop()),
+      resetEmergencyStop: () =>
+        this.runLogged('drive.resetEmergencyStop', () => this.driver.resetEmergencyStop()),
+      isSteeringReady: () => this.driver.isSteeringReady(),
+      isLowBatteryCutoff: () => this.driver.isLowBatteryCutoff(),
+      getDriveTelemetry: () => this.driver.getDriveTelemetry(),
+      getSteerTelemetry: () => this.driver.getSteerTelemetry(),
+      getCurrentSpeedMps: () => this.driver.getCurrentSpeedMps(),
+      getMaxSpeedMps: () => this.driver.getMaxSpeedMps(),
+    };
+
+    this.debugLog = {
+      isEnabled: () => this.logger.isEnabled(),
+      setEnabled: (enabled) => this.logger.setEnabled(enabled),
+      getEntries: () => this.logger.getEntries(),
+      clear: () => this.logger.clear(),
+      exportTrace: (meta) =>
+        this.logger.exportTrace({
+          state: this.driver.getState(),
+          hubId: this.driver.getHubProfile()?.hubId ?? null,
+          ...meta,
+        }),
+      exportTraceJson: (meta) =>
+        this.logger.exportTraceJson({
+          state: this.driver.getState(),
+          hubId: this.driver.getHubProfile()?.hubId ?? null,
+          ...meta,
+        }),
+      subscribe: (listener) => this.logger.subscribe(listener),
+    };
+  }
+
+  getState(): DriverState {
+    return this.driver.getState();
+  }
+
+  getCapabilities(): SessionCapabilities {
+    const state = this.driver.getState();
+    const connected = this.adapter.isConnected();
+    const lowBatteryCutoff = this.driver.isLowBatteryCutoff();
+    const batteryPct = this.driver.getBatteryPct();
+    const batteryOk = !lowBatteryCutoff && (batteryPct === null || batteryPct >= LOW_BATTERY_CUTOFF_PCT);
+
+    return {
+      canConnect: canPerformAction(state, 'connect'),
+      canDisconnect: canPerformAction(state, 'disconnect') && connected,
+      canSetLed: canPerformAction(state, 'setHubLed') && connected,
+      canCalibrate: canPerformAction(state, 'runSteeringCalibration') && connected && batteryOk,
+      canSaveSpeedCalibration:
+        canPerformAction(state, 'saveSpeedCalibration') &&
+        connected &&
+        batteryOk &&
+        this.driver.isSpeedCalibrationCompleted(),
+      canCancelSpeedCalibration: state === 'CALIBRATING' && connected,
+      canDrive: canPerformAction(state, 'setSpeed') && connected && batteryOk,
+      canSteer:
+        canPerformAction(state, 'setSteering') &&
+        connected &&
+        batteryOk &&
+        this.driver.isSteeringReady(),
+      canBrake: canPerformAction(state, 'brake') && connected && batteryOk,
+      canEmergencyStop: canPerformAction(state, 'emergencyStop'),
+      canResume: canPerformAction(state, 'resetEmergencyStop') && connected && batteryOk,
+    };
+  }
+
+  subscribe(listener: () => void): () => void {
+    return this.driver.subscribe(listener);
+  }
+
+  private async setHubLed(color: HubLedColor): Promise<void> {
+    const state = this.driver.getState();
+    assertActionAllowed(state, 'setHubLed');
+    if (!this.adapter.isConnected()) {
+      throw new Error('Cannot set Hub LED while disconnected.');
+    }
+    if (
+      typeof color !== 'number' ||
+      !Number.isInteger(color) ||
+      !HUB_LED_COLORS.includes(color)
+    ) {
+      throw new Error('Invalid Hub LED color: must be an integer between 1 and 10.');
+    }
+
+    await this.adapter.send(encodeSetHubLed(color), {
+      priority: 'ordinary',
+      timeoutMs: GATT_WRITE_TIMEOUT_MS,
+    });
+
+    const activeHub = this.driver.getHubProfile();
+    if (activeHub) {
+      await updateHubParameters(activeHub.hubId, { ledColor: color });
+      await this.driver.refreshHubProfile();
+    }
+  }
+
+  private async runLogged<T>(tag: string, fn: () => Promise<T>, detail?: string): Promise<T> {
+    if (this.logger.isEnabled()) {
+      this.logger.record({ dir: 'cmd', tag, ...(detail !== undefined ? { detail } : {}) });
+    }
+    try {
+      return await fn();
+    } catch (error) {
+      if (this.logger.isEnabled()) {
+        this.logger.record({
+          dir: 'err',
+          tag: `${tag}:error`,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+      throw error;
+    }
+  }
+}

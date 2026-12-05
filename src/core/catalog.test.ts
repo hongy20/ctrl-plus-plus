@@ -3,7 +3,7 @@ import {
   OFFICIAL_VEHICLE_CATALOG,
   getVehicleProfile,
   listVehicleProfiles,
-} from '../src/core/catalog.ts';
+} from './catalog.ts';
 
 describe('Vehicle Catalog (src/core/catalog.ts)', () => {
   it('exposes an immutable official vehicle catalog', () => {

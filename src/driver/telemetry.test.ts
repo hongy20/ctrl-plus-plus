@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { getVehicleProfile } from '../src/core/catalog.ts';
+import { getVehicleProfile } from '../core/catalog.ts';
 import {
   TelemetryStore,
   computeMaxSpeedMps,
   computeSpeedCalTargetDeg,
   computeSpeedMpsFromDegPerSec,
   computeTheoreticalMeters,
-} from '../src/driver/telemetry.ts';
-import { AbortRegistry, HeartbeatPoller, WatchdogTimer } from '../src/driver/watchdog.ts';
+} from './telemetry.ts';
+import { AbortRegistry, HeartbeatPoller, WatchdogTimer } from './watchdog.ts';
 
 function encodePosPacket(port: number, angleDeg: number): Uint8Array {
   const buf = new Uint8Array(8);

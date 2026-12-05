@@ -4,22 +4,22 @@ import {
   CALIBRATION_STALL_TIMEOUT_MS,
   SPEED_CAL_TIMEOUT_MS,
   STALL_HOLD_MS,
-} from '../src/core/constants.ts';
-import type { HubProfile, MotorTelemetry } from '../src/core/contracts.ts';
+} from '../core/constants.ts';
+import type { HubProfile, MotorTelemetry } from '../core/contracts.ts';
 import {
   forgetHub,
   getOrCreateHubProfile,
   resetHubCalibration,
   updateHubParameters,
-} from '../src/core/storage.ts';
-import { BrakeController } from '../src/driver/braking.ts';
+} from '../core/storage.ts';
+import { BrakeController } from './braking.ts';
 import {
   SpeedCalibrationSession,
   runSteeringCalibrationFlow,
-} from '../src/driver/calibration.ts';
-import { computeSpeedCalTargetDeg, computeTheoreticalMeters } from '../src/driver/telemetry.ts';
-import { AbortRegistry } from '../src/driver/watchdog.ts';
-import { decodeLwpMessage } from '../src/lwp/codec.ts';
+} from './calibration.ts';
+import { computeSpeedCalTargetDeg, computeTheoreticalMeters } from './telemetry.ts';
+import { AbortRegistry } from './watchdog.ts';
+import { decodeLwpMessage } from '../lwp/codec.ts';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();

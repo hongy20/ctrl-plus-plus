@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { GATT_WRITE_TIMEOUT_MS, LWP_CHARACTERISTIC_UUID, LWP_SERVICE_UUID } from '../src/core/constants.ts';
-import { WebBleHubAdapter } from '../src/lwp/adapter.ts';
+import { GATT_WRITE_TIMEOUT_MS, LWP_CHARACTERISTIC_UUID, LWP_SERVICE_UUID } from '../core/constants.ts';
+import { WebBleHubAdapter } from './adapter.ts';
 import {
   encodeGoToAbsolutePosition,
   encodeSetHubLed,
   encodeStartPower,
   encodeStartSpeed,
-} from '../src/lwp/codec.ts';
-import { MockHubAdapter } from './mock-hub-adapter.ts';
+} from './codec.ts';
+import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
 
 interface FakeCharacteristic extends EventTarget {
   uuid: string;

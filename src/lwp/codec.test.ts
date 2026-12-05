@@ -9,7 +9,7 @@ import {
   encodeStartPower,
   encodeStartSpeed,
   isMotorOutputPacket,
-} from '../src/lwp/codec.ts';
+} from './codec.ts';
 
 describe('LWP v3 Codec (src/lwp/codec.ts)', () => {
   it('encodes volatile HubProperty commands and rejects persistent Set/Reset operations', () => {

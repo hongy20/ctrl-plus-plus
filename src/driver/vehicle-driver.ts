@@ -7,12 +7,11 @@ import {
   WATCHDOG_POLL_HZ,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
+import { DebugLogger } from '../core/debug-logger.ts';
 import {
-  HUB_LED_COLORS,
   type BrakeResult,
   type DriverState,
   type HubAdapter,
-  type HubLedColor,
   type HubProfile,
   type MotorTelemetry,
   type VehicleProfile,
@@ -33,6 +32,7 @@ import {
 } from '../lwp/codec.ts';
 import { BrakeController } from './braking.ts';
 import { SpeedCalibrationSession, runSteeringCalibrationFlow } from './calibration.ts';
+import { assertActionAllowed, type DriverAction } from './state-machine.ts';
 import {
   TelemetryStore,
   computeMaxSpeedMps,
@@ -49,6 +49,7 @@ const HUB_TEMP_PORT = 0x3d;
 /** Runtime coordinator owning the BLE Hub connection, safety interlocks, calibration, and teleop. */
 export class VehicleDriver {
   private readonly adapter: HubAdapter;
+  private readonly logger?: DebugLogger;
   private readonly telemetry = new TelemetryStore();
   private readonly watchdog = new WatchdogTimer();
   private readonly poller = new HeartbeatPoller();
@@ -77,8 +78,9 @@ export class VehicleDriver {
   private batteryWaiter: { resolve: (pct: number) => void; reject: (err: Error) => void } | null =
     null;
 
-  constructor(adapter: HubAdapter) {
+  constructor(adapter: HubAdapter, logger?: DebugLogger) {
     this.adapter = adapter;
+    this.logger = logger;
   }
 
   getState(): DriverState {
@@ -97,6 +99,10 @@ export class VehicleDriver {
 
   isSteeringReady(): boolean {
     return this.steeringReady;
+  }
+
+  isSpeedCalibrationCompleted(): boolean {
+    return this.speedCal.isCompleted();
   }
 
   hasUnexpectedDisconnect(): boolean {
@@ -196,11 +202,12 @@ export class VehicleDriver {
   }
 
   async connect(): Promise<void> {
-    if (this.state !== 'DISCONNECTED' || this.disconnecting) {
-      throw new Error(`Cannot connect while driver is in ${this.state} state.`);
+    if (this.disconnecting) {
+      throw new Error('Cannot connect while disconnecting.');
     }
+    assertActionAllowed(this.state, 'connect');
 
-    this.state = 'CONNECTING';
+    this.transitionState('CONNECTING');
     this.unexpectedDisconnect = false;
     this.lowBatteryCutoff = false;
     this.steeringReady = false;
@@ -247,7 +254,7 @@ export class VehicleDriver {
         return;
       }
 
-      this.state = 'READY';
+      this.transitionState('READY');
       this.notify();
     } catch (error) {
       this.rejectBatteryWaiter(error instanceof Error ? error : new Error(String(error)));
@@ -257,7 +264,7 @@ export class VehicleDriver {
       this.steeringReady = false;
       this.lowBatteryCutoff = false;
       await this.adapter.disconnect().catch(() => undefined);
-      this.state = 'DISCONNECTED';
+      this.transitionState('DISCONNECTED');
       this.notify();
       throw error;
     }
@@ -304,23 +311,9 @@ export class VehicleDriver {
       this.emergencyStopPending = false;
       this.unexpectedDisconnect = false;
       this.disconnecting = false;
-      this.state = 'DISCONNECTED';
+      this.transitionState('DISCONNECTED');
       this.notify();
     }
-  }
-
-  async setHubLed(color: HubLedColor): Promise<void> {
-    if (this.disconnecting || this.state === 'DISCONNECTED' || !this.adapter.isConnected()) {
-      throw new Error('Cannot set Hub LED while disconnected.');
-    }
-    if (
-      typeof color !== 'number' ||
-      !Number.isInteger(color) ||
-      !HUB_LED_COLORS.includes(color)
-    ) {
-      throw new Error('Invalid Hub LED color: must be an integer between 1 and 10.');
-    }
-    await this.sendOrdinary(encodeSetHubLed(color));
   }
 
   async setSpeed(targetMps: number): Promise<void> {
@@ -352,9 +345,9 @@ export class VehicleDriver {
     if (speedPct === 0) {
       this.commandedSpeedMps = 0;
       this.stopWatchdog();
-      this.state = 'READY';
+      this.transitionState('READY');
     } else {
-      this.state = 'DRIVING';
+      this.transitionState('DRIVING');
     }
     this.notify();
   }
@@ -405,7 +398,7 @@ export class VehicleDriver {
         this.commandedSpeedMps = mps;
         await this.sendOrdinary(encodeStartSpeed(this.vehicleProfile.drivePort, speedPct));
         if (this.commandEpoch === epoch && this.state === 'READY' && speedPct !== 0) {
-          this.state = 'DRIVING';
+          this.transitionState('DRIVING');
           this.notify();
         }
       },
@@ -416,7 +409,7 @@ export class VehicleDriver {
         this.commandedSpeedMps = 0;
         this.stopWatchdog();
         if (this.state === 'DRIVING' || this.state === 'READY') {
-          this.state = 'READY';
+          this.transitionState('READY');
           this.notify();
         }
       },
@@ -427,12 +420,16 @@ export class VehicleDriver {
     if (this.disconnecting) {
       throw new Error('Cannot run steering calibration while disconnecting.');
     }
-    if (this.lowBatteryCutoff || this.state !== 'READY' || !this.hubProfile) {
-      throw new Error(`Cannot run steering calibration in state ${this.state}.`);
+    if (this.lowBatteryCutoff) {
+      throw new Error('Cannot run steering calibration during low-battery cutoff.');
+    }
+    assertActionAllowed(this.state, 'runSteeringCalibration');
+    if (!this.hubProfile) {
+      throw new Error('Cannot run steering calibration without an active hub profile.');
     }
 
     const activeHub = this.hubProfile;
-    this.state = 'CALIBRATING';
+    this.transitionState('CALIBRATING');
     this.steeringReady = false;
     this.notify();
     this.startWatchdog(this.vehicleProfile.steerPort);
@@ -452,13 +449,13 @@ export class VehicleDriver {
         },
       });
       if (!this.disconnecting && this.state === 'CALIBRATING') {
-        this.state = 'READY';
+        this.transitionState('READY');
         this.notify();
       }
       return updated;
     } catch (error) {
       if (!this.disconnecting && this.state === 'CALIBRATING') {
-        this.state = 'READY';
+        this.transitionState('READY');
         this.notify();
       }
       throw error;
@@ -471,8 +468,12 @@ export class VehicleDriver {
     if (this.disconnecting) {
       throw new Error('Cannot start speed calibration while disconnecting.');
     }
-    if (this.lowBatteryCutoff || this.state !== 'READY' || !this.hubProfile) {
-      throw new Error(`Cannot start speed calibration in state ${this.state}.`);
+    if (this.lowBatteryCutoff) {
+      throw new Error('Cannot start speed calibration during low-battery cutoff.');
+    }
+    assertActionAllowed(this.state, 'startSpeedCalibration');
+    if (!this.hubProfile) {
+      throw new Error('Cannot start speed calibration without an active hub profile.');
     }
 
     const activeHub = this.hubProfile;
@@ -484,7 +485,7 @@ export class VehicleDriver {
       throw new Error(`Invalid speed calibration target displacement: ${targetDeg}°.`);
     }
 
-    this.state = 'CALIBRATING';
+    this.transitionState('CALIBRATING');
     this.notify();
     this.startWatchdog(this.vehicleProfile.drivePort);
 
@@ -502,7 +503,7 @@ export class VehicleDriver {
       });
     } catch (error) {
       if (!this.disconnecting && this.state === 'CALIBRATING') {
-        this.state = 'READY';
+        this.transitionState('READY');
         this.notify();
       }
       throw error;
@@ -512,14 +513,15 @@ export class VehicleDriver {
   }
 
   async saveSpeedCalibration(measuredMeters: number): Promise<HubProfile> {
-    if (
-      this.disconnecting ||
-      this.lowBatteryCutoff ||
-      this.state !== 'CALIBRATING' ||
-      !this.adapter.isConnected() ||
-      !this.hubProfile
-    ) {
-      throw new Error(`Cannot save speed calibration in state ${this.state}.`);
+    if (this.disconnecting) {
+      throw new Error('Cannot save speed calibration while disconnecting.');
+    }
+    if (this.lowBatteryCutoff) {
+      throw new Error('Cannot save speed calibration during low-battery cutoff.');
+    }
+    assertActionAllowed(this.state, 'saveSpeedCalibration');
+    if (!this.adapter.isConnected() || !this.hubProfile) {
+      throw new Error('Cannot save speed calibration: hub is not connected.');
     }
 
     const updated = await this.speedCal.save(
@@ -531,7 +533,7 @@ export class VehicleDriver {
     );
 
     if (!this.disconnecting && this.adapter.isConnected() && this.state === 'CALIBRATING') {
-      this.state = 'READY';
+      this.transitionState('READY');
       this.notify();
     }
     return updated;
@@ -546,7 +548,7 @@ export class VehicleDriver {
         () => undefined,
       );
       if (this.state === 'CALIBRATING' && this.adapter.isConnected() && !this.disconnecting) {
-        this.state = 'READY';
+        this.transitionState('READY');
         this.notify();
       }
     }
@@ -561,12 +563,12 @@ export class VehicleDriver {
     this.commandedSpeedMps = 0;
 
     if (this.state === 'DISCONNECTED' || !this.adapter.isConnected()) {
-      this.state = 'DISCONNECTED';
+      this.transitionState('DISCONNECTED');
       this.notify();
       return;
     }
 
-    this.state = 'EMERGENCY_STOP';
+    this.transitionState('EMERGENCY_STOP');
     this.emergencyStopPending = true;
     this.notify();
 
@@ -590,28 +592,24 @@ export class VehicleDriver {
     if (this.disconnecting || this.state === 'DISCONNECTED' || !this.adapter.isConnected()) {
       throw new Error('Cannot resume while BLE hub is disconnected.');
     }
-    if (this.state !== 'EMERGENCY_STOP') {
-      throw new Error(`Cannot reset emergency stop from state ${this.state}.`);
-    }
+    assertActionAllowed(this.state, 'resetEmergencyStop');
     const batteryPct = this.telemetry.getBatteryPct();
     if (this.lowBatteryCutoff || (batteryPct !== null && batteryPct < LOW_BATTERY_CUTOFF_PCT)) {
       throw new Error(`Cannot resume while battery is below ${LOW_BATTERY_CUTOFF_PCT}%.`);
     }
 
-    this.state = 'READY';
+    this.transitionState('READY');
     this.notify();
   }
 
-  private assertCanControl(operation: string): void {
+  private assertCanControl(operation: DriverAction): void {
     if (this.disconnecting) {
       throw new Error(`Cannot call ${operation} while disconnecting.`);
     }
     if (this.lowBatteryCutoff) {
       throw new Error(`Cannot call ${operation} during low-battery cutoff.`);
     }
-    if (this.state !== 'READY' && this.state !== 'DRIVING') {
-      throw new Error(`Cannot call ${operation} while driver is in ${this.state} state.`);
-    }
+    assertActionAllowed(this.state, operation);
     if (!this.adapter.isConnected() || !this.hubProfile) {
       throw new Error(`Cannot call ${operation}: hub is not connected.`);
     }
@@ -752,7 +750,7 @@ export class VehicleDriver {
     this.emergencyStopPending = false;
     this.commandedSpeedMps = 0;
     this.unexpectedDisconnect = wasActive;
-    this.state = 'DISCONNECTED';
+    this.transitionState('DISCONNECTED');
     this.notify();
   }
 
@@ -808,6 +806,19 @@ export class VehicleDriver {
     return () => {
       this.telemetryListeners.delete(listener);
     };
+  }
+
+  private transitionState(next: DriverState): void {
+    const prev = this.state;
+    if (prev === next) {
+      return;
+    }
+    this.state = next;
+    this.logger?.record({
+      dir: 'state',
+      tag: 'DriverState',
+      detail: `${prev} -> ${next}`,
+    });
   }
 
   private notify(): void {

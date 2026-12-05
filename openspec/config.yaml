@@ -1,14 +1,9 @@
 schema: spec-driven
 
 context: |
-  - 100% client-side React 19 + TypeScript + Tailwind CSS + Vite PWA communicating directly with stock LEGO Powered Up / Control+ BLE hubs via Web Bluetooth (`navigator.bluetooth`).
   - Strictly volatile per-session BLE commands only: never persist Hub properties (`0x01` Set / `0x04` Reset) or modify hub firmware.
-  - Primary reference hardware rig: LEGO Technic `42124` Off-Road Buggy (`TechnicHub 88012`, tire diameter `71.6mm`, drive gear ratio `28 / 12`, motor max `380 RPM`).
-  - Responsibility-based modularity with no arbitrary source or documentation line-count caps; enforce UI <-> `VehicleDriver` and layer import boundaries via ESLint `no-restricted-imports` (`src/main.tsx` is the sole composition root wiring `WebBleHubAdapter` into `VehicleDriver`).
-  - Strict `as const` tuple unions: prohibit TypeScript `enum` declarations and redundant explicit type annotations on `as const` declarations.
-  - Never hand-write dependency versions from memory: install dependencies via `npm i` / `npm i -D` so `package-lock.json` remains authoritative.
-  - Enforce `>= 80%` Vitest coverage (`@vitest/coverage-v8`) across lines, functions, branches, and statements for `src/`.
-  - When patching newly discovered bugs or edge cases, add regression scenarios to the end-to-end integration test suites (`tests/integration/`) whenever possible.
+  - Primary reference rig is stock LEGO Technic `42124` Off-Road Buggy (`TechnicHub 88012`), non-destructive (no hardware/wire modifications).
+  - When fixing newly discovered bugs or edge cases, add regression scenarios to integration tests (`src/__integration__/`) whenever possible.
 
 operations:
   apply:

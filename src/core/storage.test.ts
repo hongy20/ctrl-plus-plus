@@ -10,7 +10,7 @@ import {
   saveHubCalibration,
   updateHubParameters,
   withHubLock,
-} from '../src/core/storage.ts';
+} from './storage.ts';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();

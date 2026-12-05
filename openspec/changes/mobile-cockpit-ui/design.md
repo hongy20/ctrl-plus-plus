@@ -2,26 +2,26 @@
 
 ## Context
 
-This change builds the React 19 + Tailwind CSS v4 mobile PWA interface on top of the `reset-and-core-driver` modules (`src/core/*`, `src/lwp/*`, `src/driver/*`). See `proposal.md` for motivation and capability boundaries.
+This change builds the React 19 + Tailwind CSS v4 mobile PWA interface on top of the `reset-and-core-driver` layers (`src/core/*`, `src/session/*`), replacing the minimal `src/bench/BenchApp.tsx` mount in `src/main.tsx`. See `proposal.md` for motivation and capability boundaries.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- Keep React components, custom hooks, and helper modules focused by responsibility, enforcing the UI ↔ `VehicleDriver` boundary via ESLint `no-restricted-imports` (UI modules never import `src/lwp/*` or internal `src/driver/*` submodules).
+- Keep React components, custom hooks, and helper modules focused by responsibility, enforcing the UI ↔ `VehicleSession` boundary via ESLint `no-restricted-imports` (UI modules import only `src/session/*` and `src/core/*`, never `src/lwp/*` or `src/driver/*`).
 - Make simultaneous two-thumb driving effortless on Android Chrome using pointer-captured touch pads instead of native `<input type="range">` elements.
 - Support portrait and landscape Tilt driving with accessible emergency/progressive braking in every drive mode.
 
 **Non-Goals:**
-- Modifying `src/core/*`, `src/lwp/*`, or `src/driver/*` behavior defined in `reset-and-core-driver`.
+- Modifying `src/core/*`, `src/lwp/*`, `src/driver/*`, or `src/session/*` behavior defined in `reset-and-core-driver`.
 - Implementing computer vision, camera streaming, or autonomous maneuvers (future milestones).
 
 ## Module Layout
 
 ```text
 src/
-├── main.tsx                      # Composition root: wires WebBleHubAdapter into VehicleDriver & renders <App driver={driver} />
+├── main.tsx                      # Composition root: wires WebBleHubAdapter + DebugLogger -> VehicleSession & renders <App session={session} />
 ├── index.css
-├── App.tsx                       # Tab routing, global banners, TopBar + BottomNav (receives driver prop; no lwp/* imports)
+├── App.tsx                       # Tab routing, global banners, TopBar + BottomNav (receives session prop)
 ├── lifecycle/
 │   └── mobile-guards.ts          # Screen Wake Lock + visibilitychange/pagehide failsafe
 ├── hooks/

@@ -14,7 +14,7 @@ The CI pipeline SHALL run `npm ci` and `npm run lint` (`eslint . && tsc --noEmit
 - **THEN** `npm run lint` exits non-zero and the CI workflow fails before running downstream build or deployment jobs
 
 ### Requirement: Unit test and coverage gate
-The test runner (`npm test`) SHALL execute `vitest run --coverage` using `@vitest/coverage-v8` and enforce at least 80% coverage across lines, functions, branches, and statements for source modules under `src/`, failing if any test or coverage threshold fails.
+The test runner (`npm test`) SHALL execute `vitest run --coverage` using `@vitest/coverage-v8` across co-located `src/**/*.test.{ts,tsx}` and `src/__integration__/**/*.test.{ts,tsx}`, enforcing `>= 80%` lines, functions, branches, and statements for `src/` (excluding `src/main.tsx`, `src/vite-env.d.ts`, `**/*.test.{ts,tsx}`, `src/__testing__/**`, and `src/__integration__/**`).
 
 #### Scenario: Coverage drops below threshold
 - **WHEN** `npm test` runs and any of lines, functions, branches, or statements falls below 80% across `src/`
@@ -52,13 +52,6 @@ The codebase SHALL define each runtime constant list and its derived TypeScript 
 - **WHEN** source or test code declares a TypeScript `enum`
 - **THEN** `npm run lint` reports an ESLint `no-restricted-syntax` error
 
-### Requirement: Dependency version management hygiene
-Production and development dependencies SHALL be installed via `npm i` or `npm i -D` and the resulting `package-lock.json` SHALL be committed as the source of resolved dependency versions used by CI's `npm ci`. The `package.json` manifest SHALL declare dependency ranges, and `.github/workflows/ci-cd.yml` SHALL declare GitHub Actions versions.
-
-#### Scenario: Automated maintenance keeps dependencies current
-- **WHEN** dependency updates are applied via `npm update` or Dependabot
-- **THEN** all lint, test, coverage, and production build gates continue to pass without vulnerable or deprecated runtime packages
-
 ### Requirement: PWA build and dev server configuration
 Vite SHALL configure `base: '/ctrl-plus-plus/'` for both dev and production builds, bind `server.host: true` for mobile LAN testing, and configure `vite-plugin-pwa` with `display: 'standalone'` and `192x192` and `512x512` PNG icons.
 
@@ -67,12 +60,12 @@ Vite SHALL configure `base: '/ctrl-plus-plus/'` for both dev and production buil
 - **THEN** `dist/manifest.webmanifest` contains `start_url: '/ctrl-plus-plus/'`, `scope: '/ctrl-plus-plus/'`, `display: 'standalone'`, and both `192x192` and `512x512` icon entries
 
 ### Requirement: Architectural import boundary enforcement
-`eslint.config.js` SHALL enforce `no-restricted-imports` layer boundaries: UI modules (`src/App.tsx`, `src/components/**`, `src/hooks/**`, `src/lifecycle/**`) MUST only control hardware via `VehicleDriver` (`src/driver/vehicle-driver`), never importing `src/lwp/**` or internal `src/driver/` submodules (`src/main.tsx` wires `WebBleHubAdapter` into `VehicleDriver`); `src/core/**` MUST NOT import upward; `src/lwp/**` MUST NOT import `src/driver/**` or UI; and `src/driver/**` MUST NOT import UI.
+`eslint.config.js` SHALL enforce `no-restricted-imports` layer boundaries (excluding tests/helpers): UI modules (`App`, `components/`, `hooks/`, `lifecycle/`, `bench/`) MUST import only `session/` and `core/`, never `lwp/` or `driver/` (`main.tsx` wires adapter/logger into `VehicleSession`); lower layers (`core/`, `lwp/`, `driver/`, `session/`) SHALL NOT import upward.
 
-#### Scenario: UI importing LWP or internal driver submodule is rejected by lint
-- **WHEN** a file under `src/App.tsx`, `src/components/`, `src/hooks/`, or `src/lifecycle/` imports from `src/lwp/` or `src/driver/calibration`
+#### Scenario: UI importing LWP or driver is rejected by lint
+- **WHEN** a file under `src/App.tsx`, `src/components/`, `src/hooks/`, `src/lifecycle/`, or `src/bench/` imports from `src/lwp/` or `src/driver/`
 - **THEN** `npm run lint` fails with `no-restricted-imports`
 
-#### Scenario: Composition root wires adapter into driver cleanly
-- **WHEN** `src/main.tsx` instantiates `WebBleHubAdapter` and passes it to `VehicleDriver` for `<App driver={driver} />`
+#### Scenario: Composition root wires adapter into session cleanly
+- **WHEN** `src/main.tsx` instantiates `WebBleHubAdapter`, `DebugLogger`, and `VehicleSession` for `<BenchApp session={session} />`
 - **THEN** `npm run lint` succeeds

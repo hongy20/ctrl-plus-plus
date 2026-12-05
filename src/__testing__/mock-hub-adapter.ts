@@ -1,4 +1,4 @@
-import type { HubAdapter, HubSendOptions } from '../src/core/contracts.ts';
+import type { HubAdapter, HubSendOptions } from '../core/contracts.ts';
 
 export interface MockSentCall {
   packet: Uint8Array;

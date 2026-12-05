@@ -12,7 +12,7 @@ Every ⏸ below is a stop point: wait for an explicit green light (e.g., *"yes"*
 
 ## 3. OpenSpec Workflow
 - **Spec Co-Design & Updates:** Use `openspec-explore`, `openspec-propose`, and `openspec-update-change` to author and refine change proposals, specs, designs, and tasks. ⏸ Ask before committing or opening a PR (§4).
-- **Task-by-Task Implementation:** Use `openspec-apply-change` to implement checked tasks in order, verifying changes with `npm run lint && npm test && npm run build` (and physical `42124` bench verification where specified). Keep `reset-and-core-driver` on a rewrite integration branch until `mobile-cockpit-ui` lands so GitHub Pages never deploys a placeholder stub.
+- **Task-by-Task Implementation:** Use `openspec-apply-change` to implement checked tasks in order, verifying changes with `npm run lint && npm test && npm run build` (and physical `42124` bench verification where specified). Once verified and reviewed, `reset-and-core-driver` can merge directly to `main`.
 - **Archiving:** Once verified and reviewed, archive completed changes with `openspec-archive-change`.
 
 ## 4. Pull Requests & CodeRabbit
@@ -24,6 +24,5 @@ Every ⏸ below is a stop point: wait for an explicit green light (e.g., *"yes"*
 
 ## 5. Conventions & Brevity
 - **Short Chat Responses:** Keep chat replies under ~15 lines unless asked for deep detail. Use short bullets, no walls of text.
-- **Responsibility-Based Modularity:** Organize source files by single responsibility (no arbitrary line-count caps). Enforce UI ↔ `VehicleDriver` and layer import boundaries via ESLint `no-restricted-imports` in `eslint.config.js`.
-- **Latest Production Versions Only:** Never hand-write versions from training memory into `package.json`. Install dependencies with `npm i <pkg>` / `npm i -D <pkg>` so npm resolves and locks versions in `package-lock.json`.
-- **Integration Regression Tests:** When fixing newly discovered bugs or edge cases, add regression scenarios to `tests/integration/` whenever possible.
+- **Responsibility-Based Modularity:** Organize source files by single responsibility (no arbitrary line-count caps). Enforce UI ↔ `VehicleSession` (`src/session/*`, `src/core/*`) and layer import boundaries via ESLint `no-restricted-imports` in `eslint.config.js`.
+- **Co-Located & Integration Tests:** Store unit tests next to source modules (`src/**/*.test.{ts,tsx}`) and integration tests under `src/__integration__/`. When fixing newly discovered bugs or edge cases, add regression scenarios to `src/__integration__/` whenever possible.
