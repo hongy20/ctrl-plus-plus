@@ -35,7 +35,7 @@ When `updateHubParameters(hubId, patch)` is called, the system SHALL validate an
 ## ADDED Requirements
 
 ### Requirement: Legacy numeric LED color migration
-When a stored profile is read, a legacy integer `ledColor` in `1..10` SHALL be mapped to its LEGO preset name in LWP order (`1` pink, `2` purple, `3` blue, `4` light-blue, `5` cyan, `6` green, `7` yellow, `8` orange, `9` red, `10` white). The rest of the profile, including calibration, is kept. Any other `ledColor` value makes the profile invalid.
+When a stored profile is read, a legacy integer `ledColor` in `1..10` SHALL be mapped to its LEGO preset name in LWP order (`1` pink, `2` purple, `3` blue, `4` light-blue, `5` cyan, `6` green, `7` yellow, `8` orange, `9` red, `10` white). A color name in `HUB_LED_COLORS` SHALL be accepted as a valid stored `ledColor` without conversion. For both forms, the rest of the profile, including calibration, is preserved. Any `ledColor` outside these two forms makes the profile invalid.
 
 #### Scenario: Legacy numeric profile keeps its calibration
 - **WHEN** storage holds a profile for `"hub-1"` with `ledColor: 9`, `kCal: 1.08`, and valid steering limits, and `getOrCreateHubProfile("hub-1", "Technic Hub")` is called

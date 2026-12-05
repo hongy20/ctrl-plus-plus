@@ -2,7 +2,7 @@
 
 ## 1. CI Workflow Cleanup
 
-- [ ] 1.1 Remove every parenthesized `TCH-*` suffix from step names in `.github/workflows/ci-cd.yml` without changing step logic; verify `git grep -n "TCH-"` returns no matches repo-wide.
+- [ ] 1.1 Remove every parenthesized `TCH-*` suffix from step names in `.github/workflows/ci-cd.yml` without changing step logic; verify `git grep -n "TCH-" -- .github/workflows/ci-cd.yml` returns no matches.
 
 ## 2. Named LED Colors
 
