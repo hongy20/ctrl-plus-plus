@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { HUB_LED_COLORS, type HubLedColor } from './contracts.ts';
 import {
   commitHubCalibration,
   forgetHub,
@@ -55,9 +56,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     const seeded = await getOrCreateHubProfile('hub-1', 'Buggy Hub');
     expect(seeded.legoSetId).toBe('42124');
     expect(seeded.name).toBe('Buggy Hub');
-    expect(Number.isInteger(seeded.ledColor)).toBe(true);
-    expect(seeded.ledColor).toBeGreaterThanOrEqual(1);
-    expect(seeded.ledColor).toBeLessThanOrEqual(10);
+    expect(HUB_LED_COLORS).toContain(seeded.ledColor);
     expect(seeded.tireDiameterMm).toBe(71.6);
     expect(seeded.steeringClampRatio).toBe(0.9);
     expect(seeded.defaultBrakeIntensity).toBe(0.6);
@@ -68,13 +67,17 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
       kCal: 1.0,
     });
 
-    await updateHubParameters('hub-1', { name: 'My Buggy', ledColor: 4, tireDiameterMm: 80 });
+    await updateHubParameters('hub-1', {
+      name: 'My Buggy',
+      ledColor: 'light-blue',
+      tireDiameterMm: 80,
+    });
     await saveHubCalibration('hub-1', { leftLimit: -90, rightLimit: 90, centerPos: 0, kCal: 1.05 });
 
     vi.spyOn(Date, 'now').mockReturnValue(seeded.lastConnectedAt + 5000);
     const reconnected = await getOrCreateHubProfile('hub-1', 'Technic Hub');
     expect(reconnected.name).toBe('My Buggy');
-    expect(reconnected.ledColor).toBe(4);
+    expect(reconnected.ledColor).toBe('light-blue');
     expect(reconnected.tireDiameterMm).toBe(80);
     expect(reconnected.calibration).toEqual({
       leftLimit: -90,
@@ -197,7 +200,12 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     await expect(updateHubParameters('hub-1', { steeringClampRatio: 1.5 })).rejects.toThrow();
     await expect(updateHubParameters('hub-1', { defaultBrakeIntensity: -0.1 })).rejects.toThrow();
     await expect(updateHubParameters('hub-1', { legoSetId: '   ' })).rejects.toThrow();
-    await expect(updateHubParameters('hub-1', { ledColor: 99 as 1 })).rejects.toThrow();
+    await expect(updateHubParameters('hub-1', { ledColor: 'magenta' as HubLedColor })).rejects.toThrow(
+      /must be one of/i,
+    );
+    await expect(updateHubParameters('hub-1', { ledColor: 5 as unknown as HubLedColor })).rejects.toThrow(
+      /must be one of/i,
+    );
     await expect(updateHubParameters('missing-hub', { name: 'X' })).rejects.toThrow(/not found/i);
 
     const afterInvalid = listRememberedHubs().find((h) => h.hubId === 'hub-1');
@@ -229,7 +237,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     const hubs = listRememberedHubs();
     expect(hubs.map((h) => h.hubId)).toEqual(['hub-new', 'hub-old']);
 
-    await updateHubParameters('hub-new', { name: 'Custom New', ledColor: 7, tireDiameterMm: 90 });
+    await updateHubParameters('hub-new', { name: 'Custom New', ledColor: 'yellow', tireDiameterMm: 90 });
     await saveHubCalibration('hub-new', { leftLimit: -70, rightLimit: 70, centerPos: 0, kCal: 1.2 });
 
     const posted: unknown[] = [];
@@ -269,7 +277,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     const epochBeforeReset = getHubCalibrationEpoch('hub-new');
     const resetProfile = await resetHubCalibration('hub-new');
     expect(resetProfile.name).toBe('Custom New');
-    expect(resetProfile.ledColor).toBe(7);
+    expect(resetProfile.ledColor).toBe('yellow');
     expect(resetProfile.tireDiameterMm).toBe(71.6);
     expect(resetProfile.calibration).toEqual({
       leftLimit: null,
@@ -301,6 +309,114 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
       true,
     );
     unsubscribe();
+  });
+
+  it('migrates legacy integer ledColor 1..10 on read while preserving calibration and rejects out-of-range values', async () => {
+    mockStorage.setItem(
+      'ctrlpp:hub:hub-legacy-red',
+      JSON.stringify({
+        hubId: 'hub-legacy-red',
+        name: 'Legacy Buggy',
+        legoSetId: '42124',
+        ledColor: 9,
+        tireDiameterMm: 71.6,
+        steeringClampRatio: 0.9,
+        defaultBrakeIntensity: 0.6,
+        calibration: { leftLimit: -85, rightLimit: 85, centerPos: 0, kCal: 1.08 },
+        lastConnectedAt: 5000,
+      }),
+    );
+    mockStorage.setItem(
+      'ctrlpp:hub:hub-legacy-pink',
+      JSON.stringify({
+        hubId: 'hub-legacy-pink',
+        name: 'Legacy Pink',
+        legoSetId: '42124',
+        ledColor: 1,
+        tireDiameterMm: 71.6,
+        steeringClampRatio: 0.9,
+        defaultBrakeIntensity: 0.6,
+        calibration: { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 },
+        lastConnectedAt: 4000,
+      }),
+    );
+    mockStorage.setItem(
+      'ctrlpp:hub:hub-legacy-white',
+      JSON.stringify({
+        hubId: 'hub-legacy-white',
+        name: 'Legacy White',
+        legoSetId: '42124',
+        ledColor: 10,
+        tireDiameterMm: 71.6,
+        steeringClampRatio: 0.9,
+        defaultBrakeIntensity: 0.6,
+        calibration: { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 },
+        lastConnectedAt: 3000,
+      }),
+    );
+    mockStorage.setItem(
+      'ctrlpp:hub:hub-corrupt-zero',
+      JSON.stringify({
+        hubId: 'hub-corrupt-zero',
+        name: 'Corrupt Zero',
+        legoSetId: '42124',
+        ledColor: 0,
+        tireDiameterMm: 71.6,
+        steeringClampRatio: 0.9,
+        defaultBrakeIntensity: 0.6,
+        calibration: { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 },
+        lastConnectedAt: 2000,
+      }),
+    );
+    mockStorage.setItem(
+      'ctrlpp:hub:hub-corrupt-eleven',
+      JSON.stringify({
+        hubId: 'hub-corrupt-eleven',
+        name: 'Corrupt Eleven',
+        legoSetId: '42124',
+        ledColor: 11,
+        tireDiameterMm: 71.6,
+        steeringClampRatio: 0.9,
+        defaultBrakeIntensity: 0.6,
+        calibration: { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 },
+        lastConnectedAt: 1500,
+      }),
+    );
+    mockStorage.setItem(
+      'ctrlpp:hub:hub-corrupt-name',
+      JSON.stringify({
+        hubId: 'hub-corrupt-name',
+        name: 'Corrupt Name',
+        legoSetId: '42124',
+        ledColor: 'magenta',
+        tireDiameterMm: 71.6,
+        steeringClampRatio: 0.9,
+        defaultBrakeIntensity: 0.6,
+        calibration: { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 },
+        lastConnectedAt: 1000,
+      }),
+    );
+
+    const remembered = listRememberedHubs();
+    expect(remembered.map((h) => [h.hubId, h.ledColor])).toEqual([
+      ['hub-legacy-red', 'red'],
+      ['hub-legacy-pink', 'pink'],
+      ['hub-legacy-white', 'white'],
+    ]);
+
+    const migrated = await getOrCreateHubProfile('hub-legacy-red', 'Technic Hub');
+    expect(migrated.name).toBe('Legacy Buggy');
+    expect(migrated.ledColor).toBe('red');
+    expect(migrated.calibration).toEqual({
+      leftLimit: -85,
+      rightLimit: 85,
+      centerPos: 0,
+      kCal: 1.08,
+    });
+    const persistedRaw = JSON.parse(mockStorage.getItem('ctrlpp:hub:hub-legacy-red') ?? '{}') as {
+      ledColor?: unknown;
+    };
+    expect(persistedRaw.ledColor).toBe('red');
   });
 
   it('serializes concurrent operations with in-process mutex and navigator.locks when present', async () => {

@@ -105,12 +105,22 @@ function isFinitePositive(value: unknown): value is number {
 }
 
 function isHubLedColor(value: unknown): value is HubLedColor {
-  return (
+  return typeof value === 'string' && (HUB_LED_COLORS as readonly string[]).includes(value);
+}
+
+function normalizeStoredLedColor(value: unknown): HubLedColor | null {
+  if (isHubLedColor(value)) {
+    return value;
+  }
+  if (
     typeof value === 'number' &&
     Number.isInteger(value) &&
-    value >= HUB_LED_COLORS[0] &&
-    value <= HUB_LED_COLORS[HUB_LED_COLORS.length - 1]
-  );
+    value >= 1 &&
+    value <= HUB_LED_COLORS.length
+  ) {
+    return HUB_LED_COLORS[value - 1] ?? null;
+  }
+  return null;
 }
 
 function validateCalibration(cal: HubCalibration): void {
@@ -191,7 +201,16 @@ function readStoredProfile(hubId: string): HubProfile | null {
   }
   try {
     const parsed: unknown = JSON.parse(raw);
-    return isValidHubProfile(parsed) ? cloneProfile(parsed) : null;
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+    const candidate = parsed as Record<string, unknown>;
+    const normalizedLedColor = normalizeStoredLedColor(candidate.ledColor);
+    if (!normalizedLedColor) {
+      return null;
+    }
+    const normalized = { ...candidate, ledColor: normalizedLedColor };
+    return isValidHubProfile(normalized) ? cloneProfile(normalized) : null;
   } catch {
     return null;
   }
@@ -203,7 +222,7 @@ function writeStoredProfile(profile: HubProfile): void {
 
 function randomHubLedColor(): HubLedColor {
   const index = Math.floor(Math.random() * HUB_LED_COLORS.length);
-  return HUB_LED_COLORS[index] ?? 1;
+  return HUB_LED_COLORS[index] ?? HUB_LED_COLORS[0];
 }
 
 function generateUuid(): string {
@@ -463,7 +482,7 @@ function validateParametersPatch(patch: HubParametersPatch): void {
     throw new Error('Invalid hub name: must be a non-empty string.');
   }
   if (patch.ledColor !== undefined && !isHubLedColor(patch.ledColor)) {
-    throw new Error('Invalid ledColor: must be an integer between 1 and 10.');
+    throw new Error(`Invalid ledColor: must be one of ${HUB_LED_COLORS.join(', ')}.`);
   }
   if (
     patch.legoSetId !== undefined &&

@@ -6,7 +6,7 @@ import { WebBleHubAdapter } from './lwp/adapter.ts';
 import { VehicleSession } from './session/vehicle-session.ts';
 import './index.css';
 
-const logger = new DebugLogger({ enabled: false });
+const logger = new DebugLogger({ enabled: true });
 const adapter = new WebBleHubAdapter();
 const session = new VehicleSession(adapter, logger);
 

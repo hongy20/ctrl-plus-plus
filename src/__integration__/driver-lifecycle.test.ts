@@ -90,9 +90,9 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
 
     // Update nickname & LED across storage and hardware
     await session.hub.updateParameters('hub-e2e-1', { name: 'Desert Fox' });
-    await session.hub.setLed(4);
+    await session.hub.setLed('light-blue');
     expect(session.hub.getProfile()?.name).toBe('Desert Fox');
-    expect(session.hub.getProfile()?.ledColor).toBe(4);
+    expect(session.hub.getProfile()?.ledColor).toBe('light-blue');
     expect(Array.from(adapter.sentPackets[adapter.sentPackets.length - 1])).toEqual([
       0x08, 0x00, 0x81, 0x32, 0x11, 0x51, 0x00, 0x04,
     ]);
@@ -161,9 +161,10 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await disconnectPromise;
     expect(session.getState()).toBe('DISCONNECTED');
 
-    // Reconnect preserves persisted name & kCal, while requiring fresh session steering calibration
+    // Reconnect preserves persisted name, ledColor & kCal, while requiring fresh session steering calibration
     await connectWithBattery(session, adapter, 88);
     expect(session.hub.getProfile()?.name).toBe('Desert Fox');
+    expect(session.hub.getProfile()?.ledColor).toBe('light-blue');
     expect(session.hub.getProfile()?.calibration.kCal).toBeGreaterThan(1.05);
     expect(session.drive.isSteeringReady()).toBe(false);
     await expect(session.drive.setSteering(0.2)).rejects.toThrow(/not calibrated/i);
@@ -394,5 +395,41 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     adapter.clearSentPackets();
     await vi.advanceTimersByTimeAsync(220);
     expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === 0x00)).toBe(true);
+  });
+
+  it('migrates legacy integer ledColor on connect, sends matching LEGO LED byte, and preserves calibration', async () => {
+    globalThis.localStorage.setItem(
+      'ctrlpp:hub:hub-legacy-e2e',
+      JSON.stringify({
+        hubId: 'hub-legacy-e2e',
+        name: 'Legacy Fox',
+        legoSetId: '42124',
+        ledColor: 9,
+        tireDiameterMm: 71.6,
+        steeringClampRatio: 0.9,
+        defaultBrakeIntensity: 0.6,
+        calibration: { leftLimit: -85, rightLimit: 85, centerPos: 0, kCal: 1.08 },
+        lastConnectedAt: 1000,
+      }),
+    );
+
+    const adapter = new MockHubAdapter('hub-legacy-e2e', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 85);
+
+    expect(session.getState()).toBe('READY');
+    expect(session.hub.getProfile()?.name).toBe('Legacy Fox');
+    expect(session.hub.getProfile()?.ledColor).toBe('red');
+    expect(session.hub.getProfile()?.calibration).toEqual({
+      leftLimit: -85,
+      rightLimit: 85,
+      centerPos: 0,
+      kCal: 1.08,
+    });
+
+    const ledPacket = adapter.sentPackets.find(
+      (p) => p[2] === 0x81 && p[3] === 0x32 && p[5] === 0x51,
+    );
+    expect(Array.from(ledPacket ?? [])).toEqual([0x08, 0x00, 0x81, 0x32, 0x11, 0x51, 0x00, 0x09]);
   });
 });

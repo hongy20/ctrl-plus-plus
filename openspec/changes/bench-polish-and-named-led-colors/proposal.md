@@ -23,6 +23,7 @@ _None._
 
 - `bench-test-ui`: Debug logging is ON by default. LED controls get their own block, labeled with color names.
 - `hub-profiles`: `ledColor` is a named LEGO preset color instead of an integer `1..10`. Legacy numeric values are migrated on read.
+- `lwp-transport`: `encodeSetHubLed` accepts a named `HubLedColor` and encodes its LEGO color byte (`0x01..0x0A`).
 - `vehicle-session`: `session.hub.setLed(color)` validates a named preset color and sends its LEGO color byte.
 
 ## Impact

@@ -121,7 +121,7 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
     expect(adapter.getHubId()).toBeNull();
     expect(adapter.getHubName()).toBeNull();
     expect(onDisconnectSpy).not.toHaveBeenCalled();
-    await expect(adapter.send(encodeSetHubLed(1))).rejects.toThrow(/not connected/i);
+    await expect(adapter.send(encodeSetHubLed('pink'))).rejects.toThrow(/not connected/i);
   });
 
   it('rolls back device listeners and GATT handle on partial connect failure', async () => {
@@ -160,7 +160,7 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
     await adapter.connect();
 
     const p1 = adapter.send(encodeStartSpeed(0x00, 40));
-    const p2 = adapter.send(encodeSetHubLed(2));
+    const p2 = adapter.send(encodeSetHubLed('purple'));
 
     await vi.waitFor(() => {
       expect(events).toEqual(['start-1-cmd-0']);
@@ -194,7 +194,7 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
     const active = adapter.send(encodeStartSpeed(0x00, 30));
     const queuedDrive = adapter.send(encodeStartSpeed(0x00, 80));
     const queuedSteer = adapter.send(encodeGoToAbsolutePosition(0x01, 45, 50));
-    const queuedLed = adapter.send(encodeSetHubLed(5));
+    const queuedLed = adapter.send(encodeSetHubLed('cyan'));
 
     const driveBrake = adapter.send(encodeStartPower(0x00, 127), { priority: 'emergency' });
     const steerCoast = adapter.send(encodeStartPower(0x01, 0), { priority: 'emergency' });
@@ -221,7 +221,7 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
     adapter.onDisconnect(onDisconnect);
 
     const p1 = adapter.send(encodeStartSpeed(0x00, 50), { timeoutMs: 100 });
-    const p2 = adapter.send(encodeSetHubLed(4));
+    const p2 = adapter.send(encodeSetHubLed('light-blue'));
     const p1Assert = expect(p1).rejects.toThrow(/timed out/i);
     const p2Assert = expect(p2).rejects.toThrow(/timed out/i);
 
@@ -275,7 +275,7 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
   it('supports deterministic recording and event simulation in MockHubAdapter', async () => {
     const mock = new MockHubAdapter('hub-test', 'Buggy');
     expect(mock.isConnected()).toBe(false);
-    await expect(mock.send(encodeSetHubLed(1))).rejects.toThrow(/disconnected/i);
+    await expect(mock.send(encodeSetHubLed('pink'))).rejects.toThrow(/disconnected/i);
 
     mock.connectError = new Error('User cancelled');
     await expect(mock.connect()).rejects.toThrow('User cancelled');

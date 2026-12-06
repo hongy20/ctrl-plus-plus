@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { STALL_HOLD_MS } from '../core/constants.ts';
+import type { HubLedColor } from '../core/contracts.ts';
 import { DebugLogger } from '../core/debug-logger.ts';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
 import { VehicleSession } from './vehicle-session.ts';
@@ -84,7 +85,7 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
       canResume: false,
     });
 
-    await expect(session.hub.setLed(5)).rejects.toThrow(/DISCONNECTED/);
+    await expect(session.hub.setLed('cyan')).rejects.toThrow(/DISCONNECTED/);
 
     await connectSession(session, adapter, 85);
     expect(session.debugLog.getEntries()).toEqual([]); // still off
@@ -97,12 +98,15 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
       canSteer: false,
     });
 
-    await session.hub.setLed(5);
-    expect(session.hub.getProfile()?.ledColor).toBe(5);
+    await session.hub.setLed('cyan');
+    expect(session.hub.getProfile()?.ledColor).toBe('cyan');
     expect(Array.from(adapter.sentPackets[adapter.sentPackets.length - 1])).toEqual([
       0x08, 0x00, 0x81, 0x32, 0x11, 0x51, 0x00, 0x05,
     ]);
-    await expect(session.hub.setLed(99 as 1)).rejects.toThrow(/1 and 10/);
+    const sentCountBeforeReject = adapter.sentPackets.length;
+    await expect(session.hub.setLed('magenta' as HubLedColor)).rejects.toThrow(/must be one of/i);
+    await expect(session.hub.setLed(5 as unknown as HubLedColor)).rejects.toThrow(/must be one of/i);
+    expect(adapter.sentPackets.length).toBe(sentCountBeforeReject);
 
     await session.hub.updateParameters('hub-sess-1', { name: 'Crawler' });
     expect(session.hub.getProfile()?.name).toBe('Crawler');
