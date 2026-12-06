@@ -14,13 +14,14 @@ reviews:
   path_instructions:
     - path: "src/**"
       instructions: |
-        Focus exclusively on behavioral compliance with active proposed changes under `openspec/changes/*/specs/**/spec.md` (overlaid onto read-only baseline specs in `openspec/specs/**/spec.md`) and durable constraints in `openspec/config.yaml` (e.g., strictly volatile per-session BLE commands):
-        1. Cross-check changed implementation code against the OpenSpec requirements, scenarios, and state machines. Flag any missing state transitions, wrong formulas/thresholds, layer-boundary violations, or unimplemented edge cases.
-        2. Never suggest editing `openspec/specs/**` directly—main specs are only updated when an OpenSpec change is synced or archived.
-        3. Do NOT comment on code formatting, linting, TypeScript syntax, or line counts—those are already enforced by GitHub Actions CI.
+        First identify the active OpenSpec change(s) under `openspec/changes/` that this PR is implementing (from the PR title, description, branch, and touched change artifacts). Overlay only that applicable change's delta specs (`openspec/changes/<change>/specs/**/spec.md`) onto the read-only baseline specs in `openspec/specs/**/spec.md`, plus durable constraints in `openspec/config.yaml` (e.g., strictly volatile per-session BLE commands):
+        1. Cross-check changed implementation code against the applicable change's requirements, scenarios, and state machines. Flag any missing state transitions, wrong formulas/thresholds, layer-boundary violations, or unimplemented edge cases.
+        2. Treat other unrelated or later-sequenced active proposals under `openspec/changes/` as read-only context for contradiction checks only—do NOT require implementing their features in this PR.
+        3. Never suggest editing `openspec/specs/**` directly—main specs are only updated when an OpenSpec change is synced or archived.
+        4. Do NOT comment on code formatting, linting, TypeScript syntax, or line counts—those are already enforced by GitHub Actions CI.
     - path: "src/**/*.test.*"
       instructions: |
-        Verify that co-located unit tests and integration tests under `src/__integration__/` meaningfully validate the behavioral rules, scenarios, and edge cases defined in active `openspec/changes/` and baseline `openspec/specs/` rather than testing superficial mocks or tautologies.
+        Verify that co-located unit tests and integration tests under `src/__integration__/` meaningfully validate the behavioral rules, scenarios, and edge cases of this PR's applicable `openspec/changes/<change>/` overlaid onto baseline `openspec/specs/` rather than testing superficial mocks or tautologies. Do not require tests for unrelated or later-sequenced proposals.
     - path: "openspec/changes/**"
       instructions: |
-        Review active proposed change artifacts (`proposal.md`, `design.md`, `specs/**/spec.md`, `tasks.md`) before they are synced and archived. Check only for behavioral, architectural, or state-machine contradictions within the change and against read-only baseline `openspec/specs/**/spec.md`. Never suggest editing `openspec/specs/**` directly. Do NOT check line counts or formatting.
+        Review active proposed change artifacts (`proposal.md`, `design.md`, `specs/**/spec.md`, `tasks.md`) before they are synced and archived. Check only for behavioral, architectural, or state-machine contradictions within the change and against read-only baseline `openspec/specs/**/spec.md` (and other active proposals). Never suggest editing `openspec/specs/**` directly. Do NOT check line counts or formatting.
