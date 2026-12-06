@@ -1,3 +1,5 @@
+import type { HubLedColor } from '../core/contracts.ts';
+
 export type DecodedLwpMessage =
   | {
       messageType: 0x01;
@@ -21,6 +23,19 @@ export type DecodedLwpMessage =
       messageType: number;
       raw: Uint8Array;
     };
+
+export const HUB_LED_COLOR_CODES = {
+  pink: 0x01,
+  purple: 0x02,
+  blue: 0x03,
+  'light-blue': 0x04,
+  cyan: 0x05,
+  green: 0x06,
+  yellow: 0x07,
+  orange: 0x08,
+  red: 0x09,
+  white: 0x0a,
+} as const satisfies Record<HubLedColor, number>;
 
 const VOLATILE_HUB_PROPERTY_OPS = new Set([0x02, 0x03, 0x05]);
 const HUB_LED_PORT = 0x32;
@@ -133,8 +148,8 @@ export function encodeGoToAbsolutePosition(
 }
 
 /** Encode volatile Hub RGB LED color command (0x81 on port 0x32, subcommand 0x51). */
-export function encodeSetHubLed(color: number, port = HUB_LED_PORT): Uint8Array {
-  return new Uint8Array([0x08, 0x00, 0x81, port, 0x11, 0x51, 0x00, color]);
+export function encodeSetHubLed(color: HubLedColor, port = HUB_LED_PORT): Uint8Array {
+  return new Uint8Array([0x08, 0x00, 0x81, port, 0x11, 0x51, 0x00, HUB_LED_COLOR_CODES[color]]);
 }
 
 /** Encode StartPower (0x81 / 0x51) with immediate execution startup flag 0x11 (127 = electrical brake). */

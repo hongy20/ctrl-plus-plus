@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { HUB_VOLTAGE_PORT, STALL_HOLD_MS } from '../core/constants.ts';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
+import { DebugLogger } from '../core/debug-logger.ts';
 import { VehicleSession } from '../session/vehicle-session.ts';
 import { BenchApp } from './BenchApp.tsx';
 
@@ -100,8 +101,31 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
 
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('DISCONNECTED');
 
+    const headings = Array.from(container.querySelectorAll('h2')).map((h) => h.textContent?.trim());
+    expect(headings).toEqual(['1. Hub', '2. Hub LED', '3. Calibration', '4. Drive & Safety']);
+
+    const ledSection = Array.from(container.querySelectorAll('section')).find(
+      (sec) => sec.querySelector('h2')?.textContent?.trim() === '2. Hub LED',
+    );
+    expect(ledSection).toBeDefined();
+    const ledButtons = Array.from(ledSection?.querySelectorAll('button') ?? []);
+    expect(ledButtons.map((b) => b.textContent?.trim())).toEqual([
+      'Pink',
+      'Purple',
+      'Blue',
+      'Light Blue',
+      'Cyan',
+      'Green',
+      'Yellow',
+      'Orange',
+      'Red',
+      'White',
+    ]);
+    expect(ledButtons.every((b) => b.querySelector('span[aria-hidden="true"]') !== null)).toBe(true);
+
     // Enable Debug Logging
     const checkbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
     await act(async () => {
       checkbox.click();
     });
@@ -120,10 +144,11 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
 
     // LED update
     await act(async () => {
-      findButton('LED 5').click();
+      findButton('Cyan').click();
       await flushMicrotasks();
     });
-    expect(session.hub.getProfile()?.ledColor).toBe(5);
+    expect(session.hub.getProfile()?.ledColor).toBe('cyan');
+    expect(findButton('Cyan').className).toContain('bg-sky-700');
 
     // Steering calibration
     await act(async () => {
@@ -173,5 +198,44 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       findButton('Clear').click();
     });
     expect(session.debugLog.getEntries()).toEqual([]);
+  });
+
+  it('starts with Debug Log checked when configured like main.tsx, captures connect entries, and stops capturing when unchecked', async () => {
+    const adapter = new MockHubAdapter('hub-bench-default-log', 'Buggy');
+    const session = new VehicleSession(adapter, new DebugLogger({ enabled: true }));
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    const checkbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    expect(session.debugLog.isEnabled()).toBe(true);
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(90));
+      await flushMicrotasks();
+    });
+
+    const connectEntries = session.debugLog.getEntries();
+    expect(connectEntries.some((e) => e.dir === 'cmd' && e.tag === 'hub.connect')).toBe(true);
+    expect(connectEntries.some((e) => e.dir === 'tx')).toBe(true);
+    expect(connectEntries.some((e) => e.dir === 'rx')).toBe(true);
+
+    await act(async () => {
+      checkbox.click();
+    });
+    expect(checkbox.checked).toBe(false);
+    expect(session.debugLog.isEnabled()).toBe(false);
+
+    const countAfterDisable = session.debugLog.getEntries().length;
+    await act(async () => {
+      findButton('Red').click();
+      await flushMicrotasks();
+    });
+    expect(session.hub.getProfile()?.ledColor).toBe('red');
+    expect(session.debugLog.getEntries().length).toBe(countAfterDisable);
   });
 });

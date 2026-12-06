@@ -1,10 +1,23 @@
 import { useEffect, useState } from 'react';
-import { HUB_LED_COLORS } from '../core/contracts.ts';
+import { HUB_LED_COLORS, type HubLedColor } from '../core/contracts.ts';
 import type { VehicleSession } from '../session/vehicle-session.ts';
 
 export interface BenchAppProps {
   session: VehicleSession;
 }
+
+const LED_COLOR_META = {
+  pink: { label: 'Pink', swatchClass: 'bg-pink-400' },
+  purple: { label: 'Purple', swatchClass: 'bg-purple-500' },
+  blue: { label: 'Blue', swatchClass: 'bg-blue-500' },
+  'light-blue': { label: 'Light Blue', swatchClass: 'bg-sky-300' },
+  cyan: { label: 'Cyan', swatchClass: 'bg-cyan-400' },
+  green: { label: 'Green', swatchClass: 'bg-green-500' },
+  yellow: { label: 'Yellow', swatchClass: 'bg-yellow-400' },
+  orange: { label: 'Orange', swatchClass: 'bg-orange-500' },
+  red: { label: 'Red', swatchClass: 'bg-red-500' },
+  white: { label: 'White', swatchClass: 'bg-white' },
+} as const satisfies Record<HubLedColor, { label: string; swatchClass: string }>;
 
 const SPEED_PRESETS = [
   { label: '-50%', ratio: -0.5 },
@@ -124,7 +137,7 @@ export function BenchApp({ session }: BenchAppProps) {
       )}
 
       <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
-        <h2 className="text-sm font-semibold">1. Hub & LED</h2>
+        <h2 className="text-sm font-semibold">1. Hub</h2>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
@@ -143,27 +156,38 @@ export function BenchApp({ session }: BenchAppProps) {
             Disconnect
           </button>
         </div>
+      </section>
+
+      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+        <h2 className="text-sm font-semibold">2. Hub LED</h2>
         <div className="flex flex-wrap gap-1.5">
-          {HUB_LED_COLORS.map((color) => (
-            <button
-              key={color}
-              type="button"
-              disabled={!caps.canSetLed}
-              onClick={() => void runAction(`LED ${color}`, () => session.hub.setLed(color))}
-              className={`rounded border px-2 py-1 text-xs disabled:opacity-40 ${
-                profile?.ledColor === color
-                  ? 'border-sky-400 bg-sky-700 font-bold'
-                  : 'border-slate-600 bg-slate-700'
-              }`}
-            >
-              LED {color}
-            </button>
-          ))}
+          {HUB_LED_COLORS.map((color) => {
+            const meta = LED_COLOR_META[color];
+            return (
+              <button
+                key={color}
+                type="button"
+                disabled={!caps.canSetLed}
+                onClick={() => void runAction(`LED ${meta.label}`, () => session.hub.setLed(color))}
+                className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs disabled:opacity-40 ${
+                  profile?.ledColor === color
+                    ? 'border-sky-400 bg-sky-700 font-bold'
+                    : 'border-slate-600 bg-slate-700'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-2.5 w-2.5 rounded-full border border-slate-900/50 ${meta.swatchClass}`}
+                />
+                <span>{meta.label}</span>
+              </button>
+            );
+          })}
         </div>
       </section>
 
       <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
-        <h2 className="text-sm font-semibold">2. Calibration</h2>
+        <h2 className="text-sm font-semibold">3. Calibration</h2>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
@@ -229,7 +253,7 @@ export function BenchApp({ session }: BenchAppProps) {
       </section>
 
       <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
-        <h2 className="text-sm font-semibold">3. Drive & Safety</h2>
+        <h2 className="text-sm font-semibold">4. Drive & Safety</h2>
         <div className="flex flex-wrap gap-1.5">
           {SPEED_PRESETS.map((preset) => (
             <button

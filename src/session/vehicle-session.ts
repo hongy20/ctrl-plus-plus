@@ -332,11 +332,10 @@ export class VehicleSession {
       throw new Error('Cannot set Hub LED while disconnected.');
     }
     if (
-      typeof color !== 'number' ||
-      !Number.isInteger(color) ||
-      !HUB_LED_COLORS.includes(color)
+      typeof color !== 'string' ||
+      !(HUB_LED_COLORS as readonly string[]).includes(color)
     ) {
-      throw new Error('Invalid Hub LED color: must be an integer between 1 and 10.');
+      throw new Error(`Invalid Hub LED color: must be one of ${HUB_LED_COLORS.join(', ')}.`);
     }
 
     await this.adapter.send(encodeSetHubLed(color), {

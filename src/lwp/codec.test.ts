@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { HUB_LED_COLORS } from '../core/contracts.ts';
 import {
+  HUB_LED_COLOR_CODES,
   decodeLwpMessage,
   encodeGoToAbsolutePosition,
   encodeHubProperty,
@@ -46,9 +48,13 @@ describe('LWP v3 Codec (src/lwp/codec.ts)', () => {
       0x0e, 0x00, 0x81, 0x01, 0x11, 0x0d, 0xf6, 0xff, 0xff, 0xff, 30, 40, 127, 0x00,
     ]);
 
-    expect(Array.from(encodeSetHubLed(3))).toEqual([
+    expect(Array.from(encodeSetHubLed('blue'))).toEqual([
       0x08, 0x00, 0x81, 0x32, 0x11, 0x51, 0x00, 0x03,
     ]);
+    for (const color of HUB_LED_COLORS) {
+      expect(HUB_LED_COLORS.indexOf(color) + 1).toBe(HUB_LED_COLOR_CODES[color]);
+      expect(encodeSetHubLed(color)[7]).toBe(HUB_LED_COLOR_CODES[color]);
+    }
     // SetAccTime(0x00, 600ms) -> 600 = 0x0258 LE = [0x58, 0x02]
     expect(Array.from(encodeSetAccTime(0x00, 600))).toEqual([
       0x09, 0x00, 0x81, 0x00, 0x11, 0x05, 0x58, 0x02, 0x00,
@@ -71,7 +77,7 @@ describe('LWP v3 Codec (src/lwp/codec.ts)', () => {
     expect(isMotorOutputPacket(encodeStartPower(0x00, 127))).toBe(true);
     expect(isMotorOutputPacket(encodeStartPower(0x01, 0))).toBe(true);
 
-    expect(isMotorOutputPacket(encodeSetHubLed(5))).toBe(false);
+    expect(isMotorOutputPacket(encodeSetHubLed('cyan'))).toBe(false);
     expect(isMotorOutputPacket(encodeSetAccTime(0x00, 600))).toBe(false);
     expect(isMotorOutputPacket(encodeSetDecTime(0x00, 600))).toBe(false);
     expect(isMotorOutputPacket(encodeHubProperty(0x06, 0x05))).toBe(false);
