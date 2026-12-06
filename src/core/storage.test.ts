@@ -58,7 +58,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(seeded.name).toBe('Buggy Hub');
     expect(HUB_LED_COLORS).toContain(seeded.ledColor);
     expect(seeded.tireDiameterMm).toBe(71.6);
-    expect(seeded.steeringClampRatio).toBe(0.9);
+    expect(seeded.steeringClampRatio).toBe(0.75);
     expect(seeded.defaultBrakeIntensity).toBe(0.6);
     expect(seeded.calibration).toEqual({
       leftLimit: null,
@@ -215,7 +215,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     const switched = await updateHubParameters('hub-1', { legoSetId: 'other-set' });
     expect(switched.legoSetId).toBe('other-set');
     expect(switched.tireDiameterMm).toBe(71.6);
-    expect(switched.steeringClampRatio).toBe(0.9);
+    expect(switched.steeringClampRatio).toBe(0.75);
     expect(switched.defaultBrakeIntensity).toBe(0.6);
     expect(switched.calibration).toEqual({
       leftLimit: null,

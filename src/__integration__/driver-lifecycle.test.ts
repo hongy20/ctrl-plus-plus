@@ -432,4 +432,89 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     );
     expect(Array.from(ledPacket ?? [])).toEqual([0x08, 0x00, 0x81, 0x32, 0x11, 0x51, 0x00, 0x09]);
   });
+
+  it('completes steering calibration promptly despite +-1 deg mechanical stop chatter from 42124 trace', async () => {
+    const adapter = new MockHubAdapter('42124-steer-chatter', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 100);
+
+    const startSpeedPackets = () =>
+      adapter.sentPackets.filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x07);
+
+    adapter.clearSentPackets();
+    const calPromise = session.calibration.runSteering();
+    await flushMicrotasks();
+    expect(startSpeedPackets().length).toBe(1);
+
+    // Recorded Pass 1 approach to left hard stop at -33 deg
+    const pass1Approach: Array<[number, number]> = [
+      [166, -1],
+      [30, -13],
+      [60, -28],
+      [45, -33],
+    ];
+    for (const [dt, angle] of pass1Approach) {
+      await vi.advanceTimersByTimeAsync(dt);
+      adapter.emitMessage(encodePosPacket(0x01, angle));
+    }
+    const stopReachedAt = Date.now();
+
+    // Recorded +-1 deg chatter (-32 <-> -33) at the left stop; must transition to Pass 2 within STALL_HOLD_MS + 50ms
+    const pass1Chatter: Array<[number, number]> = [
+      [45, -32],
+      [60, -33],
+      [60, -32],
+      [30, -33],
+      [90, -32],
+    ];
+    for (const [dt, angle] of pass1Chatter) {
+      if (startSpeedPackets().length >= 2) {
+        break;
+      }
+      await vi.advanceTimersByTimeAsync(dt);
+      if (startSpeedPackets().length >= 2) {
+        break;
+      }
+      adapter.emitMessage(encodePosPacket(0x01, angle));
+    }
+
+    expect(startSpeedPackets().length).toBe(2);
+    expect(Date.now() - stopReachedAt).toBeLessThanOrEqual(STALL_HOLD_MS + 50);
+
+    // Recorded Pass 2 progression to right hard stop at +40 deg
+    const pass2Frames: Array<[number, number]> = [
+      [45, -32],
+      [60, -24],
+      [90, -13],
+      [60, 0],
+      [45, 17],
+      [105, 40],
+    ];
+    for (const [dt, angle] of pass2Frames) {
+      await vi.advanceTimersByTimeAsync(dt);
+      adapter.emitMessage(encodePosPacket(0x01, angle));
+    }
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS + 25);
+
+    const profile = await calPromise;
+    expect(session.getState()).toBe('READY');
+    expect(session.drive.isSteeringReady()).toBe(true);
+    expect(profile.calibration).toEqual({
+      leftLimit: -33,
+      rightLimit: 40,
+      centerPos: 4,
+      kCal: 1.0,
+    });
+
+    // Runtime steering uses 0.75 clamp ratio and endState = 127 (BRAKE)
+    adapter.clearSentPackets();
+    await session.drive.setSteering(-1);
+    await session.drive.setSteering(1);
+    const steerCmds = adapter.sentPackets.filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d);
+    expect(steerCmds.length).toBe(2);
+    expect(new DataView(steerCmds[0].buffer).getInt32(6, true)).toBe(-24);
+    expect(steerCmds[0][12]).toBe(127);
+    expect(new DataView(steerCmds[1].buffer).getInt32(6, true)).toBe(31);
+    expect(steerCmds[1][12]).toBe(127);
+  });
 });

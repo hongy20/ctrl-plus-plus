@@ -37,7 +37,7 @@ export const DRIVE_ACC_TIME_MS = 2000;
 export const DRIVE_DEC_TIME_MS = 2000;
 export const STEER_SPEED = 12;
 export const STEER_MAX_POWER = 75;
-export const STEER_END_STATE = 126;
+export const STEER_END_STATE = 127;
 export const LWP_USE_PROFILE_BOTH = 0x03;
 
 // Drive Cockpit UI Constants

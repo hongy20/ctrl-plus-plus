@@ -382,4 +382,118 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(1500);
     expect(await second).toEqual({ completed: true });
   });
+
+  it('detects steering stall despite +-1 deg encoder chatter with noisy velocity', async () => {
+    await getOrCreateHubProfile('hub-chatter-steer', 'Buggy');
+    const sent: Uint8Array[] = [];
+    let currentSteer: MotorTelemetry | null = null;
+    const listeners = new Set<(portId: number, tel: MotorTelemetry) => void>();
+    const abortRegistry = new AbortRegistry();
+
+    const emitSteer = (angleDeg: number, speedDegPerSec: number) => {
+      currentSteer = { portId: 0x01, angleDeg, speedDegPerSec, updatedAt: Date.now() };
+      for (const listener of listeners) {
+        listener(0x01, currentSteer);
+      }
+    };
+
+    const calPromise = runSteeringCalibrationFlow({
+      hubId: 'hub-chatter-steer',
+      steerPort: 0x01,
+      steerPolarity: 1,
+      send: async (pkt) => {
+        sent.push(pkt);
+      },
+      getPortTelemetry: () => currentSteer,
+      subscribeTelemetry: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+      registerAbort: (c) => abortRegistry.register(c),
+      onCommitted: () => undefined,
+    });
+
+    await Promise.resolve();
+    // Approach left hard stop at -33
+    emitSteer(-1, -60);
+    await vi.advanceTimersByTimeAsync(45);
+    emitSteer(-18, -180);
+    await vi.advanceTimersByTimeAsync(45);
+    emitSteer(-33, -120);
+    const stopHitAt = Date.now();
+
+    // Chatter -32 <-> -33 every 45ms with +-22 deg/s noisy velocity; must settle within STALL_HOLD_MS + 50ms
+    const chatterAngles = [-32, -33, -32, -33];
+    for (const angle of chatterAngles) {
+      await vi.advanceTimersByTimeAsync(45);
+      emitSteer(angle, angle === -32 ? 22 : -22);
+    }
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS - 180 + 30);
+
+    expect(sent.length).toBe(2);
+    expect(Date.now() - stopHitAt).toBeLessThanOrEqual(STALL_HOLD_MS + 50);
+
+    // Pass 2 reaches +40 cleanly
+    await Promise.resolve();
+    emitSteer(40, 0);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS + 25);
+
+    const saved = await calPromise;
+    expect(saved.calibration).toEqual({
+      leftLimit: -33,
+      rightLimit: 40,
+      centerPos: 4,
+      kCal: 1.0,
+    });
+  });
+
+  it('aborts speed calibration on drive stall despite +-1 deg encoder chatter', async () => {
+    await getOrCreateHubProfile('hub-chatter-speed', 'Buggy');
+    const session = new SpeedCalibrationSession();
+    const abortRegistry = new AbortRegistry();
+    const sent: Uint8Array[] = [];
+    let currentDrive: MotorTelemetry | null = null;
+    const listeners = new Set<(portId: number, tel: MotorTelemetry) => void>();
+
+    const emitDrive = (angleDeg: number, speedDegPerSec: number) => {
+      currentDrive = { portId: 0x00, angleDeg, speedDegPerSec, updatedAt: Date.now() };
+      for (const listener of listeners) {
+        listener(0x00, currentDrive);
+      }
+    };
+
+    const runPromise = session.start({
+      hubId: 'hub-chatter-speed',
+      drivePort: 0x00,
+      drivePolarity: -1,
+      tireDiameterMm: 71.6,
+      driveGearRatio: 28 / 12,
+      send: async (p) => {
+        sent.push(p);
+      },
+      getPortTelemetry: () => currentDrive,
+      subscribeTelemetry: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+      registerAbort: (c) => abortRegistry.register(c),
+    });
+
+    const stallAssert = expect(runPromise).rejects.toThrow(/stall/i);
+    await Promise.resolve();
+    emitDrive(-10, -100);
+    const stallStartAt = Date.now();
+
+    for (let step = 0; step < 8; step += 1) {
+      await vi.advanceTimersByTimeAsync(45);
+      if (sent.length >= 2) {
+        break;
+      }
+      emitDrive(step % 2 === 0 ? -11 : -10, step % 2 === 0 ? -22 : 22);
+    }
+
+    await stallAssert;
+    expect(Date.now() - stallStartAt).toBeLessThanOrEqual(STALL_HOLD_MS + 50);
+    expect(Array.from(sent[sent.length - 1])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127]);
+  });
 });
