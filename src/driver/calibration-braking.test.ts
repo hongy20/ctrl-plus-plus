@@ -496,4 +496,58 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(Date.now() - stallStartAt).toBeLessThanOrEqual(STALL_HOLD_MS + 50);
     expect(Array.from(sent[sent.length - 1])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127]);
   });
+
+  it('snaps partial brake targets below HOLD_BRAKE_SPEED_MPS cleanly to full stop', async () => {
+    const controller = new BrakeController();
+    let liveSpeed = 0.065;
+    let commandedSpeed = 0.065;
+    const speeds: number[] = [];
+    let holdCount = 0;
+    let stoppedCount = 0;
+
+    const ctx = {
+      defaultBrakeIntensity: 0.6,
+      getLiveSpeedMps: () => liveSpeed,
+      getCommandedSpeedMps: () => commandedSpeed,
+      sendDriveSpeed: async (mps: number) => {
+        speeds.push(mps);
+        liveSpeed = mps;
+        commandedSpeed = mps;
+      },
+      sendBrakeHold: async () => {
+        holdCount += 1;
+        liveSpeed = 0;
+        commandedSpeed = 0;
+      },
+      onStopped: () => {
+        stoppedCount += 1;
+      },
+    };
+
+    // Forward target below HOLD_BRAKE_SPEED_MPS (0.05 m/s) triggers full stop without sub-threshold crawl
+    const fwdStop = controller.brake(0.6, 0.032, ctx);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await fwdStop).toEqual({ completed: true });
+    expect(holdCount).toBe(1);
+    expect(stoppedCount).toBe(1);
+    expect(speeds).toEqual([]);
+
+    // Reverse target below HOLD_BRAKE_SPEED_MPS ramps cleanly then engages full stop
+    liveSpeed = -0.09;
+    commandedSpeed = -0.09;
+    const revStop = controller.brake(0.6, -0.032, ctx);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await revStop).toEqual({ completed: true });
+    expect(holdCount).toBe(2);
+    expect(stoppedCount).toBe(2);
+    expect(speeds).toEqual([-0.066]);
+
+    // Already below HOLD_BRAKE_SPEED_MPS engages hold immediately without waiting for interval ticks
+    liveSpeed = 0.04;
+    commandedSpeed = 0.065;
+    const immediateStop = await controller.brake(0.6, 0.02, ctx);
+    expect(immediateStop).toEqual({ completed: true });
+    expect(holdCount).toBe(3);
+    expect(stoppedCount).toBe(3);
+  });
 });

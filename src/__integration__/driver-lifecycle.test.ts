@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   BRAKE_TICK_HZ,
+  HOLD_BRAKE_SPEED_MPS,
   STALL_HOLD_MS,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
@@ -516,5 +517,65 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(steerCmds[0][12]).toBe(127);
     expect(new DataView(steerCmds[1].buffer).getInt32(6, true)).toBe(31);
     expect(steerCmds[1][12]).toBe(127);
+  });
+
+  it('smoothly steps 42124 partial braking without command cliffs, duplicate speeds, or low-speed crawl stall', async () => {
+    const adapter = new MockHubAdapter('42124-smooth-brake', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 100);
+
+    // 1. Speed -50% at 250 RPM (~0.20 m/s, ~+755 deg/s on port 0)
+    await session.drive.setSpeed(-session.drive.getMaxSpeedMps() * 0.5);
+    let driveAngle = 0;
+    const feedSteadyDrive = async (deltaDegPer45ms: number, frames = 14) => {
+      for (let i = 0; i < frames; i += 1) {
+        await vi.advanceTimersByTimeAsync(45);
+        driveAngle += deltaDegPer45ms;
+        adapter.emitMessage(encodePosPacket(0x00, driveAngle));
+      }
+    };
+    await feedSteadyDrive(34);
+    expect(session.drive.getCurrentSpeedMps()).toBeCloseTo(-0.202, 2);
+
+    const runPartialBrakeStep = async (expectedRemainingTicks: number) => {
+      adapter.clearSentPackets();
+      const target = session.drive.getCurrentSpeedMps() * 0.5;
+      const promise = session.drive.brake(undefined, target);
+      for (let tick = 0; tick < expectedRemainingTicks; tick += 1) {
+        await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
+      }
+      expect(await promise).toEqual({ completed: true });
+      const speedCmds = adapter.sentPackets
+        .filter((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07)
+        .map((p) => new DataView(p.buffer).getInt8(6));
+      for (let i = 1; i < speedCmds.length; i += 1) {
+        expect(speedCmds[i]).not.toBe(speedCmds[i - 1]);
+      }
+      return { speedCmds, hasHold: adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127) };
+    };
+
+    // 2. Partial Brake #1 (~-0.202 -> ~-0.101 m/s): first tick is ~44% (not a sudden cliff to 28%), ends ~25%
+    const step1 = await runPartialBrakeStep(6);
+    expect(step1.hasHold).toBe(false);
+    expect(step1.speedCmds[0]).toBeGreaterThanOrEqual(40);
+    expect(step1.speedCmds[0]).toBeLessThanOrEqual(46);
+    expect(step1.speedCmds[step1.speedCmds.length - 1]).toBe(25);
+    expect(session.getState()).toBe('DRIVING');
+
+    // 3. Partial Brake #2 (~-0.107 -> ~-0.0535 m/s >= HOLD_BRAKE_SPEED_MPS): ends cleanly ~13%
+    await feedSteadyDrive(18);
+    const step2 = await runPartialBrakeStep(4);
+    expect(step2.hasHold).toBe(false);
+    expect(step2.speedCmds[step2.speedCmds.length - 1]).toBeGreaterThanOrEqual(12);
+    expect(session.getState()).toBe('DRIVING');
+
+    // 4. Partial Brake #3 (~-0.065 -> ~-0.033 m/s < HOLD_BRAKE_SPEED_MPS): snaps to electrical brake 127 + READY
+    await feedSteadyDrive(11);
+    const currentBeforeFinal = session.drive.getCurrentSpeedMps();
+    expect(Math.abs(currentBeforeFinal * 0.5)).toBeLessThan(HOLD_BRAKE_SPEED_MPS);
+    const step3 = await runPartialBrakeStep(3);
+    expect(step3.hasHold).toBe(true);
+    expect(step3.speedCmds).toEqual([]);
+    expect(session.getState()).toBe('READY');
   });
 });
