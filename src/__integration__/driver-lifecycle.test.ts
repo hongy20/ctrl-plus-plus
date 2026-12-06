@@ -13,6 +13,7 @@ import {
 import { computeSpeedCalTargetDeg } from '../driver/telemetry.ts';
 import { decodeLwpMessage } from '../lwp/codec.ts';
 import { VehicleSession } from '../session/vehicle-session.ts';
+import { installMobileLifecycleGuards } from '../lifecycle/mobile-guards.ts';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
 import { replayRxTrace } from '../__testing__/trace-replay.ts';
 
@@ -577,5 +578,81 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(step3.hasHold).toBe(true);
     expect(step3.speedCmds).toEqual([]);
     expect(session.getState()).toBe('READY');
+  });
+
+  it('latches EMERGENCY_STOP on hidden while preserving BLE & steering cal, then disconnects on pagehide', async () => {
+    const adapter = new MockHubAdapter('hub-lifecycle-guard', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 85);
+
+    const steerCal = session.calibration.runSteering();
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, -90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await steerCal;
+    expect(session.drive.isSteeringReady()).toBe(true);
+
+    class IntegrationDocument extends EventTarget {
+      visibilityState: DocumentVisibilityState = 'visible';
+      setVisibility(state: DocumentVisibilityState) {
+        this.visibilityState = state;
+        this.dispatchEvent(new Event('visibilitychange'));
+      }
+    }
+    const doc = new IntegrationDocument();
+    const win = new EventTarget();
+    const cleanup = installMobileLifecycleGuards(session, { document: doc, window: win });
+
+    try {
+      // 1. Driving -> tab hidden latches EMERGENCY_STOP with brake & steer coast, keeps BLE connected
+      await session.drive.setSpeed(-session.drive.getMaxSpeedMps() * 0.5);
+      expect(session.getState()).toBe('DRIVING');
+      adapter.clearSentPackets();
+
+      doc.setVisibility('hidden');
+      await flushMicrotasks();
+
+      expect(session.getState()).toBe('EMERGENCY_STOP');
+      expect(adapter.isConnected()).toBe(true);
+      expect(session.drive.isSteeringReady()).toBe(true);
+      expect(
+        adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127),
+      ).toBe(true);
+      expect(
+        adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x51 && p[7] === 0),
+      ).toBe(true);
+
+      // 2. Return -> explicit Resume returns to READY with steering still calibrated
+      doc.setVisibility('visible');
+      await session.drive.resetEmergencyStop();
+      expect(session.getState()).toBe('READY');
+      expect(session.drive.isSteeringReady()).toBe(true);
+
+      // 3. Switching tab while READY also latches EMERGENCY_STOP
+      doc.setVisibility('hidden');
+      await flushMicrotasks();
+      expect(session.getState()).toBe('EMERGENCY_STOP');
+      expect(adapter.isConnected()).toBe(true);
+
+      // 4. Resume, drive again, then pagehide flushes stop packets before disconnecting BLE
+      doc.setVisibility('visible');
+      await session.drive.resetEmergencyStop();
+      await session.drive.setSpeed(session.drive.getMaxSpeedMps() * 0.3);
+      adapter.clearSentPackets();
+
+      win.dispatchEvent(new Event('pagehide'));
+      await flushMicrotasks();
+
+      expect(
+        adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127),
+      ).toBe(true);
+      expect(adapter.isConnected()).toBe(false);
+      expect(session.getState()).toBe('DISCONNECTED');
+    } finally {
+      cleanup();
+    }
   });
 });

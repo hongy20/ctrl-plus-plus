@@ -2,7 +2,7 @@
 
 ## 1. Mobile Lifecycle & Shared Session Hooks
 
-- [ ] 1.1 Implement `src/lifecycle/mobile-guards.ts` for Screen Wake Lock acquisition/re-acquisition on `visibilitychange` and background/pagehide fail-safe: invoke `session.drive.emergencyStop()` immediately, then call `session.hub.disconnect()` once the stop settles, rejects, or exceeds `LIFECYCLE_STOP_TIMEOUT_MS` (`1500` ms). Add co-located `src/lifecycle/mobile-guards.test.ts`.
+- [x] 1.1 Implement `src/lifecycle/mobile-guards.ts` (and wire into `BenchApp`) for Screen Wake Lock acquisition/re-acquisition on `visibilitychange`, background `'hidden'` E-STOP (`session.drive.emergencyStop()` for `READY`/`DRIVING`/`CALIBRATING` while keeping BLE connected), and `pagehide` fail-safe (awaiting any in-flight stop or invoking `emergencyStop()`, then calling `session.hub.disconnect()` once it settles, rejects, or exceeds `LIFECYCLE_STOP_TIMEOUT_MS` = `1500` ms). Add co-located `src/lifecycle/mobile-guards.test.ts`.
 - [ ] 1.2 Implement `src/hooks/use-vehicle-session.ts` (session state & capability subscription, throttled speed `m/s` and Hub temperature `°C` readouts, command coalescing utility) and `src/hooks/use-tilt-control.ts` (permission request, baseline capture, portrait/landscape axis mapping, deadzone normalization), plus co-located `src/hooks/use-vehicle-session.test.ts` and `src/hooks/use-tilt-control.test.ts`.
 
 ## 2. Reusable Shell & Touch Components

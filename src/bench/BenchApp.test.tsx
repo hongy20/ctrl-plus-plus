@@ -238,4 +238,58 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(session.hub.getProfile()?.ledColor).toBe('red');
     expect(session.debugLog.getEntries().length).toBe(countAfterDisable);
   });
+
+  it('latches EMERGENCY_STOP on tab switch (hidden) while keeping BLE connected until Resume', async () => {
+    const adapter = new MockHubAdapter('hub-bench-visibility', 'Buggy');
+    const session = new VehicleSession(adapter);
+    let visibility: DocumentVisibilityState = 'visible';
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    });
+
+    try {
+      await act(async () => {
+        root.render(<BenchApp session={session} />);
+      });
+
+      await act(async () => {
+        findButton('Connect').click();
+        await flushMicrotasks();
+        adapter.emitMessage(encodeBatteryPacket(85));
+        await flushMicrotasks();
+      });
+
+      await act(async () => {
+        findButton('Speed +30%').click();
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('DRIVING');
+
+      await act(async () => {
+        visibility = 'hidden';
+        document.dispatchEvent(new Event('visibilitychange'));
+        await flushMicrotasks();
+      });
+
+      expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('EMERGENCY_STOP');
+      expect(adapter.isConnected()).toBe(true);
+      expect(findButton('Resume').disabled).toBe(false);
+
+      await act(async () => {
+        visibility = 'visible';
+        document.dispatchEvent(new Event('visibilitychange'));
+        findButton('Resume').click();
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'visibilityState', originalDescriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
+  });
 });

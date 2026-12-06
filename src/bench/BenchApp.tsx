@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { HUB_LED_COLORS, type HubLedColor } from '../core/contracts.ts';
+import { installMobileLifecycleGuards } from '../lifecycle/mobile-guards.ts';
 import type { VehicleSession } from '../session/vehicle-session.ts';
 
 export interface BenchAppProps {
@@ -46,7 +47,9 @@ export function BenchApp({ session }: BenchAppProps) {
     const bump = () => setTick((n) => n + 1);
     const unsubSession = session.subscribe(bump);
     const unsubLog = session.debugLog.subscribe(bump);
+    const uninstallLifecycleGuards = installMobileLifecycleGuards(session);
     return () => {
+      uninstallLifecycleGuards();
       unsubSession();
       unsubLog();
     };
