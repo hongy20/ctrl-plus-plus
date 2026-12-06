@@ -18,7 +18,7 @@
 ## 4. Verification
 
 - [x] 4.1 Run `npm run lint && npm test && npm run build`; verify zero lint/type errors, all tests pass, and coverage stays ≥ 80%.
-- [ ] 4.2 Bench-check on physical `42124`: debug log is ON at page load, each named LED button lights the Hub in the matching color, and a previously stored hub reconnects with its calibration intact.
+- [x] 4.2 Bench-check on physical `42124`: debug log is ON at page load, each named LED button lights the Hub in the matching color, and a previously stored hub reconnects with its calibration intact.
 
 ## Workflow follow-up
 
