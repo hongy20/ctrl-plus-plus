@@ -35,7 +35,7 @@ describe('Vehicle Catalog (src/core/catalog.ts)', () => {
       stockTireDiameterMm: 71.6,
       driveGearRatio: 28 / 12,
       motorMaxRpm: 380,
-      defaultSteeringClampRatio: 0.9,
+      defaultSteeringClampRatio: 0.75,
       defaultBrakeIntensity: 0.6,
     });
   });

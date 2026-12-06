@@ -201,15 +201,16 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(driver.isSteeringReady()).toBe(true);
     expect(driver.getHubProfile()?.calibration.centerPos).toBe(-10);
 
-    // setSteering maps with steeringClampRatio (0.9), STEER_SPEED/STEER_MAX_POWER, STEER_END_STATE, and useProfile = 0
+    // setSteering maps with steeringClampRatio (0.75), STEER_SPEED/STEER_MAX_POWER, STEER_END_STATE (127), and useProfile = 0
     await driver.setSteering(1.0);
     const steerPacket = adapter.sentPackets[adapter.sentPackets.length - 1];
     const steerDecoded = decodeLwpMessage(steerPacket);
     expect(steerDecoded.messageType).toBe(0x81);
     const steerView = new DataView(steerPacket.buffer);
-    expect(steerView.getInt32(6, true)).toBe(80);
+    expect(steerView.getInt32(6, true)).toBe(65);
     expect(steerPacket[10]).toBe(STEER_SPEED);
     expect(steerPacket[11]).toBe(STEER_MAX_POWER);
+    expect(STEER_END_STATE).toBe(127);
     expect(steerPacket[12]).toBe(STEER_END_STATE);
     expect(steerPacket[13]).toBe(0);
 

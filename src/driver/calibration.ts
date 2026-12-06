@@ -23,6 +23,40 @@ import {
 import { computeSpeedCalTargetDeg, computeTheoreticalMeters } from './telemetry.ts';
 
 const STALL_POLL_INTERVAL_MS = 25;
+const STALL_MOTION_MIN_DEG = 2;
+
+class StallTracker {
+  private anchorAngle: number | null = null;
+  private lastMotionAt: number;
+  private stallSinceMs: number | null = null;
+
+  constructor(startAt: number) {
+    this.lastMotionAt = startAt;
+  }
+
+  evaluate(tel: MotorTelemetry, now: number): boolean {
+    if (this.anchorAngle === null) {
+      this.anchorAngle = tel.angleDeg;
+      this.lastMotionAt = now;
+    } else if (Math.abs(tel.angleDeg - this.anchorAngle) >= STALL_MOTION_MIN_DEG) {
+      this.anchorAngle = tel.angleDeg;
+      this.lastMotionAt = now;
+      this.stallSinceMs = null;
+    }
+
+    if (now - this.lastMotionAt >= STALL_HOLD_MS) {
+      return true;
+    }
+
+    if (Math.abs(tel.speedDegPerSec) < STALL_SPEED_DEG_S) {
+      this.stallSinceMs ??= now;
+      return now - this.stallSinceMs >= STALL_HOLD_MS;
+    }
+
+    this.stallSinceMs = null;
+    return false;
+  }
+}
 
 export interface SteeringCalibrationContext {
   hubId: string;
@@ -85,9 +119,7 @@ export async function runSteeringCalibrationFlow(
 
     return new Promise<number>((resolve, reject) => {
       let settled = false;
-      let stallSinceMs: number | null = null;
-      let lastAngle: number | null = null;
-      let lastMotionAt = passStartAt;
+      const stallTracker = new StallTracker(passStartAt);
 
       const cleanup = () => {
         clearInterval(pollTimer);
@@ -121,22 +153,8 @@ export async function runSteeringCalibrationFlow(
         if (settled || tel.updatedAt < passStartAt) {
           return;
         }
-        if (lastAngle === null) {
-          lastAngle = tel.angleDeg;
-          lastMotionAt = now;
-        } else if (tel.angleDeg !== lastAngle) {
-          lastAngle = tel.angleDeg;
-          lastMotionAt = now;
-          stallSinceMs = null;
-        }
-
-        if (Math.abs(tel.speedDegPerSec) < STALL_SPEED_DEG_S || now - lastMotionAt >= STALL_HOLD_MS) {
-          stallSinceMs ??= now - lastMotionAt >= STALL_HOLD_MS ? lastMotionAt : now;
-          if (now - stallSinceMs >= STALL_HOLD_MS) {
-            finishStop(tel.angleDeg);
-          }
-        } else {
-          stallSinceMs = null;
+        if (stallTracker.evaluate(tel, now)) {
+          finishStop(tel.angleDeg);
         }
       };
 
@@ -270,9 +288,7 @@ export class SpeedCalibrationSession {
 
       await new Promise<void>((resolve, reject) => {
         let settled = false;
-        let stallSinceMs: number | null = null;
-        let lastAngle: number | null = null;
-        let lastMotionAt = runStartAt;
+        const stallTracker = new StallTracker(runStartAt);
 
         const cleanup = () => {
           clearInterval(pollTimer);
@@ -318,26 +334,9 @@ export class SpeedCalibrationSession {
             return;
           }
 
-          if (lastAngle === null) {
-            lastAngle = tel.angleDeg;
-            lastMotionAt = now;
-          } else if (tel.angleDeg !== lastAngle) {
-            lastAngle = tel.angleDeg;
-            lastMotionAt = now;
-            stallSinceMs = null;
-          }
-
-          if (
-            Math.abs(tel.speedDegPerSec) < STALL_SPEED_DEG_S ||
-            now - lastMotionAt >= STALL_HOLD_MS
-          ) {
-            stallSinceMs ??= now - lastMotionAt >= STALL_HOLD_MS ? lastMotionAt : now;
-            if (now - stallSinceMs >= STALL_HOLD_MS) {
-              void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
-              abortRun(new Error('Speed calibration aborted due to drive motor stall.'));
-            }
-          } else {
-            stallSinceMs = null;
+          if (stallTracker.evaluate(tel, now)) {
+            void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+            abortRun(new Error('Speed calibration aborted due to drive motor stall.'));
           }
         };
 
