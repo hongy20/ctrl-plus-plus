@@ -436,7 +436,7 @@ describe('installMobileLifecycleGuards (src/lifecycle/mobile-guards.ts)', () => 
       cleanup();
     });
 
-    it('clears hung activeStop after pagehide timeout and prevents disposed pagehide from disconnecting', async () => {
+    it('allows a fresh emergency stop after a pagehide timeout', async () => {
       const doc = new MockDocument('visible');
       const win = new MockWindow();
       const neverSettling = createDeferred();
@@ -458,18 +458,37 @@ describe('installMobileLifecycleGuards (src/lifecycle/mobile-guards.ts)', () => 
       await flushMicrotasks();
       expect(emergencyStop).toHaveBeenCalledTimes(2);
       cleanup();
-
-      // New guard where cleanup() runs while pagehide stop is pending must not disconnect afterward.
-      const pendingStop = createDeferred();
-      emergencyStop.mockImplementationOnce(() => pendingStop.promise);
-      setState('DRIVING');
-      const cleanup2 = installMobileLifecycleGuards(session, { document: doc, window: win, navigator: {} });
-      win.triggerPageHide();
-      await flushMicrotasks();
-      cleanup2();
-      await vi.advanceTimersByTimeAsync(LIFECYCLE_STOP_TIMEOUT_MS);
-      await flushMicrotasks();
-      expect(disconnect).toHaveBeenCalledTimes(1);
     });
+
+    it.each(['settles', 'rejects', 'times out'] as const)(
+      'disconnects after cleanup when an accepted pagehide stop %s',
+      async (outcome) => {
+        const doc = new MockDocument('visible');
+        const win = new MockWindow();
+        const pendingStop = createDeferred();
+        const { session, emergencyStop, disconnect } = createMockSession('DRIVING');
+        emergencyStop.mockReturnValueOnce(pendingStop.promise);
+
+        const cleanup = installMobileLifecycleGuards(session, { document: doc, window: win, navigator: {} });
+        win.triggerPageHide();
+        cleanup();
+        await vi.advanceTimersByTimeAsync(LIFECYCLE_STOP_TIMEOUT_MS - 1);
+        expect(emergencyStop).toHaveBeenCalledTimes(1);
+        expect(disconnect).not.toHaveBeenCalled();
+
+        if (outcome === 'times out') {
+          await vi.advanceTimersByTimeAsync(1);
+        } else {
+          if (outcome === 'settles') {
+            pendingStop.resolve();
+          } else {
+            pendingStop.reject(new Error('Stop failed'));
+          }
+          await flushMicrotasks();
+        }
+
+        expect(disconnect).toHaveBeenCalledTimes(1);
+      },
+    );
   });
 });

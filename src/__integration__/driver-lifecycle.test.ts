@@ -644,6 +644,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       adapter.clearSentPackets();
 
       win.dispatchEvent(new Event('pagehide'));
+      cleanup();
       await flushMicrotasks();
 
       expect(

@@ -175,6 +175,10 @@ export function installMobileLifecycleGuards(
   };
 
   const onPageHide = () => {
+    if (disposed) {
+      return;
+    }
+
     pendingWakeLockRetry = false;
     releaseWakeLock();
     if (activePagehide !== null) {
@@ -198,10 +202,7 @@ export function installMobileLifecycleGuards(
         }
       }
 
-      if (disposed) {
-        return;
-      }
-
+      // An accepted pagehide still disconnects after listener cleanup.
       try {
         await Promise.resolve(session.hub.disconnect());
       } catch {
