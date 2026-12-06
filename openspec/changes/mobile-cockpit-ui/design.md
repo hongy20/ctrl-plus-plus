@@ -23,7 +23,7 @@ src/
 ├── index.css
 ├── App.tsx                       # Tab routing, global banners, TopBar + BottomNav (receives session prop)
 ├── lifecycle/
-│   └── mobile-guards.ts          # Screen Wake Lock + visibilitychange/pagehide failsafe
+│   └── mobile-guards.ts          # Screen Wake Lock + hidden E-STOP / pagehide disconnect failsafe
 ├── hooks/
 │   ├── use-vehicle-driver.ts     # Driver subscription, throttled temp/speed readouts
 │   └── use-tilt-control.ts       # Orientation permission, baseline, portrait/landscape mapping

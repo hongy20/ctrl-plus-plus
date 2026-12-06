@@ -7,7 +7,7 @@ With the core driver and LWP transport rebuilt cleanly in `reset-and-core-driver
 ## What Changes
 
 - Build a clean, modular mobile-first React 19 SPA shell (`src/App.tsx`, `src/main.tsx`, `src/index.css`) preserving a shared `VehicleDriver` singleton across client-side tabs (`Connect`, `Calibrate`, `Drive`, `Debug`).
-- Implement mobile device lifecycle guards (`src/lifecycle/mobile-guards.ts`) for Screen Wake Lock acquisition/re-acquisition and background/pagehide fail-safe (invoking `emergencyStop()` immediately and calling `disconnect()` once the serialized stop settles, rejects, or hits the `1500` ms overall stop deadline).
+- Implement mobile device lifecycle guards (`src/lifecycle/mobile-guards.ts`) for Screen Wake Lock acquisition/re-acquisition, background tab-switch E-STOP (`visibilitychange` `'hidden'` latches `emergencyStop()` while keeping BLE connected until Resume), and `pagehide` disconnect fail-safe (awaiting any in-flight stop or invoking `emergencyStop()`, then calling `disconnect()` once it settles, rejects, or hits the `1500` ms shared overall stop deadline).
 - Build setup and diagnostic views (`Connect`, `Calibrate`, `Debug`) including WebBLE compatibility alerts, Hub nickname and LED personalization, calibration routines with cancel support, parameter tuning, and live LWP telemetry/property inspection.
 - Build the `Drive` Cockpit HUD featuring custom pointer-captured multi-touch controls for simultaneous two-thumb steering and throttle, Cruise Hold, orientation-aware Tilt steering/throttle, live speed/throttle/steering gauges, and Tap-vs-Hold progressive braking accessible in both Touch and Tilt modes.
 

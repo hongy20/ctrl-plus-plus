@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the mobile single-page application shell, shared driver lifecycle, persistent safety header, screen wake lock handling, background disconnect fail-safe, and global alert banners.
+Defines the mobile single-page application shell, shared driver lifecycle, persistent safety header, screen wake lock handling, background E-STOP and pagehide disconnect fail-safe, and global alert banners.
 
 ## ADDED Requirements
 
@@ -44,26 +44,38 @@ While the application is visible in the foreground (`document.visibilityState ==
 - **THEN** `navigator.wakeLock.request('screen')` is invoked on mount and again on visibility restoration
 
 ### Requirement: Lifecycle fail-safe tuning constant
-The app shell SHALL export and enforce `LIFECYCLE_STOP_TIMEOUT_MS = 1500` (`3 * GATT_WRITE_TIMEOUT_MS`) as the shared overall deadline for background and pagehide emergency stop before disconnect.
+The app shell SHALL export and enforce `LIFECYCLE_STOP_TIMEOUT_MS = 1500` (`3 * GATT_WRITE_TIMEOUT_MS`) as the shared overall deadline for `pagehide` emergency stop (including an in-flight background emergency stop) before disconnect.
 
 #### Scenario: Lifecycle stop timeout constant is exported by name
 - **WHEN** shell modules or unit tests import lifecycle fail-safe constants
 - **THEN** `LIFECYCLE_STOP_TIMEOUT_MS` equals `1500`
 
 ### Requirement: Background and pagehide fail-safe
-When `visibilityState` becomes `'hidden'` or `pagehide` fires, the app SHALL invoke `session.drive.emergencyStop()` first and wait up to `LIFECYCLE_STOP_TIMEOUT_MS` before calling `session.hub.disconnect()` (disconnecting immediately on error or deadline). Consecutive `hidden`/`pagehide` events SHALL share one in-flight stop-and-disconnect operation and deadline so a second event cannot disconnect early.
+When `visibilityState` becomes `'hidden'`, the app SHALL invoke `emergencyStop()` in `READY`, `DRIVING`, or `CALIBRATING` without calling `disconnect()`, skipping other states. On `pagehide` while connected, the app SHALL await any in-flight stop—or invoke `emergencyStop()` if `READY`, `DRIVING`, or `CALIBRATING`—within `LIFECYCLE_STOP_TIMEOUT_MS` before calling `disconnect()`; repeated `pagehide` events SHALL share one operation.
 
-#### Scenario: Backgrounding tab flushes full emergency stop within overall deadline
-- **WHEN** `visibilitychange` fires with `document.visibilityState === 'hidden'` or `pagehide` fires
-- **THEN** `driver.emergencyStop()` runs and flushes drive electrical brake and steer coast within the `LIFECYCLE_STOP_TIMEOUT_MS` overall stop deadline before `driver.disconnect()` closes GATT
+#### Scenario: Backgrounding tab latches emergency stop while keeping BLE connected
+- **WHEN** `VehicleDriver` is in `READY`, `DRIVING`, or `CALIBRATING` and `visibilitychange` fires with `document.visibilityState === 'hidden'`
+- **THEN** `session.drive.emergencyStop()` runs and flushes drive electrical brake and steer coast without calling `session.hub.disconnect()`, keeping BLE connected and steering calibration preserved
 
-#### Scenario: Stop failure or overall deadline expiration still disconnects
-- **WHEN** `visibilitychange` (`'hidden'`) or `pagehide` fires and `driver.emergencyStop()` rejects or exceeds `LIFECYCLE_STOP_TIMEOUT_MS`
-- **THEN** `driver.disconnect()` runs immediately to sever BLE and engage hub link-loss safety
+#### Scenario: Backgrounding tab skips disconnected, connecting, and already-stopped states
+- **WHEN** `VehicleDriver` is in `DISCONNECTED`, `CONNECTING`, or `EMERGENCY_STOP` and `visibilitychange` fires with `document.visibilityState === 'hidden'`
+- **THEN** neither `session.drive.emergencyStop()` nor `session.hub.disconnect()` is invoked
 
-#### Scenario: Consecutive visibilitychange and pagehide share one stop-and-disconnect operation
-- **WHEN** `visibilitychange` (`'hidden'`) triggers `driver.emergencyStop()` with a pending write and `pagehide` fires immediately afterward
-- **THEN** `pagehide` awaits the same single stop-and-disconnect operation and shared `LIFECYCLE_STOP_TIMEOUT_MS` deadline rather than closing GATT while the first stop is still in flight
+#### Scenario: Pagehide flushes emergency stop within overall deadline before disconnecting
+- **WHEN** `VehicleDriver` is in `READY`, `DRIVING`, or `CALIBRATING` and `pagehide` fires
+- **THEN** `session.drive.emergencyStop()` runs and flushes drive electrical brake and steer coast within the `LIFECYCLE_STOP_TIMEOUT_MS` overall stop deadline before `session.hub.disconnect()` closes GATT
+
+#### Scenario: Pagehide stop failure or overall deadline expiration still disconnects
+- **WHEN** `pagehide` fires and `session.drive.emergencyStop()` rejects or exceeds `LIFECYCLE_STOP_TIMEOUT_MS`
+- **THEN** `session.hub.disconnect()` runs immediately to sever BLE and engage hub link-loss safety
+
+#### Scenario: Consecutive visibilitychange and pagehide share one stop operation and deadline
+- **WHEN** `visibilitychange` (`'hidden'`) triggers `session.drive.emergencyStop()` with a pending write and `pagehide` fires immediately afterward
+- **THEN** `pagehide` awaits the same single stop operation and shared `LIFECYCLE_STOP_TIMEOUT_MS` deadline rather than closing GATT while the first stop is still in flight or restarting `emergencyStop()`
+
+#### Scenario: Repeated pagehide events share one stop-and-disconnect operation
+- **WHEN** a second `pagehide` event fires while an earlier `pagehide` stop-and-disconnect operation is still in flight
+- **THEN** the second `pagehide` reuses the existing in-flight operation without duplicating `emergencyStop()` or calling `disconnect()` early
 
 ### Requirement: Environment and safety alert banners
 The application SHALL display a compatibility banner on `Connect` (disabling the Connect button) when `navigator.bluetooth` is unavailable, a global low-battery cutoff alert when battery drops below `LOW_BATTERY_CUTOFF_PCT`, and a dismissible alert when an unexpected BLE disconnect occurs during driving or calibration.
