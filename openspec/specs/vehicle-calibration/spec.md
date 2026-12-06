@@ -14,11 +14,15 @@ The driver SHALL export and enforce the calibration tuning constants `STALL_SPEE
 - **THEN** every calibration constant matches its specified canonical name and value
 
 ### Requirement: Steering auto-homing calibration
-`runSteeringCalibration()` SHALL require `state === 'READY'`, capture hub epoch, enter `CALIBRATING`, drive steer motor both ways at `STEER_CAL_SPEED` / `STEER_CAL_MAX_POWER` until stall or `CALIBRATION_STALL_TIMEOUT_MS`, store ordered stops `leftLimit < rightLimit` (`span >= MIN_STEER_SPAN_DEG`), center, atomically validate epoch and persist limits under per-hub lock, set `isSteeringReady()` `true`, and return `READY`.
+`runSteeringCalibration()` SHALL require `state === 'READY'`, capture hub epoch, enter `CALIBRATING`, drive both ways at `STEER_CAL_SPEED` / `STEER_CAL_MAX_POWER` until stall (ignoring `< 2°` chatter around the stall anchor for `STALL_HOLD_MS`) or `CALIBRATION_STALL_TIMEOUT_MS`, validate `leftLimit < rightLimit` (`span >= MIN_STEER_SPAN_DEG`), center, atomically persist limits with epoch check, set `isSteeringReady()` `true`, and return `READY`.
 
 #### Scenario: Successful steering calibration computes center and persists limits
 - **WHEN** `runSteeringCalibration()` detects left stall at `-110` and right stall at `+90`
 - **THEN** it computes `centerPos = -10`, commands `GoToAbsolutePosition` to `-10`, persists `{ leftLimit: -110, rightLimit: 90, centerPos: -10 }`, sets `isSteeringReady()` to `true`, and transitions to `READY`
+
+#### Scenario: Steering calibration detects stall despite ±1° mechanical stop chatter
+- **WHEN** the steering motor hits a mechanical stop at `-33°` and alternates `-32° ↔ -33°` every ~45 ms with noisy velocity spikes
+- **THEN** calibration detects the stall within `STALL_HOLD_MS` (+ polling interval) without waiting for `CALIBRATION_STALL_TIMEOUT_MS`, reverses for pass 2, and completes normally
 
 #### Scenario: Steering calibration rejects stale completion after profile reset or forget
 - **WHEN** `resetHubCalibration()`, `forgetHub()`, or a preset change advances the hub calibration epoch while `runSteeringCalibration()` is running
@@ -37,7 +41,7 @@ The driver SHALL export and enforce the calibration tuning constants `STALL_SPEE
 - **THEN** calibration fails without overwriting stored limits and restores `READY` (or `EMERGENCY_STOP` on fault)
 
 ### Requirement: Speed calibration run
-`startSpeedCalibration()` SHALL require `state === 'READY'`, bind `tireDiameterMm`/`driveGearRatio`, reject before driving if `targetDeg < 1`, enter `CALIBRATING`, and drive forward (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `|currentAngleDeg - startAngleDeg| >= targetDeg` (`SPEED_CAL_TARGET_METERS`), then stop. On stall (`|deg/s| < STALL_SPEED_DEG_S` for `STALL_HOLD_MS`) or `SPEED_CAL_TIMEOUT_MS`, it SHALL stop, abort without saving, reject, and return `READY`.
+`startSpeedCalibration()` SHALL require `state === 'READY'`, bind `tireDiameterMm`/`driveGearRatio`, reject if `targetDeg < 1`, enter `CALIBRATING`, and drive (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `|Δangle| >= targetDeg` (`SPEED_CAL_TARGET_METERS`), then stop. On stall (`|deg/s| < STALL_SPEED_DEG_S` or `< 2°` from stall anchor for `STALL_HOLD_MS`) or `SPEED_CAL_TIMEOUT_MS`, it SHALL stop, abort without saving, reject, and return `READY`.
 
 #### Scenario: Speed calibration rejects while driving
 - **WHEN** `startSpeedCalibration()` is invoked while `getState() === 'DRIVING'`
@@ -54,6 +58,10 @@ The driver SHALL export and enforce the calibration tuning constants `STALL_SPEE
 #### Scenario: Speed calibration aborts on drive stall or timeout
 - **WHEN** the drive motor stalls for `STALL_HOLD_MS` or fails to reach `targetDeg` within `SPEED_CAL_TIMEOUT_MS`
 - **THEN** the drive motor stops, calibration aborts without modifying `kCal`, the run rejects, and state returns to `READY`
+
+#### Scenario: Speed calibration aborts on drive stall despite ±1° encoder chatter
+- **WHEN** the drive motor stalls against an obstacle and reports `±1°` encoder chatter (`< 2°` from the stall anchor) with non-zero velocity spikes
+- **THEN** speed calibration aborts within `STALL_HOLD_MS` (+ polling interval), sends brake (`StartPower(drivePort, 127)`), and rejects without modifying `kCal`
 
 ### Requirement: Save or cancel empirical speed calibration
 `saveSpeedCalibration(measuredMeters)` SHALL require `state === 'CALIBRATING'`, active connection, completed run, finite `measuredMeters > 0`, and matching `tireDiameterMm`, atomically validating epoch and persisting `kCal` under per-hub lock before returning `READY`; `emergencyStop()` and disconnect clear pending runs. `cancelSpeedCalibration()` aborts the run, clears its timeout/callbacks, cuts power if connected, and returns `READY` only from connected `CALIBRATING`.

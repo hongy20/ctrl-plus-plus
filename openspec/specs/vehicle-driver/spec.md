@@ -18,7 +18,7 @@ The driver SHALL export canonical braking, watchdog, low-battery, speed deadband
 
 #### Scenario: Control and safety constants are exported by name
 - **WHEN** consumer modules or unit tests import driver control and safety constants
-- **THEN** `src/core/constants.ts` exports `BRAKE_TICK_HZ = 20`, `BRAKE_MAX_DECEL_MPS2 = 0.8`, `HOLD_BRAKE_SPEED_MPS = 0.05`, `SPEED_ZERO_DEADBAND_MPS = 0.01`, `WATCHDOG_TIMEOUT_MS = 1000`, `WATCHDOG_POLL_HZ = 5`, `LOW_BATTERY_CUTOFF_PCT = 10`, `LOW_BATTERY_WARNING_PCT = 20`, `HUB_TEMP_PORT = 0x60`, `HUB_TEMP_DELTA_DECI_C = 10`, `HUB_VOLTAGE_PORT = 0x3c`, `HUB_VOLTAGE_DELTA_RAW = 40`, `HUB_VOLTAGE_RAW_MAX = 3893`, `HUB_VOLTAGE_SCALE_MV = 9600`, `DRIVE_ACC_TIME_MS = 2000`, `DRIVE_DEC_TIME_MS = 2000`, `STEER_SPEED = 12`, `STEER_MAX_POWER = 75`, `STEER_END_STATE = 126`, and `LWP_USE_PROFILE_BOTH = 0x03`
+- **THEN** `src/core/constants.ts` exports `BRAKE_TICK_HZ = 20`, `BRAKE_MAX_DECEL_MPS2 = 0.8`, `HOLD_BRAKE_SPEED_MPS = 0.05`, `SPEED_ZERO_DEADBAND_MPS = 0.01`, `WATCHDOG_TIMEOUT_MS = 1000`, `WATCHDOG_POLL_HZ = 5`, `LOW_BATTERY_CUTOFF_PCT = 10`, `LOW_BATTERY_WARNING_PCT = 20`, `HUB_TEMP_PORT = 0x60`, `HUB_TEMP_DELTA_DECI_C = 10`, `HUB_VOLTAGE_PORT = 0x3c`, `HUB_VOLTAGE_DELTA_RAW = 40`, `HUB_VOLTAGE_RAW_MAX = 3893`, `HUB_VOLTAGE_SCALE_MV = 9600`, `DRIVE_ACC_TIME_MS = 2000`, `DRIVE_DEC_TIME_MS = 2000`, `STEER_SPEED = 12`, `STEER_MAX_POWER = 75`, `STEER_END_STATE = 127`, and `LWP_USE_PROFILE_BOTH = 0x03`
 
 ### Requirement: Connection handshake and volatile session initialization
 Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D`, enable Battery (`0x06`) updates, load `HubProfile`, set Hub LED (`0x32`), configure drive `SetAccTime`/`SetDecTime`, subscribe encoders (`0x02`), Hub Temp (`0x60`), and Hub Voltage (`0x3c`) with initial reads, reset `isSteeringReady()` false, and await fresh Battery before `READY`.
@@ -66,7 +66,7 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 - **THEN** any active brake interval is canceled, `StartSpeed(drivePort, 0)` is sent, and state becomes `READY`
 
 ### Requirement: Progressive braking for full stop and partial slowdown
-`brake(intensity?, targetSpeedMps = 0)` SHALL reject non-zero targets exceeding `max(|current|, |commanded|)` or opposing direction, supersede active `brake()` (`{ completed: false }`), and resolve `{ completed: true }` on completion. If `|current| <= |targetSpeedMps|`, it clamps to `current` without accelerating; else it ramps at `BRAKE_TICK_HZ` (`[0.01, 1.0]` intensity * `BRAKE_MAX_DECEL_MPS2`), sending `StartPower(drivePort, 127)` (`READY`) at `0` below `HOLD_BRAKE_SPEED_MPS`.
+`brake(intensity?, targetSpeedMps = 0)` SHALL reject targets opposing motion or exceeding `max(|current|, |commanded|)`, supersede active ramps (`{ completed: false }`), and resolve `{ completed: true }`. Targets `< HOLD_BRAKE_SPEED_MPS` SHALL stop (`StartPower(drivePort, 127)`, `READY`), immediately if `|current| < HOLD_BRAKE_SPEED_MPS`; else clamp to `current` or ramp (`BRAKE_TICK_HZ`, `intensity * BRAKE_MAX_DECEL_MPS2`) omitting duplicate speed packets.
 
 #### Scenario: Full progressive brake engages electrical brake near zero
 - **WHEN** `brake()` is called while driving at `1.0` m/s
@@ -79,6 +79,14 @@ In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ram
 #### Scenario: Partial brake while accelerating clamps safely without accelerating
 - **WHEN** active commanded speed is `1.0` m/s while live `currentSpeedMps` is `0.2` m/s and `brake(0.6, 0.8)` is called
 - **THEN** the call is accepted (not rejected), clamps commanded speed to `0.2` m/s without accelerating (or engages electrical brake / `READY` if `|current| < HOLD_BRAKE_SPEED_MPS`), and resolves `{ completed: true }`
+
+#### Scenario: Partial brake target below HOLD_BRAKE_SPEED_MPS snaps cleanly to full stop
+- **WHEN** cruising at `0.065` m/s and `brake(undefined, 0.032)` is called (`|targetSpeedMps| < HOLD_BRAKE_SPEED_MPS`)
+- **THEN** the ramp proceeds to a full stop, sends `StartPower(drivePort, 127)`, transitions to `READY`, and resolves `{ completed: true }` without leaving the motor at a sub-threshold crawl speed
+
+#### Scenario: Progressive brake deduplicates identical consecutive LWP speed commands
+- **WHEN** two consecutive brake ramp ticks map to the same integer LWP speed percentage
+- **THEN** only one `StartSpeed` packet is transmitted for that percentage while `commandedSpeedMps` still updates
 
 #### Scenario: Brake rejects targets that accelerate or reverse direction
 - **WHEN** driving at `1.0` m/s and `brake(0.6, 2.0)` or `brake(0.6, -0.5)` is called
