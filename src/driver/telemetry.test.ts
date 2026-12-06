@@ -39,7 +39,7 @@ describe('Driver Telemetry & Watchdog (src/driver/telemetry.ts, src/driver/watch
   it('computes calibrated physics values for 42124 Off-Road Buggy', () => {
     const buggy = getVehicleProfile('42124');
     const circumferenceM = Math.PI * (71.6 / 1000);
-    const expectedMax = ((380 / 60) / (28 / 12)) * circumferenceM * 1.0;
+    const expectedMax = ((250 / 60) / (28 / 12)) * circumferenceM * 1.0;
 
     expect(computeMaxSpeedMps(buggy, 71.6, 1.0)).toBeCloseTo(expectedMax, 6);
     expect(computeMaxSpeedMps(buggy, 71.6, 1.1)).toBeCloseTo(expectedMax * 1.1, 6);

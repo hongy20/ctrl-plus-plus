@@ -428,6 +428,7 @@ export class VehicleDriver {
     this.assertCanControl('brake');
     const defaultIntensity =
       this.hubProfile?.defaultBrakeIntensity ?? this.vehicleProfile.defaultBrakeIntensity;
+    let lastSentSpeedPct: number | null = null;
 
     return this.brakeController.brake(intensity, targetSpeedMps, {
       defaultBrakeIntensity: defaultIntensity,
@@ -437,9 +438,12 @@ export class VehicleDriver {
         const epoch = this.commandEpoch;
         const speedPct = this.mapMpsToSpeedPct(mps);
         this.commandedSpeedMps = mps;
-        await this.sendOrdinary(
-          encodeStartSpeed(this.vehicleProfile.drivePort, speedPct, 100, 0),
-        );
+        if (speedPct !== lastSentSpeedPct) {
+          await this.sendOrdinary(
+            encodeStartSpeed(this.vehicleProfile.drivePort, speedPct, 100, 0),
+          );
+          lastSentSpeedPct = speedPct;
+        }
         if (this.commandEpoch === epoch && this.state === 'READY' && speedPct !== 0) {
           this.transitionState('DRIVING');
           this.notify();

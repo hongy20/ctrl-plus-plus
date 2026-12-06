@@ -55,9 +55,14 @@ export class BrakeController {
     this.cancel();
 
     const token = ++this.activeToken;
+    const isFullStopTarget = Math.abs(targetSpeedMps) < HOLD_BRAKE_SPEED_MPS;
+    const effectiveTargetMag = isFullStopTarget ? 0 : Math.abs(targetSpeedMps);
 
-    if (Math.abs(liveSpeedMps) <= Math.abs(targetSpeedMps) + 1e-9) {
-      if (targetSpeedMps === 0 || Math.abs(liveSpeedMps) < HOLD_BRAKE_SPEED_MPS) {
+    if (
+      (isFullStopTarget && Math.abs(liveSpeedMps) < HOLD_BRAKE_SPEED_MPS) ||
+      Math.abs(liveSpeedMps) <= effectiveTargetMag + 1e-9
+    ) {
+      if (isFullStopTarget || Math.abs(liveSpeedMps) < HOLD_BRAKE_SPEED_MPS) {
         await ctx.sendBrakeHold();
         if (token !== this.activeToken) {
           return { completed: false };
@@ -75,7 +80,7 @@ export class BrakeController {
       const tickMs = 1000 / BRAKE_TICK_HZ;
       const decelStep = (effectiveIntensity * BRAKE_MAX_DECEL_MPS2) / BRAKE_TICK_HZ;
       const directionSign = Math.sign(liveSpeedMps);
-      const targetMag = Math.abs(targetSpeedMps);
+      const targetMag = effectiveTargetMag;
       let currentMag = Math.abs(liveSpeedMps);
       let stepping = false;
 

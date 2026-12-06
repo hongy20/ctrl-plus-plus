@@ -11,7 +11,7 @@ const BUGGY_42124: VehicleProfile = Object.freeze({
   steerPolarity: 1,
   stockTireDiameterMm: 71.6,
   driveGearRatio: 28 / 12,
-  motorMaxRpm: 380,
+  motorMaxRpm: 250,
   defaultSteeringClampRatio: 0.75,
   defaultBrakeIntensity: 0.6,
 });

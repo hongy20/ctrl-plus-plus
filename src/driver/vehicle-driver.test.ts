@@ -439,4 +439,44 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await connectDriver(driver, adapter, 85);
     expect(driver.getState()).toBe('READY');
   });
+
+  it('deduplicates unchanged consecutive integer StartSpeed commands during a brake ramp', async () => {
+    const adapter = new MockHubAdapter('hub-dedup', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 85);
+
+    await driver.setSpeed(0.25);
+    let angle = 0;
+    for (let i = 0; i < 12; i += 1) {
+      await vi.advanceTimersByTimeAsync(50);
+      angle -= 30;
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+    }
+    const startSpeed = driver.getCurrentSpeedMps();
+    expect(startSpeed).toBeGreaterThan(0.14);
+
+    adapter.clearSentPackets();
+    // Low intensity (0.01 => 0.0004 m/s per tick) steps across ~20 ticks but only ~3 integer % changes
+    const targetMps = startSpeed - 0.008;
+    const brakePromise = driver.brake(0.01, targetMps);
+    for (let tick = 0; tick < 25; tick += 1) {
+      await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
+      if (tick % 8 === 7) {
+        angle -= 24;
+        adapter.emitMessage(encodePosPacket(0x00, angle));
+      }
+    }
+    expect(await brakePromise).toEqual({ completed: true });
+    expect(driver.getState()).toBe('DRIVING');
+
+    const brakeSpeedPkts = adapter.sentPackets.filter(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07,
+    );
+    const sentSpeeds = brakeSpeedPkts.map((p) => new DataView(p.buffer).getInt8(6));
+    expect(sentSpeeds.length).toBeGreaterThanOrEqual(2);
+    expect(sentSpeeds.length).toBeLessThan(10);
+    for (let i = 1; i < sentSpeeds.length; i += 1) {
+      expect(sentSpeeds[i]).not.toBe(sentSpeeds[i - 1]);
+    }
+  });
 });
