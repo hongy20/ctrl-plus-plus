@@ -8,15 +8,19 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
+  path_filters:
+    - "!openspec/specs/**"
+    - "!openspec/changes/archive/**"
   path_instructions:
     - path: "src/**"
       instructions: |
-        Focus exclusively on behavioral compliance with `openspec/specs/**/spec.md`, active changes under `openspec/changes/`, and durable constraints in `openspec/config.yaml` (e.g., strictly volatile per-session BLE commands):
+        Focus exclusively on behavioral compliance with active proposed changes under `openspec/changes/*/specs/**/spec.md` (overlaid onto read-only baseline specs in `openspec/specs/**/spec.md`) and durable constraints in `openspec/config.yaml` (e.g., strictly volatile per-session BLE commands):
         1. Cross-check changed implementation code against the OpenSpec requirements, scenarios, and state machines. Flag any missing state transitions, wrong formulas/thresholds, layer-boundary violations, or unimplemented edge cases.
-        2. Do NOT comment on code formatting, linting, TypeScript syntax, or line counts—those are already enforced by GitHub Actions CI.
+        2. Never suggest editing `openspec/specs/**` directly—main specs are only updated when an OpenSpec change is synced or archived.
+        3. Do NOT comment on code formatting, linting, TypeScript syntax, or line counts—those are already enforced by GitHub Actions CI.
     - path: "src/**/*.test.*"
       instructions: |
-        Verify that co-located unit tests and integration tests under `src/__integration__/` meaningfully validate the behavioral rules, scenarios, and edge cases defined in `openspec/specs/**/spec.md` and active `openspec/changes/` rather than testing superficial mocks or tautologies.
-    - path: "openspec/**"
+        Verify that co-located unit tests and integration tests under `src/__integration__/` meaningfully validate the behavioral rules, scenarios, and edge cases defined in active `openspec/changes/` and baseline `openspec/specs/` rather than testing superficial mocks or tautologies.
+    - path: "openspec/changes/**"
       instructions: |
-        Check only for behavioral, architectural, or state-machine contradictions across `openspec/specs/**/spec.md` and active `openspec/changes/**`. Ignore historical snapshots under `openspec/changes/archive/**`. Do NOT check line counts or formatting.
+        Review active proposed change artifacts (`proposal.md`, `design.md`, `specs/**/spec.md`, `tasks.md`) before they are synced and archived. Check only for behavioral, architectural, or state-machine contradictions within the change and against read-only baseline `openspec/specs/**/spec.md`. Never suggest editing `openspec/specs/**` directly. Do NOT check line counts or formatting.

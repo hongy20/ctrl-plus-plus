@@ -24,7 +24,7 @@
    `codec.ts`: `HUB_LED_COLOR_CODES = { pink: 0x01, …, white: 0x0a } as const satisfies Record<HubLedColor, number>`. `encodeSetHubLed(color: HubLedColor)` looks up the byte.
    *Why*: the wire byte is protocol knowledge and belongs in `lwp/`. `satisfies` makes the compiler enforce that the map is complete.
    *Alternative*: a name→code object in `core` (option 2, numeric storage). Rejected because the user asked for meaningful values everywhere, not just in labels.
-   This changes the `encodeSetHubLed` signature from `number` to `HubLedColor`. Before archiving this change, update the “Encode and decode motor and property packets” scenario in `openspec/specs/lwp-transport/spec.md` and the codec tests to use `encodeSetHubLed('blue')` instead of `encodeSetHubLed(3)`. The expected bytes are unchanged.
+   This changes the `encodeSetHubLed` signature from `number` to `HubLedColor`. The change's `lwp-transport` delta spec updates the “Encode and decode motor and property packets” scenario to `encodeSetHubLed('blue')` on archive (and codec tests are updated now); expected bytes are unchanged.
 
 2. **Legacy migration in storage read path.** `readStoredProfile` normalizes `ledColor`: an integer `1..10` becomes `HUB_LED_COLORS[n - 1]`, and a string must be in the tuple. Anything else is invalid, which keeps the existing re-seed/exclude behavior. Migrated profiles are rewritten on their next write (`getOrCreateHubProfile` always writes `lastConnectedAt`).
    *Why*: core cannot import the codec map. Tuple order already encodes LWP order, and a unit test pins `HUB_LED_COLORS.indexOf(c) + 1 === HUB_LED_COLOR_CODES[c]` for every color.

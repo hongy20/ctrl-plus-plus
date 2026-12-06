@@ -12,12 +12,13 @@ Every ⏸ below is a stop point: wait for an explicit green light (e.g., *"yes"*
 
 ## 3. OpenSpec Workflow
 - **Spec Co-Design & Updates:** Use `openspec-explore`, `openspec-propose`, and `openspec-update-change` to author and refine change proposals, specs, designs, and tasks. ⏸ Ask before committing or opening a PR (§4).
-- **Task-by-Task Implementation:** Use `openspec-apply-change` to implement checked tasks in order, verifying changes with `npm run lint && npm test && npm run build` (and physical `42124` bench verification where specified). Once verified and reviewed, `reset-and-core-driver` can merge directly to `main`.
-- **Archiving:** Once verified and reviewed, archive completed changes with `openspec-archive-change`.
+- **Task-by-Task Implementation:** Use `openspec-apply-change` to implement checked tasks in order, verifying changes with `openspec validate --all --strict && npm run lint && npm test && npm run build` (and physical `42124` bench verification where specified). Once verified and reviewed, `reset-and-core-driver` can merge directly to `main`.
+- **Archiving:** Never edit `openspec/specs/` directly outside OpenSpec sync/archive; once verified (`openspec-verify-change` when installed + `openspec validate --all --strict`) and reviewed, archive completed changes with `openspec-archive-change`.
 
 ## 4. Pull Requests & CodeRabbit
 - Before running `coderabbit review --agent` locally (when installed), isolate only the intended PR diff (excluding unrelated tracked unstaged edits) and secret-check that full selected diff; stage only intended, secret-checked PR files (never indiscriminately stage all untracked files or pass `--include-untracked` blindly). Verify each finding against current specs and code, resolve valid issues in one batch, skip nits with a brief reason, and re-run checks (respecting the 3 reviews/hour free-tier limit).
 - Open **draft PRs** only (`gh pr create --draft`); the user reviews first, then marks them ready for CodeRabbit.
+- `.coderabbit.yaml` excludes `openspec/specs/**` and `openspec/changes/archive/**` via `path_filters`, keeping CodeRabbit reviews focused on active `openspec/changes/**` and `src/**`.
 - ⏸ If a CodeRabbit comment proposes behavior not yet in `openspec/`, ask whether to add it to the spec/change first.
 - **Ready-PR Approval Loop:** Once a PR is marked ready for review (with user go-ahead), loop until CodeRabbit submits `APPROVED` (or the PR is merged/closed):
   1. Wait for CodeRabbit's check to finish, fetch unresolved threads via GraphQL, and verify each finding against `openspec/` and code (⏸ stop if a comment proposes unspecified behavior).
