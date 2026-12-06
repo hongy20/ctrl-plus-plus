@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
+# Idempotent cloud environment bootstrap for Ctrl++ (.agents/environment.json).
+# Syncs Node.js from .nvmrc, installs the OpenSpec CLI + global skills, and runs npm ci.
+# Override OPENSPEC_TOOLS (comma-separated, default: "antigravity") to target other agents.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 OPENSPEC_TOOLS="${OPENSPEC_TOOLS:-antigravity}"
 
+# Locate nvm across cloud images (/opt/nvm) and standard user installs (~/.nvm).
 NVM_DIR="${NVM_DIR:-}"
 if [ -z "$NVM_DIR" ] || [ ! -s "$NVM_DIR/nvm.sh" ]; then
   if [ -s "/opt/nvm/nvm.sh" ]; then NVM_DIR="/opt/nvm"
@@ -14,6 +18,8 @@ if [ -z "$NVM_DIR" ] || [ ! -s "$NVM_DIR/nvm.sh" ]; then
 fi
 export NVM_DIR
 
+# Persist PATH in ~/.bashrc (stripping Debian/Ubuntu's non-interactive early return)
+# so non-interactive agent subshells resolve ~/.local/bin and $NVM_DIR/current/bin.
 if [ -n "$NVM_DIR" ] && { [ -d "$NVM_DIR/current/bin" ] || [ "$NVM_DIR" = "/opt/nvm" ]; }; then
   PATH_LINE="export PATH=\"\$HOME/.local/bin:$NVM_DIR/current/bin:\$PATH\""
   EXTRA_PATH="$HOME/.local/bin:$NVM_DIR/current/bin"
@@ -37,6 +43,9 @@ if [ -f "$HOME/.bashrc" ] || [[ "${SHELL:-}" == */bash ]]; then
 fi
 export PATH="$EXTRA_PATH:$PATH"
 
+# Switch Node.js natively from .nvmrc.
+# nvm.sh is not nounset-safe (set +u), and --no-use avoids switching to an old default first.
+# Updating $NVM_DIR/current keeps subshells that skip nvm.sh on the synced Node binary.
 cd "$REPO_DIR"
 if [ -n "$NVM_DIR" ]; then
   set +u
@@ -54,6 +63,8 @@ elif command -v fnm >/dev/null 2>&1; then
   fnm use --install-if-missing
 fi
 
+# Install @fission-ai/openspec into ~/.local (independent of nvm Node version switches)
+# and expose it inside $NVM_DIR/current/bin for subshells without ~/.bashrc.
 mkdir -p "$HOME/.local/bin"
 if [ ! -x "$HOME/.local/bin/openspec" ]; then
   npm install -g --no-audit --no-fund --prefix "$HOME/.local" @fission-ai/openspec@latest
@@ -62,8 +73,10 @@ if [ -n "$NVM_DIR" ] && [ -d "$NVM_DIR/current/bin" ] && [ -w "$NVM_DIR/current/
   ln -sfn "$HOME/.local/bin/openspec" "$NVM_DIR/current/bin/openspec"
 fi
 
+# Install global OpenSpec workflow skills (~/.agents/skills/) without altering tracked repo files.
 openspec init --scope global --tools "$OPENSPEC_TOOLS" --no-animation "$REPO_DIR"
 
+# Install npm dependencies only when node_modules is missing or older than package-lock.json.
 if [ -f "$REPO_DIR/package-lock.json" ]; then
   if [ ! -f "$REPO_DIR/node_modules/.package-lock.json" ] || [ "$REPO_DIR/package-lock.json" -nt "$REPO_DIR/node_modules/.package-lock.json" ]; then
     npm --prefix "$REPO_DIR" ci --no-audit --no-fund
