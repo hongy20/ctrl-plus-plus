@@ -18,8 +18,9 @@ if [ -z "$NVM_DIR" ] || [ ! -s "$NVM_DIR/nvm.sh" ]; then
 fi
 export NVM_DIR
 
-# Persist PATH in ~/.bashrc (stripping Debian/Ubuntu's non-interactive early return)
-# so non-interactive agent subshells resolve ~/.local/bin and $NVM_DIR/current/bin.
+# Prepend PATH to line 1 of ~/.bashrc (above any interactive early-return guard)
+# so non-interactive agent subshells resolve ~/.local/bin and $NVM_DIR/current/bin
+# without modifying or deleting existing .bashrc guards.
 if [ -n "$NVM_DIR" ] && { [ -d "$NVM_DIR/current/bin" ] || [ "$NVM_DIR" = "/opt/nvm" ]; }; then
   PATH_LINE="export PATH=\"\$HOME/.local/bin:$NVM_DIR/current/bin:\$PATH\""
   EXTRA_PATH="$HOME/.local/bin:$NVM_DIR/current/bin"
@@ -29,17 +30,17 @@ else
 fi
 
 if [ -f "$HOME/.bashrc" ] || [[ "${SHELL:-}" == */bash ]]; then
-  if [ -f "$HOME/.bashrc" ]; then
-    if sed --version >/dev/null 2>&1; then
-      sed -i '/case \$- in/,/esac/d' "$HOME/.bashrc" 2>/dev/null || true
-    else
-      TMP_BASHRC="$(mktemp)"
-      sed '/case \$- in/,/esac/d' "$HOME/.bashrc" > "$TMP_BASHRC" && mv "$TMP_BASHRC" "$HOME/.bashrc" || rm -f "$TMP_BASHRC"
-    fi
-  else
-    touch "$HOME/.bashrc"
+  if [ ! -f "$HOME/.bashrc" ]; then
+    printf '%s\n' "$PATH_LINE" > "$HOME/.bashrc"
+  elif [ "$(head -n 1 "$HOME/.bashrc")" != "$PATH_LINE" ]; then
+    TMP_BASHRC="$(mktemp)"
+    {
+      printf '%s\n' "$PATH_LINE"
+      grep -vxF "$PATH_LINE" "$HOME/.bashrc" || true
+    } > "$TMP_BASHRC"
+    cat "$TMP_BASHRC" > "$HOME/.bashrc"
+    rm -f "$TMP_BASHRC"
   fi
-  grep -qxF "$PATH_LINE" "$HOME/.bashrc" || echo "$PATH_LINE" >> "$HOME/.bashrc"
 fi
 export PATH="$EXTRA_PATH:$PATH"
 
@@ -61,6 +62,27 @@ if [ -n "$NVM_DIR" ]; then
 elif command -v fnm >/dev/null 2>&1; then
   eval "$(fnm env --shell bash)"
   fnm use --install-if-missing
+else
+  REQUIRED_NODE="$(grep -Ev '^[[:space:]]*(#|$)' "$REPO_DIR/.nvmrc" | head -n 1 | tr -d '[:space:]' | sed 's/^v//')"
+  if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    echo "env-setup: neither nvm/fnm nor node/npm is installed (need Node >= $REQUIRED_NODE from .nvmrc)." >&2
+    exit 1
+  fi
+  ACTIVE_NODE="$(node -v | sed 's/^v//')"
+  if ! node -e '
+    const req = process.argv[1].split(".").map((n) => parseInt(n, 10));
+    const cur = process.argv[2].split(".").map((n) => parseInt(n, 10));
+    if (req.some(Number.isNaN) || cur.some(Number.isNaN)) process.exit(1);
+    const [r1, r2, r3] = [req[0], req[1] ?? 0, req[2] ?? 0];
+    const [c1, c2, c3] = [cur[0], cur[1] ?? 0, cur[2] ?? 0];
+    const ok = req.length === 1
+      ? c1 >= r1
+      : c1 > r1 || (c1 === r1 && (c2 > r2 || (c2 === r2 && c3 >= r3)));
+    process.exit(ok ? 0 : 1);
+  ' "$REQUIRED_NODE" "$ACTIVE_NODE"; then
+    echo "env-setup: system node v$ACTIVE_NODE does not satisfy .nvmrc ($REQUIRED_NODE) and neither nvm nor fnm is installed. Install nvm/fnm or Node >= $REQUIRED_NODE." >&2
+    exit 1
+  fi
 fi
 
 # Install @fission-ai/openspec into ~/.local (independent of nvm Node version switches)
@@ -76,10 +98,16 @@ fi
 # Install global OpenSpec workflow skills (~/.agents/skills/) without altering tracked repo files.
 openspec init --scope global --tools "$OPENSPEC_TOOLS" --no-animation "$REPO_DIR"
 
-# Install npm dependencies only when node_modules is missing or older than package-lock.json.
+# Install all dependencies (including dev tools) when node_modules is missing,
+# stale vs package-lock.json, or missing dev binaries (e.g. from a prior --omit=dev run).
 if [ -f "$REPO_DIR/package-lock.json" ]; then
-  if [ ! -f "$REPO_DIR/node_modules/.package-lock.json" ] || [ "$REPO_DIR/package-lock.json" -nt "$REPO_DIR/node_modules/.package-lock.json" ]; then
-    npm --prefix "$REPO_DIR" ci --no-audit --no-fund
+  if [ ! -f "$REPO_DIR/node_modules/.package-lock.json" ] \
+    || [ "$REPO_DIR/package-lock.json" -nt "$REPO_DIR/node_modules/.package-lock.json" ] \
+    || [ ! -x "$REPO_DIR/node_modules/.bin/eslint" ] \
+    || [ ! -x "$REPO_DIR/node_modules/.bin/tsc" ] \
+    || [ ! -x "$REPO_DIR/node_modules/.bin/vitest" ] \
+    || [ ! -x "$REPO_DIR/node_modules/.bin/vite" ]; then
+    npm --prefix "$REPO_DIR" ci --include=dev --no-audit --no-fund
   fi
 fi
 
