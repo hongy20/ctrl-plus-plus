@@ -2,9 +2,8 @@
 
 ## Context
 
-- `VehicleDriver` (`src/driver/vehicle-driver.ts`) already supports empirical speed calibration via `SpeedCalibrationSession` (`src/driver/calibration.ts`) and asymmetric steering mapping (`setSteering(angleNorm)` maps `[-1, +1]` asymmetrically around `centerPos` toward `leftLimit` and `rightLimit`, scaled by `steeringClampRatio`).
-- `runSteeringCalibrationFlow()` saves `{ leftLimit, rightLimit, centerPos }` with `centerPos = Math.round((leftLimit + rightLimit) / 2)`. Because `HubProfile.steering` limits stay fixed at the auto-homed mechanical stops unless re-homed, `rawCenterPos` is always recoverable directly from `leftLimit` and `rightLimit` without adding new persisted schema fields.
-- `VehicleDriver.refreshHubProfile()` reloads `HubProfile` from storage whenever LED color or parameters are edited via `session.hub`, so live trim changes must also commit to `HubProfile` under the per-hub lock rather than living solely in memory.
+- `VehicleDriver` (`src/driver/vehicle-driver.ts`) already implements a 2-step `CALIBRATING` flow for empirical speed calibration via `SpeedCalibrationSession` (`src/driver/calibration.ts`), while steering calibration (`runSteeringCalibrationFlow`) previously homed, centered, saved, and returned to `READY` in one shot.
+- `VehicleDriver.setSteering(angleNorm)` already maps `[-1, +1]` asymmetrically around `centerPos` toward `leftLimit` and `rightLimit`, scaled by `steeringClampRatio`. Keeping `leftLimit` and `rightLimit` fixed at the measured mechanical stops preserves full physical lock on both sides while allowing manual center adjustment.
 - `eslint.config.js` enforces the same `UI -> src/session/*, src/core/*` import boundary on both `src/bench/**` and `src/components/**`. Placing reusable widgets in `src/components/` allows `BenchApp` to mount them immediately and `mobile-cockpit-ui` (`CalibrateTab`) to reuse them verbatim.
 
 See `proposal.md` for motivation and scope.
@@ -12,19 +11,28 @@ See `proposal.md` for motivation and scope.
 ## Goals / Non-Goals
 
 **Goals:**
-- Allow immediate, Save/Cancel-free live steering center adjustment in `READY` after auto-homing, bounded safely inside the hub's clamped left/right steering range with asymmetric fixed stops.
-- Keep steering center trim strictly session-only so the next auto-homing run or BLE reconnect re-centers cleanly from fresh mechanical stops.
-- Provide tactile, phone-friendly, pointer-captured `SpeedCalRuler` and `SteeringCalDial` components under `src/components/` driven purely through `VehicleSession` and `src/core/*`.
+- Unify Steering Calibration and 1m Speed Calibration under an identical, Cancel-free 2-step **Start -> Visual Adjust -> Save** lifecycle inside `CALIBRATING`.
+- Eliminate any race between live steering trimming and driving (`setSpeed`, `setSteering`, `brake`) using the `CALIBRATING` state interlock while keeping `emergencyStop()` and `disconnect()` unblocked.
+- Keep steering trim session-only with asymmetric fixed stops and safe bounds strictly inside `(leftLimit, rightLimit)`, paired with reusable pointer-captured `SteeringCalDial` and `SpeedCalRuler` components under `src/components/`.
 
 **Non-Goals:**
-- Persisting manual steering trim offsets across power cycles or auto-applying prior trim to future `runSteeringCalibration()` runs.
-- Changing the steering auto-homing stall detection algorithm (`runSteeringCalibrationFlow`).
+- Persisting manual steering trim offsets across power cycles or auto-applying prior trim to future `startSteeringCalibration()` runs.
+- Changing the steering auto-homing stall detection algorithm (`< 2°` chatter deadband and `STALL_HOLD_MS`).
 - Building the full `CalibrateTab` view from `mobile-cockpit-ui` in this change.
 
 ## Decisions
 
-1. **Asymmetric fixed stops & polarity-aware bounds (`computeSteeringTrimBounds`)**
-   - *Decision*: Keep `leftLimit` and `rightLimit` fixed at the auto-homed mechanical stops and adjust only `centerPos`, computing bounds in a pure helper `computeSteeringTrimBounds(leftLimit, rightLimit, steeringClampRatio, steerPolarity)`:
+1. **Unified 2-step `CALIBRATING` lifecycle (no Cancel buttons, no `setSpeed` race)**
+   - *Decision*: Replace `runSteeringCalibrationFlow()` with `SteeringCalibrationSession` in `src/driver/calibration.ts`, mirroring `SpeedCalibrationSession`:
+     - `startSteeringCalibration()` enters `CALIBRATING`, resets `isSteeringReady()` to `false`, arms the steering watchdog during the 2-pass stall homing routine, moves to `rawCenterPos = Math.round((leftLimit + rightLimit) / 2)`, disarms the watchdog, and **stays in `CALIBRATING`** with `completed: true` (without persisting to `HubProfile` yet).
+     - `previewSteeringCenter(trimDeg)` runs in `CALIBRATING` after homing completes, commands `GoToAbsolutePosition` live, and updates only the pending session's `centerPos` in memory.
+     - `saveSteeringCalibration(trimDeg?)` commits `{ leftLimit, rightLimit, centerPos }`, sets `isSteeringReady()` to `true`, clears the pending session, and returns to `READY`.
+     - Remove `cancelSpeedCalibration()` and `Cancel Speed Cal` so Speed Cal uses the identical `Start -> SpeedCalRuler -> Save` lifecycle.
+   - *Rationale*: Because `CALIBRATING` already blocks `setSpeed()`, `setSteering()`, `brake()`, `startSteeringCalibration()`, and `startSpeedCalibration()` in `ALLOWED_ACTIONS`, driving can never begin with wheels at an uncommitted trim angle, while `emergencyStop()` and `disconnect()` remain unblocked and clear both pending calibration sessions synchronously.
+   - *Alternative*: Trimming inside `READY` with a separate `steeringTrimInFlight` interlock. Rejected to match the user's preference for a uniform 2-step `CALIBRATING` flow shared by both steering and speed calibration.
+
+2. **Asymmetric fixed stops & polarity-aware bounds (`computeSteeringTrimBounds`)**
+   - *Decision*: Keep `leftLimit` and `rightLimit` fixed at the auto-homed mechanical stops and adjust only `centerPos`, computing bounds via `computeSteeringTrimBounds(leftLimit, rightLimit, steeringClampRatio, steerPolarity)`:
      - `rawCenterPos = Math.round((leftLimit + rightLimit) / 2)`
      - `leftHalf = rawCenterPos - leftLimit`, `rightHalf = rightLimit - rawCenterPos`
      - `encMin = Math.max(leftLimit + 1, rawCenterPos - Math.floor(leftHalf * steeringClampRatio))`
@@ -32,28 +40,33 @@ See `proposal.md` for motivation and scope.
      - For `steerPolarity === 1`: `minTrimDeg = encMin - rawCenterPos`, `maxTrimDeg = encMax - rawCenterPos`
      - For `steerPolarity === -1`: `minTrimDeg = rawCenterPos - encMax`, `maxTrimDeg = rawCenterPos - encMin`
      - `targetCenterPos = rawCenterPos + Math.round(trimDeg) * steerPolarity`
-   - *Rationale*: Preserves full measured physical lock on both sides while ensuring `centerPos` never reaches/passes the clamped steering limits or collapses either steering half-span (`(leftLimit, rightLimit)` strictly maintained). Because `rawCenterPos` depends only on `leftLimit` and `rightLimit`, `0°` on the dial always denotes the auto-homed midpoint even after trimming.
-   - *Alternative*: Symmetric shrinking around a shifted center (`halfSpan = min(center - left, right - center)`). Rejected per user choice so full mechanical travel in both directions stays intact.
+     - `getSteeringTrimState()` returns `null` unless a completed steering run awaits save in `CALIBRATING`, and always computes `trimDeg = (centerPos - rawCenterPos) * steerPolarity`.
+   - *Rationale*: Preserves full measured physical lock on both sides while preventing `centerPos` from reaching or collapsing either clamped stop `(leftLimit, rightLimit)`. Anchoring `0°` on `rawCenterPos` ensures dial `0°` always corresponds to the auto-homed midpoint.
 
-2. **Immediate live apply with storage commit + race protection**
-   - *Decision*: Extend `commitHubCalibration(hubId, expectedEpoch, patch, onCommitted?, beforeCommit?)` in `src/core/storage.ts` so `applyCalibrationCommit()` invokes `beforeCommit?.()` **inside** `withHubLock` immediately after checking `expectedEpoch` and immediately before `writeStoredProfile(updated)` and `onCommitted?.()`. `VehicleDriver.setSteeringCenterTrim(trimDeg)` validates `READY`, active connection, `!this.disconnecting`, `isSteeringReady()`, and `trimDeg` within `[minTrimDeg, maxTrimDeg]`, captures `cmdEpoch = this.commandEpoch`, `trimSeq = ++this.steeringTrimSeq`, and `expectedEpoch = getHubCalibrationEpoch(hubId)`, sends `encodeGoToAbsolutePosition(steerPort, targetCenterPos, STEER_SPEED, STEER_MAX_POWER, STEER_END_STATE, 0)`, and then calls `commitHubCalibration(hubId, expectedEpoch, { leftLimit, rightLimit, centerPos }, onCommitted, beforeCommit)` where `beforeCommit` re-checks `this.state === 'READY'`, `this.steeringReady`, `!this.disconnecting`, `this.adapter.isConnected()`, `this.commandEpoch === cmdEpoch`, and `this.steeringTrimSeq === trimSeq` inside the lock (throwing to abort without writing or invoking `onCommitted` if stale/superseded; any pre-call check is only a fast path, never the race guard). Re-running `runSteeringCalibration()` overwrites `centerPos` with `(leftLimit + rightLimit) / 2`, and `connect()` resets `steeringReady = false`, keeping trim session-only.
-   - *Rationale*: Eliminates Save/Cancel buttons while ensuring even a contended `navigator.locks` grant cannot allow a stale async trim to overwrite `centerPos` after `emergencyStop()`, disconnect, profile reset, or a newer trim drag, and prevents `refreshHubProfile()` (e.g., on LED change) from wiping the active trim.
-   - *Alternative*: Keeping trim strictly in `VehicleDriver` RAM without committing `centerPos`. Rejected because `refreshHubProfile()` reloads `HubProfile` from `localStorage` and would clobber the trimmed center.
+3. **Preview vs. Save serialization & locked `beforeCommit` guard**
+   - *Decision*: Extend `commitHubCalibration(hubId, expectedEpoch, patch, onCommitted?, beforeCommit?)` in `src/core/storage.ts` so `applyCalibrationCommit()` invokes `beforeCommit?.()` **inside** `withHubLock` right after verifying `expectedEpoch` and immediately before `writeStoredProfile(updated)` and `onCommitted?.()`.
+     - Inside `SteeringCalibrationSession`: track `saving: boolean` and `previewSeq: number`. `previewSteeringCenter(trimDeg)` rejects immediately if `!pending?.completed || pending.saving`, captures `seq = ++pending.previewSeq`, validates `trimDeg`, updates pending `centerPos`, and sends `encodeGoToAbsolutePosition(steerPort, targetCenterPos, STEER_SPEED, STEER_MAX_POWER, STEER_END_STATE, 0)`. `saveSteeringCalibration(trimDeg?)` rejects if `!pending?.completed || pending.saving`, validates optional `trimDeg` (defaulting to current pending `centerPos`), sets `pending.saving = true` and bumps `++pending.previewSeq` synchronously, always sends `encodeGoToAbsolutePosition` to the final `centerPos` (serialized behind any earlier preview in the adapter's FIFO GATT queue), and commits `{ leftLimit, rightLimit, centerPos }` via `commitHubCalibration(..., beforeCommit)` where `beforeCommit` checks inside `withHubLock` that `this.pending === runState`, `state === 'CALIBRATING'`, `adapter.isConnected()`, `!disconnecting`, and `!lowBatteryCutoff`. On error before leaving `CALIBRATING`, `pending.saving` resets to `false` only if `this.pending === runState`.
+     - `SpeedCalibrationSession.save()` uses the exact same locked `beforeCommit` guard inside `withHubLock`.
+   - *Rationale*: Prevents a concurrent preview from racing save, guarantees the hardware steering motor receives the final saved `centerPos` even if an earlier preview failed or lagged, and ensures even a contended `navigator.locks` grant cannot commit a stale calibration after `emergencyStop()`, disconnect, or epoch rotation.
 
-3. **Speed Ruler window (`0.80 m .. 1.20 m`) + exact `kCal` preview**
+4. **Hub epoch invalidation without Cancel**
+   - *Decision*: In `VehicleDriver.attachEpochListener(hubId)`, when `onHubCalibrationEpochChange` fires (triggered by `Reset Cal`, `forgetHub`, preset switch, or `tireDiameterMm` change), abort and clear any pending `SteeringCalibrationSession` or `SpeedCalibrationSession` run (stopping the active calibration motor if mid-pass, disarming watchdog) and, if `state === 'CALIBRATING'` while connected and `!disconnecting`, transition back to `READY`. Also wire epoch cancellation inside `SteeringCalibrationSession.start()` / `SpeedCalibrationSession.start()`.
+   - *Rationale*: With `Cancel` buttons removed, `Reset Cal` (and parameter changes like `tireDiameterMm` or preset switch) must cleanly unlock the driver back to `READY` so the UI is never trapped in `CALIBRATING`.
+
+5. **Speed Ruler (`0.80 m .. 1.20 m`) + exact `kCal` preview**
    - *Decision*: Center `SpeedCalRuler` on `SPEED_CAL_TARGET_METERS = 1.0` with `SPEED_CAL_RULER_HALF_SPAN_METERS = 0.2` (`0.80 m .. 1.20 m`) and `SPEED_CAL_RULER_STEP_METERS = 0.01` (`1 cm`), paired with `-1 cm` / `+1 cm` / `1.00 m` buttons and a compact numeric `<input type="number">` fallback (`> 0`). Expose `session.calibration.getSpeedTheoreticalMeters()` (returning the bound run's `theoreticalMeters` while pending/completed, or the active profile's theoretical 1 m distance otherwise) so live `kCal` preview matches `saveSpeedCalibration()`'s exact denominator (`computeTheoreticalMeters`).
-   - *Rationale*: A `±0.20 m` span gives roughly `8–10 px/cm` touch precision on mobile screens instead of cramming a `1.00 m` span onto a phone width, while the numeric fallback covers rare extreme outliers without blocking out-of-range saves.
+   - *Rationale*: A `±0.20 m` window gives ~`8–10 px/cm` touch precision on mobile screens instead of cramping `0.50–1.50 m`, while the numeric fallback handles rare outliers.
 
-4. **Top-arc clock dial geometry (`±60°` visual sector) + `createLatestCoalescer` + optimistic drag state**
-   - *Decision*: Render `SteeringCalDial` as a top-centered SVG clock arc (`-60°` at ~10 o'clock to `+60°` at ~2 o'clock around `0°` at 12 o'clock). Map pointer coordinates via `Math.atan2(dx, -dy)` clamped to `[-60°, +60°]`, scaling the negative half proportionally to `[minTrimDeg, 0]` and the positive half to `[0, maxTrimDeg]` so `0°` always sits straight up at 12 o'clock even when `[minTrimDeg, maxTrimDeg]` differs by `1°`. Guard pointer capture with `el.setPointerCapture?.(e.pointerId)` for `jsdom` compatibility. Track an optimistic `dragTrimDeg` locally during active drags (syncing back to the committed `trimDeg` prop on settle/error), and dispatch live `onChange` calls through `createLatestCoalescer` (max 1 in-flight write, latest-wins queue, duplicate suppression, `cancel()` on exiting `READY`).
-   - *Rationale*: Magnifies small center-trim angles into a comfortable thumb arc while keeping `0°` anchored at 12 o'clock and preventing BLE GATT queue saturation during fast drags.
+6. **Top-arc clock dial geometry (`±60°`) + `createLatestCoalescer` + optimistic drag state**
+   - *Decision*: Render `SteeringCalDial` as a top-centered SVG clock arc (`-60°` at ~10 o'clock to `+60°` at ~2 o'clock around `0°` at 12 o'clock). Map pointer coordinates via `Math.atan2(dx, -dy)` clamped to `[-60°, +60°]`, scaling the negative half proportionally to `[minTrimDeg, 0]` and the positive half to `[0, maxTrimDeg]` so `0°` always sits straight up at 12 o'clock even when `[minTrimDeg, maxTrimDeg]` differs by `1°`. Guard pointer capture with `el.setPointerCapture?.(e.pointerId)` for `jsdom` compatibility. Track an optimistic `dragTrimDeg` locally during active drags (syncing back to `trimDeg` on settle/error), and dispatch live `onChange` calls through `createLatestCoalescer` (max 1 in-flight write, latest-wins queue, duplicate suppression, `cancel()` on exiting `CALIBRATING` and before invoking `saveSteering()`).
+   - *Rationale*: Magnifies fine center-trim angles into a comfortable thumb arc while keeping `0°` anchored at 12 o'clock and preventing WebBLE GATT queue saturation during fast drags.
 
-5. **Reusability across `BenchApp` and future `mobile-cockpit-ui`**
-   - *Decision*: Keep `SpeedCalRuler` and `SteeringCalDial` as pure controlled components in `src/components/` driven by props (`valueMeters`, `theoreticalMeters`, `disabled`, `onChange` on `SpeedCalRuler`; `trimDeg`, `minTrimDeg`, `maxTrimDeg`, `leftLimit`, `centerPos`, `rightLimit`, `disabled`, `onChange` on `SteeringCalDial`).
-   - *Rationale*: Both `BenchApp` and future `CalibrateTab` pass state from `VehicleSession` with zero duplication or coupling to tab layout.
+7. **Reusability across `BenchApp` and future `mobile-cockpit-ui`**
+   - *Decision*: Keep `SpeedCalRuler` and `SteeringCalDial` as pure controlled components in `src/components/` (`valueMeters`, `theoreticalMeters`, `disabled`, `onChange` on `SpeedCalRuler`; `trimDeg`, `minTrimDeg`, `maxTrimDeg`, `leftLimit`, `centerPos`, `rightLimit`, `disabled`, `onChange` on `SteeringCalDial`) without internal Save/Cancel buttons; host views (`BenchApp`, future `CalibrateTab`) render `Save Steering Cal` and `Save Speed Cal` alongside them.
+   - *Rationale*: Both `BenchApp` and future `CalibrateTab` pass state from `VehicleSession` with zero layout coupling.
 
 ## Risks / Trade-offs
 
-- **[Accidental brush on live dial shifts steering center]** → Mitigated by gating `SteeringCalDial` strictly to `READY` (`canAdjustSteeringCenter` disables it while `DRIVING` or `CALIBRATING`) and providing an always-visible `0°` Reset button right beside `-1°` / `+1°`.
-- **[Changing `steeringClampRatio` mid-session after a large trim]** → If `updateHubParameters({ steeringClampRatio })` tightens clamp bounds below an already-trimmed `centerPos`, `getSteeringTrimState().trimDeg` continues reporting the actual signed offset `(centerPos - rawCenterPos) * steerPolarity` without modifying `centerPos`, while `SteeringCalDial` clamps only the visual knob position to `[minTrimDeg, maxTrimDeg]` and subsequent `setSteeringCenterTrim()` commands validate against the tightened `[minTrimDeg, maxTrimDeg]`. Documented in unit tests.
-- **[`mobile-cockpit-ui` is an in-flight sibling change]** → Its `CalibrateTab` task/spec must be reconciled before application so it mounts `SpeedCalRuler`, `SteeringCalDial`, and `createLatestCoalescer` instead of a duplicate `<input>` / button form (captured in `tasks.md` follow-up).
+- **[Changing `steeringClampRatio` mid-calibration after a large preview trim]** → If `updateHubParameters({ steeringClampRatio })` tightens clamp bounds below a previously previewed `centerPos` while in `CALIBRATING`, `getSteeringTrimState().trimDeg` continues reporting the actual signed offset `(centerPos - rawCenterPos) * steerPolarity` without mutating the pending `centerPos`, while `SteeringCalDial` clamps only the visual knob position to `[minTrimDeg, maxTrimDeg]` and subsequent `previewSteeringCenter()` / `saveSteeringCalibration(trimDeg)` calls validate against the tightened bounds. Documented in unit tests.
+- **[Removing `cancelSpeedCalibration` and `Cancel` buttons]** → Users cannot exit an in-progress calibration via a dedicated Cancel button; instead `E-STOP` -> `Resume`, `Reset Cal`, or `Disconnect` safely aborts and returns to `READY` / `DISCONNECTED`. Keeps UI minimal and uniform across steering and speed calibration.
+- **[`mobile-cockpit-ui` is an in-flight sibling change]** → Its `hub-setup-views` spec, `design.md`, and `tasks.md` (`CalibrateTab`) still reference `runSteeringCalibration`, `Cancel Run`, and numeric `<input>`; reconcile them to the Cancel-free 2-step flow using `SteeringCalDial`, `SpeedCalRuler`, and `createLatestCoalescer` before applying `mobile-cockpit-ui` (captured in `tasks.md` follow-up).

@@ -7,17 +7,17 @@
 
 #### Scenario: Capabilities reflect driver state and readiness
 - **WHEN** `VehicleSession` transitions between `DISCONNECTED`, `READY`, `CALIBRATING`, `DRIVING`, and `EMERGENCY_STOP`
-- **THEN** `session.getCapabilities()` returns accurate booleans for `canConnect`, `canDisconnect`, `canSetLed`, `canCalibrate`, `canAdjustSteeringCenter` (true only in connected `READY` with battery OK and `isSteeringReady()`), `canSaveSpeedCalibration`, `canCancelSpeedCalibration`, `canDrive`, `canSteer`, `canBrake`, `canEmergencyStop`, and `canResume`
+- **THEN** `session.getCapabilities()` returns accurate booleans for `canConnect`, `canDisconnect`, `canSetLed`, `canCalibrate`, `canPreviewSteeringCenter` (true only in connected `CALIBRATING` with battery OK, steering homing complete, and no save in flight), `canSaveSteeringCalibration`, `canSaveSpeedCalibration`, `canDrive`, `canSteer`, `canBrake`, `canEmergencyStop`, and `canResume`
 
 ## ADDED Requirements
 
-### Requirement: Steering trim and speed preview helpers on session.calibration
-`session.calibration` SHALL expose `setSteeringCenterTrim(trimDeg)` (logged via `DebugLogger` as `calibration.setSteeringCenterTrim`), `getSteeringTrimState()`, and `getSpeedTheoreticalMeters()` so UI calibration controls read bounds and apply live steering center adjustments without importing `src/driver/*`.
+### Requirement: Two-step calibration controls on session.calibration
+`session.calibration` SHALL expose `startSteering()`, `previewSteeringCenter(trimDeg)`, `saveSteering(trimDeg?)`, `isSteeringRunCompleted()`, `getSteeringTrimState()`, `startSpeed()`, `saveSpeed(measuredMeters)`, `isSpeedRunCompleted()`, `getSpeedTheoreticalMeters()`, and `reset(hubId?)` (omitting `runSteering` and `cancelSpeed`), logging mutating commands via `DebugLogger`.
 
-#### Scenario: Session calibration trims steering center and records debug entry
-- **WHEN** `session.calibration.setSteeringCenterTrim(3)` is called in connected `READY` after steering calibration with debug logging enabled
-- **THEN** steering moves to the updated `centerPos`, the active `HubProfile` reflects the new center, and `session.debugLog.getEntries()` contains a `cmd` entry tagged `calibration.setSteeringCenterTrim`
+#### Scenario: Two-step steering calibration previews and saves with debug logging
+- **WHEN** `session.calibration.startSteering()`, `previewSteeringCenter(3)`, and `saveSteering()` execute while debug logging is enabled
+- **THEN** `previewSteeringCenter(3)` moves steering live, `saveSteering()` persists the trimmed center and transitions to `READY`, and `session.debugLog.getEntries()` records `calibration.startSteering`, `calibration.previewSteeringCenter`, and `calibration.saveSteering` entries
 
 #### Scenario: Session calibration exposes trim bounds and speed theoretical meters
 - **WHEN** UI components query `session.calibration.getSteeringTrimState()` and `session.calibration.getSpeedTheoreticalMeters()`
-- **THEN** they receive the current `SteeringTrimState` (or `null` before homing) and the active theoretical distance in meters directly from `VehicleSession`
+- **THEN** they receive the active `SteeringTrimState` during pending steering calibration (or `null` outside it) and the theoretical distance in meters directly from `VehicleSession`

@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Hardware bench test interface
-`BenchApp` SHALL import only UI, `src/session/*`, and `src/core/*` modules (never `src/lwp/*` or `src/driver/*`), exposing controls for Hub Connect/Disconnect, a dedicated Hub LED block, live state/battery/voltage/temp/speed/encoder readouts, Steering Calibration with live `SteeringCalDial` trim, 1m Speed Calibration (`Start`, `Save`, `Cancel`, `Reset`) with `SpeedCalRuler`, Speed/Steer/Brake/`E-STOP`/`Resume`, and Debug Log toggle + Copy JSON Trace.
+`BenchApp` SHALL import only UI, `src/session/*`, and `src/core/*` modules (never `src/lwp/*` or `src/driver/*`), exposing Hub Connect/Disconnect, a dedicated Hub LED block, live state/battery/voltage/temp/speed/encoder readouts, Cancel-free 2-step Steering Cal (`Start`, `SteeringCalDial`, `Save`), Cancel-free 1m Speed Cal (`Start`, `SpeedCalRuler`, `Save`), `Reset Cal`, Speed/Steer/Brake/`E-STOP`/`Resume`, and Debug Log toggle + Copy JSON Trace.
 
 #### Scenario: Bench UI operates solely through VehicleSession
 - **WHEN** `BenchApp` connects, runs calibration, adjusts LED, drives, triggers E-STOP, or exports a debug trace
@@ -17,10 +17,10 @@
 - **WHEN** `BenchApp` renders
 - **THEN** a dedicated Hub LED section, separate from the Hub Connect/Disconnect block, shows one button per named preset color (e.g. `Pink`, `Red`, `White`) with a matching swatch, highlights the active profile's `ledColor`, and clicking a button calls `session.hub.setLed(<name>)`
 
-#### Scenario: Bench UI trims steering center live via SteeringCalDial after steering calibration
-- **WHEN** steering auto-homing completes in `BenchApp` (`caps.canAdjustSteeringCenter === true`) and the user nudges or rotates `SteeringCalDial`
-- **THEN** `BenchApp` dispatches coalesced `session.calibration.setSteeringCenterTrim(trimDeg)` calls without Save/Cancel buttons and cancels any pending trim updates upon leaving `READY`
+#### Scenario: Bench UI runs 2-step steering calibration with live dial preview and save
+- **WHEN** the user runs `Start Steering Cal`, adjusts `SteeringCalDial` while `caps.canPreviewSteeringCenter` is true, and clicks `Save Steering Cal`
+- **THEN** `BenchApp` dispatches coalesced `session.calibration.previewSteeringCenter(trimDeg)` calls during adjustment, cancels pending coalesced previews before calling `session.calibration.saveSteering()` (and whenever leaving `CALIBRATING`), renders no Cancel button, and enables driving/steering once saved
 
 #### Scenario: Bench UI adjusts measured speed distance via SpeedCalRuler and saves kCal
 - **WHEN** the user runs `Start 1m Speed Cal` (resetting `SpeedCalRuler` to `1.00 m`), adjusts distance via `SpeedCalRuler`, and clicks `Save Speed Cal`
-- **THEN** `BenchApp` displays the live `kCal` preview and calls `session.calibration.saveSpeed(measuredMeters)` with the ruler's selected value
+- **THEN** `BenchApp` displays the live `kCal` preview, renders no Cancel button, and calls `session.calibration.saveSpeed(measuredMeters)` with the ruler's selected value

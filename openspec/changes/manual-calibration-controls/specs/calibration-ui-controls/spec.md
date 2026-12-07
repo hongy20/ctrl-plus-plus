@@ -29,17 +29,21 @@ Defines reusable, pointer-captured calibration UI controls (`SpeedCalRuler`, `St
 - **THEN** pointer drags ignore input, nudge/reset buttons and the numeric input are disabled, and `onChange` is not invoked
 
 ### Requirement: Reusable steering calibration dial component
-`src/components/SteeringCalDial.tsx` SHALL import only from `src/core/*`, `src/session/*`, or sibling UI modules, render a top-arc clock dial around 12 o'clock (`0°` = auto-homed midpoint) with pointer-captured rotational drag bounded strictly to `[minTrimDeg, maxTrimDeg]`, `-1°` / `0°` Reset / `+1°` buttons, live trim and limit readouts, and immediate live `onChange` updates with no Save or Cancel buttons.
+`src/components/SteeringCalDial.tsx` SHALL import only from `src/core/*`, `src/session/*`, or sibling UI modules, render a top-arc clock dial around 12 o'clock (`0°` = auto-homed midpoint) with pointer-captured rotational drag (visual knob clamped to `[minTrimDeg, maxTrimDeg]`), `-1°` / `0°` Reset / `+1°` buttons, true `trimDeg` and limit readouts, and immediate live `onChange` updates without internal Save/Cancel buttons.
 
 #### Scenario: Dragging or nudging the dial emits clamped integer trim immediately
 - **WHEN** `SteeringCalDial` is enabled with `minTrimDeg: -24`, `maxTrimDeg: 24` and the user rotates the dial or clicks `+1°` / `-1°`
-- **THEN** `onChange` fires immediately with an integer degree clamped within `[-24, 24]` without requiring a Save or Cancel button
+- **THEN** `onChange` fires immediately with an integer degree clamped within `[-24, 24]`; host views provide the external `Save Steering Cal` action alongside the dial
+
+#### Scenario: Tightened bounds clamp only the visual knob while displaying true trimDeg
+- **WHEN** `trimDeg` is `30` while `minTrimDeg: -20`, `maxTrimDeg: 20`
+- **THEN** the readout displays `+30°`, the visual knob renders clamped at the `+20°` limit stop, and dragging/nudging emits values clamped to `[-20, 20]`
 
 #### Scenario: Reset button returns steering trim to 12 o'clock
 - **WHEN** current trim is non-zero and the user clicks the `0°` Reset button
 - **THEN** `onChange(0)` fires immediately to return the wheels to the auto-homed midpoint
 
-#### Scenario: Disabled dial locks interaction before homing or outside READY
+#### Scenario: Disabled dial locks interaction before homing or outside CALIBRATING
 - **WHEN** `SteeringCalDial` is rendered with `disabled={true}`
 - **THEN** pointer drags and fine buttons do not emit `onChange`
 
