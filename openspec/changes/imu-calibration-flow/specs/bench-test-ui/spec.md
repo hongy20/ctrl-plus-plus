@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Hardware bench test interface
-`BenchApp` SHALL import only UI, `src/session/*`, and `src/core/*` modules (never `src/lwp/*` or `src/driver/*`), exposing Hub Connect/Disconnect, a dedicated Hub LED block, live state/battery/voltage/temp/speed/encoder readouts, Cancel-free 2-step Steering Cal (`Start`, `SteeringCalDial`, `Save`), Cancel-free 1m Speed Cal (`Start`, `SpeedCalRuler`, `Save`), `Reset Cal`, Speed/Steer/Brake/`E-STOP`/`Resume`, and Debug Log toggle + Copy JSON Trace.
+`BenchApp` SHALL import only UI, `src/session/*`, and `src/core/*` modules (never `src/lwp/*` or `src/driver/*`), exposing Hub Connect/Disconnect, Hub LED block, live telemetry including Heading, `Run Steering Cal` (`->` IMU trim summary), steering-gated Cancel-free 1m Speed Cal (`Start`, `SpeedCalRuler`, `Save`), `Reset Cal`, Speed/Steer/Brake/`E-STOP`/`Resume`, and Debug Log controls.
 
 #### Scenario: Bench UI operates solely through VehicleSession
 - **WHEN** `BenchApp` connects, runs calibration, adjusts LED, drives, triggers E-STOP, or exports a debug trace
@@ -17,9 +17,9 @@
 - **WHEN** `BenchApp` renders
 - **THEN** a dedicated Hub LED section, separate from the Hub Connect/Disconnect block, shows one button per named preset color (e.g. `Pink`, `Red`, `White`) with a matching swatch, highlights the active profile's `ledColor`, and clicking a button calls `session.hub.setLed(<name>)`
 
-#### Scenario: Bench UI runs 2-step steering calibration with live dial preview and save
-- **WHEN** the user runs `Start Steering Cal`, adjusts `SteeringCalDial` while `caps.canPreviewSteeringCenter` is true, and clicks `Save Steering Cal`
-- **THEN** `BenchApp` dispatches coalesced `session.calibration.previewSteeringCenter(trimDeg)` calls during adjustment, cancels pending coalesced previews before calling `session.calibration.saveSteering()` (and whenever leaving `CALIBRATING`), renders no Cancel button, and enables driving/steering once saved
+#### Scenario: Bench UI gates 1m Speed Cal until Steering Cal completes and shows IMU summary
+- **WHEN** the hub connects in `READY` with `isSteeringReady() === false`, the user clicks `Run Steering Cal`, and IMU-trimmed calibration completes
+- **THEN** `Start 1m Speed Cal` is disabled until `Run Steering Cal` completes (`caps.canStartSpeedCalibration === true`), and `BenchApp` displays the IMU trim summary (`rawCenterPos`, `finalCenterPos`, `Δyaw`, `attempts`)
 
 #### Scenario: Bench UI adjusts measured speed distance via SpeedCalRuler and saves kCal
 - **WHEN** the user runs `Start 1m Speed Cal` (resetting `SpeedCalRuler` to `1.00 m`), adjusts distance via `SpeedCalRuler`, and clicks `Save Speed Cal`
