@@ -10,12 +10,16 @@ import {
   STEER_CAL_SPEED,
   STEER_END_STATE,
   STEER_ROLL_TRIM_DEADBAND_DEG,
+  STEER_ROLL_TRIM_EARLY_YAW_DEG,
   STEER_ROLL_TRIM_GAIN,
   STEER_ROLL_TRIM_MAX_ATTEMPTS,
   STEER_ROLL_TRIM_MAX_OFFSET_RATIO,
+  STEER_ROLL_TRIM_MAX_STALL_RETRIES,
   STEER_ROLL_TRIM_MAX_STEP_DEG,
   STEER_ROLL_TRIM_METERS,
+  STEER_ROLL_TRIM_MIN_METERS,
   STEER_ROLL_TRIM_SETTLE_MS,
+  STEER_ROLL_TRIM_SHRINK_RATIO,
   STEER_ROLL_TRIM_SPEED,
   STEER_ROLL_TRIM_TIMEOUT_MS,
 } from '../core/constants.ts';
@@ -239,7 +243,11 @@ export async function runSteeringCalibrationFlow(
     });
   };
 
-  const executeRoll = async (signedSpeed: number, targetDeg: number): Promise<void> => {
+  const executeRoll = async (
+    signedSpeed: number,
+    targetDeg: number,
+    options?: { headingStart?: number; allowStall?: boolean },
+  ): Promise<{ outcome: 'completed' | 'early-yaw' | 'stalled'; actualDeg: number }> => {
     if (abortReason) {
       throw abortReason;
     }
@@ -251,35 +259,34 @@ export async function runSteeringCalibrationFlow(
       throw abortReason;
     }
 
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const stallTracker = new StallTracker(rollStartAt);
+    return new Promise<{ outcome: 'completed' | 'early-yaw' | 'stalled'; actualDeg: number }>(
+      (resolve, reject) => {
+        let settled = false;
+        const stallTracker = new StallTracker(rollStartAt);
 
-      const cleanup = () => {
-        clearInterval(pollTimer);
-        clearTimeout(timeoutTimer);
-        unsubscribeTelemetry();
-        if (activePassAbort === abortRoll) {
-          activePassAbort = null;
-        }
-      };
+        const cleanup = () => {
+          clearInterval(pollTimer);
+          clearTimeout(timeoutTimer);
+          unsubscribeTelemetry();
+          if (activePassAbort === abortRoll) {
+            activePassAbort = null;
+          }
+        };
 
-      const abortRoll = (err: Error) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        reject(err);
-      };
-      activePassAbort = abortRoll;
+        const abortRoll = (err: Error) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+        activePassAbort = abortRoll;
 
-      const evaluateSample = (tel: MotorTelemetry, now: number) => {
-        if (settled || tel.updatedAt < rollStartAt) {
-          return;
-        }
-
-        if (Math.abs(tel.angleDeg - startAngleDeg) >= targetDeg) {
+        const finishRoll = (
+          outcome: 'completed' | 'early-yaw' | 'stalled',
+          actualDeg: number,
+        ) => {
           settled = true;
           cleanup();
           void ctx
@@ -289,38 +296,65 @@ export async function runSteeringCalibrationFlow(
               if (abortReason) {
                 reject(abortReason);
               } else {
-                resolve();
+                resolve({ outcome, actualDeg });
               }
             });
-          return;
-        }
+        };
 
-        if (stallTracker.evaluate(tel, now)) {
+        const evaluateSample = (tel: MotorTelemetry, now: number) => {
+          if (settled || tel.updatedAt < rollStartAt) {
+            return;
+          }
+
+          const actualDeg = Math.abs(tel.angleDeg - startAngleDeg);
+
+          if (actualDeg >= targetDeg) {
+            finishRoll('completed', actualDeg);
+            return;
+          }
+
+          if (options?.headingStart !== undefined) {
+            const liveHeading = ctx.getHeadingDeg();
+            if (
+              liveHeading !== null &&
+              Math.abs(liveHeading - options.headingStart) >= STEER_ROLL_TRIM_EARLY_YAW_DEG
+            ) {
+              finishRoll('early-yaw', actualDeg);
+              return;
+            }
+          }
+
+          if (stallTracker.evaluate(tel, now)) {
+            if (options?.allowStall) {
+              finishRoll('stalled', actualDeg);
+            } else {
+              void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+              abortRoll(new Error('Steering roll-trim aborted due to drive motor stall.'));
+            }
+          }
+        };
+
+        const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
+          if (portId === ctx.drivePort) {
+            evaluateSample(tel, Date.now());
+          }
+        });
+
+        const pollTimer = setInterval(() => {
+          const current = ctx.getPortTelemetry(ctx.drivePort);
+          if (current) {
+            evaluateSample(current, Date.now());
+          }
+        }, STALL_POLL_INTERVAL_MS);
+
+        const timeoutTimer = setTimeout(() => {
           void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
-          abortRoll(new Error('Steering roll-trim aborted due to drive motor stall.'));
-        }
-      };
-
-      const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
-        if (portId === ctx.drivePort) {
-          evaluateSample(tel, Date.now());
-        }
-      });
-
-      const pollTimer = setInterval(() => {
-        const current = ctx.getPortTelemetry(ctx.drivePort);
-        if (current) {
-          evaluateSample(current, Date.now());
-        }
-      }, STALL_POLL_INTERVAL_MS);
-
-      const timeoutTimer = setTimeout(() => {
-        void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
-        abortRoll(
-          new Error(`Steering roll-trim timed out after ${STEER_ROLL_TRIM_TIMEOUT_MS} ms.`),
-        );
-      }, STEER_ROLL_TRIM_TIMEOUT_MS);
-    });
+          abortRoll(
+            new Error(`Steering roll-trim timed out after ${STEER_ROLL_TRIM_TIMEOUT_MS} ms.`),
+          );
+        }, STEER_ROLL_TRIM_TIMEOUT_MS);
+      },
+    );
   };
 
   try {
@@ -382,7 +416,17 @@ export async function runSteeringCalibrationFlow(
       ctx.driveGearRatio,
       STEER_ROLL_TRIM_METERS,
     );
-    if (!Number.isFinite(rollTargetDeg) || rollTargetDeg < 1) {
+    const minRollTargetDeg = computeSpeedCalTargetDeg(
+      ctx.tireDiameterMm,
+      ctx.driveGearRatio,
+      STEER_ROLL_TRIM_MIN_METERS,
+    );
+    if (
+      !Number.isFinite(rollTargetDeg) ||
+      rollTargetDeg < 1 ||
+      !Number.isFinite(minRollTargetDeg) ||
+      minRollTargetDeg < 1
+    ) {
       throw new Error(`Invalid steering roll-trim displacement: ${rollTargetDeg}°.`);
     }
 
@@ -397,11 +441,14 @@ export async function runSteeringCalibrationFlow(
       rawCenterPos + Math.floor(halfRight * STEER_ROLL_TRIM_MAX_OFFSET_RATIO),
     );
 
+    let currentRollTargetDeg = rollTargetDeg;
+    let lastForwardDeg = 0;
+    let stallRetries = 0;
     let currentCenter = rawCenterPos;
     let best: { centerPos: number; deltaYaw: number } | null = null;
     let attempts = 0;
 
-    for (let attempt = 1; attempt <= STEER_ROLL_TRIM_MAX_ATTEMPTS; attempt += 1) {
+    for (let attempt = 1; attempt <= STEER_ROLL_TRIM_MAX_ATTEMPTS; ) {
       if (abortReason) {
         throw abortReason;
       }
@@ -417,10 +464,11 @@ export async function runSteeringCalibrationFlow(
         ),
       );
 
-      if (attempt === 1) {
+      if (lastForwardDeg >= 1) {
+        await executeRoll(-STEER_ROLL_TRIM_SPEED * ctx.drivePolarity, lastForwardDeg);
+        lastForwardDeg = 0;
         await waitSettle(STEER_ROLL_TRIM_SETTLE_MS);
       } else {
-        await executeRoll(-STEER_ROLL_TRIM_SPEED * ctx.drivePolarity, rollTargetDeg);
         await waitSettle(STEER_ROLL_TRIM_SETTLE_MS);
       }
 
@@ -433,7 +481,31 @@ export async function runSteeringCalibrationFlow(
         throw new Error('IMU heading became unavailable during steering roll-trim.');
       }
 
-      await executeRoll(STEER_ROLL_TRIM_SPEED * ctx.drivePolarity, rollTargetDeg);
+      const rollResult = await executeRoll(
+        STEER_ROLL_TRIM_SPEED * ctx.drivePolarity,
+        currentRollTargetDeg,
+        { headingStart, allowStall: true },
+      );
+
+      if (abortReason) {
+        throw abortReason;
+      }
+
+      if (rollResult.outcome === 'stalled') {
+        const nextTargetDeg = Math.floor(rollResult.actualDeg * STEER_ROLL_TRIM_SHRINK_RATIO);
+        if (stallRetries >= STEER_ROLL_TRIM_MAX_STALL_RETRIES || nextTargetDeg < minRollTargetDeg) {
+          throw new Error(
+            'Steering roll-trim aborted due to drive motor stall: not enough clear space.',
+          );
+        }
+        stallRetries += 1;
+        currentRollTargetDeg = nextTargetDeg;
+        lastForwardDeg = rollResult.actualDeg;
+        await waitSettle(STEER_ROLL_TRIM_SETTLE_MS);
+        continue;
+      }
+
+      lastForwardDeg = rollResult.actualDeg;
       await waitSettle(STEER_ROLL_TRIM_SETTLE_MS);
 
       if (abortReason) {
@@ -465,6 +537,7 @@ export async function runSteeringCalibrationFlow(
         break;
       }
       currentCenter = nextCenter;
+      attempt += 1;
     }
 
     const finalCenterPos = best?.centerPos ?? rawCenterPos;

@@ -5,7 +5,9 @@ import {
   HUB_IMU_ORIENTATION_PORT,
   STALL_HOLD_MS,
   STEER_ROLL_TRIM_METERS,
+  STEER_ROLL_TRIM_MIN_METERS,
   STEER_ROLL_TRIM_SETTLE_MS,
+  STEER_ROLL_TRIM_SHRINK_RATIO,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
 import type { DebugTrace } from '../core/debug-logger.ts';
@@ -884,5 +886,74 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await session.drive.setSpeed(-session.drive.getMaxSpeedMps() * 0.3);
     expect(session.drive.isBlocked()).toBe(false);
     expect(session.getState()).toBe('DRIVING');
+  });
+
+  it('adapts steering roll-trim to forward stall with sufficient space and aborts cleanly when clear space falls below threshold', async () => {
+    const adapter = new MockHubAdapter('hub-e2e-adaptive-roll', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 90);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+
+    // Case 1: Forward stall with sufficient space shrinks cap, backs up exact actualDeg, retries, and unlocks Speed Cal
+    const recoverPromise = session.calibration.runSteering();
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, -40));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 40));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+    const minRollTargetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12, STEER_ROLL_TRIM_MIN_METERS);
+    const stallDeg = Math.ceil(minRollTargetDeg / STEER_ROLL_TRIM_SHRINK_RATIO) + 100;
+    const shrunkTargetDeg = Math.floor(stallDeg * STEER_ROLL_TRIM_SHRINK_RATIO);
+
+    // Obstacle bump skews yaw (+8 deg raw -8), discarded on stall after STALL_HOLD_MS
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -8, 0, 0));
+    adapter.emitMessage(encodePosPacket(0x00, -stallDeg));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+
+    // Reverse exact stallDeg -> settle -> retry completes at shrunkTargetDeg within deadband (+1 deg)
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -9, 0, 0));
+    adapter.emitMessage(encodePosPacket(0x00, -shrunkTargetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+
+    const recovered = await recoverPromise;
+    expect(recovered.mode).toBe('imu-roll');
+    expect(recovered.attempts).toBe(1);
+    expect(recovered.finalCenterPos).toBe(0);
+    expect(session.drive.isSteeringReady()).toBe(true);
+    expect(session.getCapabilities().canStartSpeedCalibration).toBe(true);
+
+    // Case 2: Tight obstacle stalls below minimum clear space -> resets ready state cleanly in READY
+    const tightPromise = session.calibration.runSteering();
+    const tightAssert = expect(tightPromise).rejects.toThrow(/not enough clear space/i);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, -40));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 40));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+
+    adapter.emitMessage(encodePosPacket(0x00, -shrunkTargetDeg - 250));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await tightAssert;
+
+    expect(session.getState()).toBe('READY');
+    expect(session.drive.isSteeringReady()).toBe(false);
+    expect(session.getCapabilities().canStartSpeedCalibration).toBe(false);
   });
 });

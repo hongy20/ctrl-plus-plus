@@ -69,21 +69,21 @@
 ## ADDED Requirements
 
 ### Requirement: IMU straight-roll steering trim constants
-`src/core/constants.ts` SHALL export `STEER_ROLL_TRIM_METERS = 0.6`, `STEER_ROLL_TRIM_SPEED = 35`, `STEER_ROLL_TRIM_TIMEOUT_MS = 6000`, `STEER_ROLL_TRIM_SETTLE_MS = 250`, `STEER_ROLL_TRIM_DEADBAND_DEG = 2.0`, `STEER_ROLL_TRIM_GAIN = 0.35`, `STEER_ROLL_TRIM_MAX_STEP_DEG = 8`, `STEER_ROLL_TRIM_MAX_ATTEMPTS = 3`, and `STEER_ROLL_TRIM_MAX_OFFSET_RATIO = 0.5`.
+`src/core/constants.ts` SHALL export canonical `STEER_ROLL_TRIM_*` constants: `METERS = 0.4`, `MIN_METERS = 0.2`, `SHRINK_RATIO = 0.75`, `MAX_STALL_RETRIES = 2`, `EARLY_YAW_DEG = 15`, `SPEED = 35`, `TIMEOUT_MS = 6000`, `SETTLE_MS = 250`, `DEADBAND_DEG = 2.0`, `GAIN = 0.35`, `MAX_STEP_DEG = 8`, `MAX_ATTEMPTS = 3`, and `MAX_OFFSET_RATIO = 0.5`.
 
 #### Scenario: IMU straight-roll trim constants match canonical values
-- **WHEN** driver modules or unit tests import IMU steering trim constants
+- **WHEN** driver modules or unit tests import `STEER_ROLL_TRIM_METERS` (0.4), `STEER_ROLL_TRIM_MIN_METERS` (0.2), `STEER_ROLL_TRIM_SHRINK_RATIO` (0.75), `STEER_ROLL_TRIM_MAX_STALL_RETRIES` (2), `STEER_ROLL_TRIM_EARLY_YAW_DEG` (15), `STEER_ROLL_TRIM_SPEED` (35), `STEER_ROLL_TRIM_TIMEOUT_MS` (6000), `STEER_ROLL_TRIM_SETTLE_MS` (250), `STEER_ROLL_TRIM_DEADBAND_DEG` (2.0), `STEER_ROLL_TRIM_GAIN` (0.35), `STEER_ROLL_TRIM_MAX_STEP_DEG` (8), `STEER_ROLL_TRIM_MAX_ATTEMPTS` (3), and `STEER_ROLL_TRIM_MAX_OFFSET_RATIO` (0.5)
 - **THEN** every exported constant matches its specified canonical name and numeric value
 
 ### Requirement: IMU straight-roll steering trim
-When IMU heading is live during `runSteeringCalibration()`, it SHALL run up to `STEER_ROLL_TRIM_MAX_ATTEMPTS` forward rolls (`0.6 m` at speed `35`, return-reversing before re-attempts), settle `250 ms`, stop early on `|Δyaw| <= 2°`, clamp step (`±8°`) and offset (`±50%` half-span strictly inside `(leftLimit, rightLimit)`), pick the lowest-drift evaluated center, and abort unsaved on roll stall, timeout, safety, or epoch change.
+When live IMU heading exists, `runSteeringCalibration()` SHALL run up to `3` forward rolls (`<= 0.4 m` nominal cap, `15°` early-yaw cutoff), return-reverse exact `actualDeg` before re-attempts, shrink cap `0.75×` on forward stall (`<= 2` retries if `>= 0.2 m`), pick best `|Δyaw|` (`<= 2°` deadband, `±8°` step, `50%` half-span), or abort unsaved on tight space/reverse stall/timeout.
 
 #### Scenario: Converges straight tracking across forward roll and return pass
-- **WHEN** homing finds `[-110, 90]` (`rawCenterPos = -10`), forward roll 1 drifts `+12°` clockwise, return reverse repositions the car, and forward roll 2 at trimmed center `-14` (`step = round(-12 * 0.35) = -4`) drifts `+1.0°`
+- **WHEN** homing finds `[-110, 90]` (`rawCenterPos = -10`), forward roll 1 drifts `+12°` clockwise, return reverse repositions the car by exact `actualDeg`, and forward roll 2 at trimmed center `-14` (`step = round(-12 * 0.35) = -4`) drifts `+1.0°`
 - **THEN** loop stops early inside `STEER_ROLL_TRIM_DEADBAND_DEG`, moves steering to `-14`, commits `{ leftLimit: -110, rightLimit: 90, centerPos: -14 }`, marks `isSteeringReady()` true, enters `READY`, and returns `mode: 'imu-roll'` with `attempts: 2`
 
 #### Scenario: Finishes in one roll when initial homing is already within deadband
-- **WHEN** forward roll 1 at `rawCenterPos` finishes `0.6 m` with settled `|Δyaw| <= STEER_ROLL_TRIM_DEADBAND_DEG`
+- **WHEN** forward roll 1 at `rawCenterPos` finishes `rollTargetDeg` (`0.4 m` nominal) with settled `|Δyaw| <= STEER_ROLL_TRIM_DEADBAND_DEG`
 - **THEN** no return reverse or additional roll runs, `finalCenterPos` equals `rawCenterPos`, and `SteeringCalibrationResult` resolves with `attempts: 1`
 
 #### Scenario: Selects best measured center if yaw drift worsens or fails to converge
@@ -94,8 +94,20 @@ When IMU heading is live during `runSteeringCalibration()`, it SHALL run up to `
 - **WHEN** `runSteeringCalibration()` finishes stop-to-stop homing and `getHeadingDeg()` is `null`
 - **THEN** no drive roll is executed, `{ leftLimit, rightLimit, centerPos: rawCenterPos }` commits cleanly, and `SteeringCalibrationResult` returns `mode: 'homing-fallback'`
 
-#### Scenario: Aborts without saving if straight roll stalls or times out
-- **WHEN** the drive motor stalls (`< 2°` chatter for `STALL_HOLD_MS`) or exceeds `STEER_ROLL_TRIM_TIMEOUT_MS` during a forward or return roll
+#### Scenario: Shrinks roll cap on forward stall when enough clear space remains and discards stalled yaw
+- **WHEN** forward attempt 1 stalls after traveling `actualDeg` such that `floor(actualDeg * 0.75) >= minRollTargetDeg` (even with huge impact-skewed yaw drift)
+- **THEN** the driver brakes, discards the stalled pass yaw, settles `STEER_ROLL_TRIM_SETTLE_MS`, shrinks the roll cap to `floor(actualDeg * 0.75)`, reverses by exact `actualDeg`, and retries attempt 1 without consuming a trim attempt
+
+#### Scenario: Aborts without saving when shrunk distance falls below minimum threshold or stall retries exhaust
+- **WHEN** a forward roll stalls with `floor(actualDeg * 0.75) < minRollTargetDeg` (`STEER_ROLL_TRIM_MIN_METERS`) or exceeds `STEER_ROLL_TRIM_MAX_STALL_RETRIES`
+- **THEN** the drive motor brakes (`StartPower(drivePort, 127)`), stored calibration is left unchanged, `isSteeringReady()` remains `false`, `CALIBRATING` returns to `READY`, and `runSteeringCalibration()` rejects with an insufficient clear-space error
+
+#### Scenario: Stops forward roll early on excessive yaw drift and reverses exact actualDeg
+- **WHEN** live `|Δyaw|` reaches `STEER_ROLL_TRIM_EARLY_YAW_DEG` (`15°`) mid-roll at partial displacement `actualDeg < rollTargetDeg`
+- **THEN** the forward roll brakes early, trims steering using measured `deltaYaw`, and return-reverses by exact `actualDeg` rather than full `rollTargetDeg` before attempt 2
+
+#### Scenario: Aborts without saving if return-reverse stalls or straight roll times out
+- **WHEN** the drive motor stalls during a return-reverse pass or exceeds `STEER_ROLL_TRIM_TIMEOUT_MS` during any roll
 - **THEN** the drive motor brakes (`StartPower(drivePort, 127)`), stored calibration is left unchanged, `isSteeringReady()` remains `false`, `CALIBRATING` returns to `READY`, and `runSteeringCalibration()` rejects
 
 ### Requirement: Save empirical speed calibration

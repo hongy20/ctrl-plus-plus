@@ -4,8 +4,11 @@ import {
   CALIBRATION_STALL_TIMEOUT_MS,
   SPEED_CAL_TIMEOUT_MS,
   STALL_HOLD_MS,
+  STEER_ROLL_TRIM_EARLY_YAW_DEG,
   STEER_ROLL_TRIM_METERS,
+  STEER_ROLL_TRIM_MIN_METERS,
   STEER_ROLL_TRIM_SETTLE_MS,
+  STEER_ROLL_TRIM_SHRINK_RATIO,
   STEER_ROLL_TRIM_TIMEOUT_MS,
 } from '../core/constants.ts';
 import type { HubProfile, MotorTelemetry } from '../core/contracts.ts';
@@ -949,5 +952,227 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     await guardAssert;
     expect(onCommitBlocked).not.toHaveBeenCalled();
+  });
+
+  it('adapts steering roll-trim to forward stall shrink, minimum space abort, exhausted stall retries, reverse stall abort, and early-yaw stop', async () => {
+    const flush = async (ticks = 20) => {
+      for (let i = 0; i < ticks; i += 1) {
+        await Promise.resolve();
+      }
+    };
+    const rollTargetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12, STEER_ROLL_TRIM_METERS);
+    const minRollTargetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12, STEER_ROLL_TRIM_MIN_METERS);
+
+    let steerTel: MotorTelemetry | null = null;
+    let driveTel: MotorTelemetry | null = null;
+    let headingDeg = 0;
+    const listeners = new Set<(portId: number, tel: MotorTelemetry) => void>();
+    const abortRegistry = new AbortRegistry();
+
+    const emitSteer = (angleDeg: number, speedDegPerSec = 0) => {
+      steerTel = { portId: 0x01, angleDeg, speedDegPerSec, updatedAt: Date.now() };
+      for (const l of listeners) l(0x01, steerTel);
+    };
+    const emitDrive = (angleDeg: number, speedDegPerSec: number) => {
+      driveTel = { portId: 0x00, angleDeg, speedDegPerSec, updatedAt: Date.now() };
+      for (const l of listeners) l(0x00, driveTel);
+    };
+
+    const makeCtx = (hubId: string, sent: Uint8Array[] = []) => ({
+      hubId,
+      drivePort: 0x00,
+      drivePolarity: -1 as const,
+      steerPort: 0x01,
+      steerPolarity: 1 as const,
+      tireDiameterMm: 71.6,
+      driveGearRatio: 28 / 12,
+      send: async (pkt: Uint8Array) => {
+        sent.push(pkt);
+      },
+      getPortTelemetry: (portId: number) =>
+        portId === 0x01 ? steerTel : portId === 0x00 ? driveTel : null,
+      getHeadingDeg: () => headingDeg,
+      subscribeTelemetry: (l: (portId: number, tel: MotorTelemetry) => void) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+      registerAbort: (c: () => void) => abortRegistry.register(c),
+      onCommitted: () => undefined,
+    });
+
+    // 1. Forward stall with sufficient space shrinks cap, discards impact-skewed yaw, reverses exact actualDeg, and converges on retry
+    await getOrCreateHubProfile('hub-adaptive-shrink', 'Buggy');
+    headingDeg = 0;
+    driveTel = null;
+    const pShrink = runSteeringCalibrationFlow(makeCtx('hub-adaptive-shrink'));
+    await flush();
+    emitSteer(-60);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    emitSteer(60);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+
+    // Initial settle -> forward roll stalls at 1100 deg (>= minRollTargetDeg / 0.75) with skewed +8 deg yaw
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+    const firstStallDeg = Math.ceil(minRollTargetDeg / STEER_ROLL_TRIM_SHRINK_RATIO) + 100;
+    const shrunkTargetDeg = Math.floor(firstStallDeg * STEER_ROLL_TRIM_SHRINK_RATIO);
+    headingDeg = 8;
+    emitDrive(-firstStallDeg, -150);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+
+    // Post-stall settle -> return-reverse exact firstStallDeg back to 0 -> settle -> retry converges (+1 deg)
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+    emitDrive(0, 200);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+    headingDeg = 9;
+    emitDrive(-shrunkTargetDeg, -200);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+
+    const shrinkRes = await pShrink;
+    expect(shrinkRes.mode).toBe('imu-roll');
+    expect(shrinkRes.attempts).toBe(1);
+    expect(shrinkRes.finalCenterPos).toBe(0);
+    expect(shrinkRes.measuredYawDeltaDeg).toBe(1);
+
+    // 2. Forward stall with insufficient clear space (floor(actualDeg * 0.75) < minRollTargetDeg) aborts unsaved
+    await getOrCreateHubProfile('hub-too-tight', 'Buggy');
+    headingDeg = 0;
+    driveTel = null;
+    const sentTight: Uint8Array[] = [];
+    const pTight = runSteeringCalibrationFlow(makeCtx('hub-too-tight', sentTight));
+    const tightAssert = expect(pTight).rejects.toThrow(/not enough clear space/i);
+    await flush();
+    emitSteer(-50);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    emitSteer(50);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+    emitDrive(-300, -100);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await tightAssert;
+    expect(Array.from(sentTight[sentTight.length - 1])).toEqual([
+      0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127,
+    ]);
+    expect(
+      listRememberedHubs().find((h) => h.hubId === 'hub-too-tight')?.calibration.centerPos,
+    ).toBeNull();
+
+    // 3. Exhausting STEER_ROLL_TRIM_MAX_STALL_RETRIES (2) aborts unsaved on 3rd forward stall
+    await getOrCreateHubProfile('hub-retry-exhaust', 'Buggy');
+    headingDeg = 0;
+    driveTel = null;
+    const pExhaust = runSteeringCalibrationFlow(makeCtx('hub-retry-exhaust'));
+    const exhaustAssert = expect(pExhaust).rejects.toThrow(/not enough clear space/i);
+    await flush();
+    emitSteer(-50);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    emitSteer(50);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+
+    // Stall #1 (1400 -> shrunk cap 1050 >= 747, stallRetries: 1)
+    emitDrive(-1400, -100);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+    emitDrive(0, 200);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+
+    // Stall #2 (1040 -> shrunk cap 780 >= 747, stallRetries: 2)
+    emitDrive(-1040, -100);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+    emitDrive(0, 200);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+
+    // Stall #3 -> stallRetries === 2 triggers insufficient clear-space abort
+    emitDrive(-770, -100);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await exhaustAssert;
+
+    // 4. Return-reverse stall still aborts unsaved instead of retrying
+    await getOrCreateHubProfile('hub-rev-stall', 'Buggy');
+    headingDeg = 0;
+    driveTel = null;
+    const pRevStall = runSteeringCalibrationFlow(makeCtx('hub-rev-stall'));
+    const revStallAssert = expect(pRevStall).rejects.toThrow(/stall/i);
+    await flush();
+    emitSteer(-60);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    emitSteer(60);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+    headingDeg = 10;
+    emitDrive(-rollTargetDeg, -200);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+    emitDrive(-rollTargetDeg + 50, 100);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await revStallAssert;
+
+    // 5. Early-yaw stop (>= STEER_ROLL_TRIM_EARLY_YAW_DEG) trims early and reverses only exact actualDeg
+    await getOrCreateHubProfile('hub-early-yaw', 'Buggy');
+    headingDeg = 0;
+    driveTel = null;
+    const pEarly = runSteeringCalibrationFlow(makeCtx('hub-early-yaw'));
+    await flush();
+    emitSteer(-110);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    emitSteer(90);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+
+    // Stops early at 410 deg once yaw reaches +16 deg (>= 15 deg) -> step = round(-16 * 0.35) = -6 -> centerPos = -16
+    const earlyActualDeg = 410;
+    emitDrive(-200, -200);
+    headingDeg = STEER_ROLL_TRIM_EARLY_YAW_DEG + 1;
+    emitDrive(-earlyActualDeg, -200);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+
+    // Return-reverse only exact earlyActualDeg back to 0 -> settle -> Attempt 2 forward converges (+1 deg)
+    emitDrive(0, 200);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+    headingDeg = STEER_ROLL_TRIM_EARLY_YAW_DEG + 2;
+    emitDrive(-rollTargetDeg, -200);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+
+    const earlyRes = await pEarly;
+    expect(earlyRes.mode).toBe('imu-roll');
+    expect(earlyRes.rawCenterPos).toBe(-10);
+    expect(earlyRes.finalCenterPos).toBe(-16);
+    expect(earlyRes.measuredYawDeltaDeg).toBe(1);
+    expect(earlyRes.attempts).toBe(2);
   });
 });
