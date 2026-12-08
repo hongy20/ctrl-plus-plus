@@ -359,23 +359,23 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
       await flushMicrotasks();
 
-      // Attempt 1
+      // Attempt 1 (raw -12 => +12 deg clockwise)
       await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
       await flushMicrotasks();
       adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg));
       await flushMicrotasks();
-      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 12, 0, 0));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -12, 0, 0));
       await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
       await flushMicrotasks();
 
-      // Attempt 2
+      // Attempt 2 (raw -13 => +13 deg clockwise, +1 deg delta)
       adapter.emitMessage(encodePosPacket(0x00, 0));
       await flushMicrotasks();
       await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
       await flushMicrotasks();
       adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg));
       await flushMicrotasks();
-      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 13, 0, 0));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -13, 0, 0));
       await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
       await flushMicrotasks();
     });
@@ -419,5 +419,68 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
 
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
     expect(session.hub.getProfile()?.calibration.kCal).toBeGreaterThan(1.03);
+  });
+
+  it('displays Blocked: drive stalled banner when drive stalls and clears it on next command', async () => {
+    const adapter = new MockHubAdapter('hub-bench-stall', 'Buggy');
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(85));
+      await flushMicrotasks();
+    });
+
+    expect(container.querySelector('[data-testid="drive-blocked-banner"]')).toBeNull();
+
+    await act(async () => {
+      findButton('Speed +30%').click();
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('DRIVING');
+
+    // Cruise past grace period -> banner stays absent
+    let angle = 0;
+    await act(async () => {
+      for (let i = 0; i < 45; i += 1) {
+        await vi.advanceTimersByTimeAsync(50);
+        angle -= 25;
+        adapter.emitMessage(encodePosPacket(0x00, angle));
+      }
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="drive-blocked-banner"]')).toBeNull();
+
+    // Stall -> returns to READY and shows Blocked: drive stalled banner
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(160);
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+      await vi.advanceTimersByTimeAsync(200);
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+      await vi.advanceTimersByTimeAsync(210);
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+      await flushMicrotasks();
+    });
+
+    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
+    const driveSection = Array.from(container.querySelectorAll('section')).find(
+      (sec) => sec.querySelector('h2')?.textContent?.trim() === '4. Drive & Safety',
+    );
+    expect(driveSection).toBeDefined();
+    expect(
+      driveSection?.querySelector('[data-testid="drive-blocked-banner"]')?.textContent,
+    ).toBe('Blocked: drive stalled');
+
+    // Subsequent speed command clears banner
+    await act(async () => {
+      findButton('Speed -50%').click();
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="drive-blocked-banner"]')).toBeNull();
   });
 });

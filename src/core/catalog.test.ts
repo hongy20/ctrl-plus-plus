@@ -50,7 +50,7 @@ describe('Vehicle Catalog (src/core/catalog.ts)', () => {
       steerPort: 0x01,
       steerPolarity: 1,
       imuYawAxis: 0,
-      imuYawPolarity: 1,
+      imuYawPolarity: -1,
       stockTireDiameterMm: 71.6,
       driveGearRatio: 28 / 12,
       motorMaxRpm: 250,
