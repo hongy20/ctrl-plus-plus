@@ -7,7 +7,6 @@ export const DRIVER_ACTIONS = [
   'runSteeringCalibration',
   'startSpeedCalibration',
   'saveSpeedCalibration',
-  'cancelSpeedCalibration',
   'setSpeed',
   'setSteering',
   'brake',
@@ -19,7 +18,7 @@ export type DriverAction = (typeof DRIVER_ACTIONS)[number];
 
 /** Exhaustive capability matrix keyed by DRIVER_STATES. */
 export const ALLOWED_ACTIONS: Record<DriverState, ReadonlySet<DriverAction>> = {
-  DISCONNECTED: new Set<DriverAction>(['connect', 'cancelSpeedCalibration', 'emergencyStop']),
+  DISCONNECTED: new Set<DriverAction>(['connect', 'emergencyStop']),
   CONNECTING: new Set<DriverAction>(['disconnect', 'emergencyStop']),
   READY: new Set<DriverAction>([
     'disconnect',
@@ -31,12 +30,7 @@ export const ALLOWED_ACTIONS: Record<DriverState, ReadonlySet<DriverAction>> = {
     'brake',
     'emergencyStop',
   ]),
-  CALIBRATING: new Set<DriverAction>([
-    'disconnect',
-    'saveSpeedCalibration',
-    'cancelSpeedCalibration',
-    'emergencyStop',
-  ]),
+  CALIBRATING: new Set<DriverAction>(['disconnect', 'saveSpeedCalibration', 'emergencyStop']),
   DRIVING: new Set<DriverAction>([
     'disconnect',
     'setHubLed',
@@ -45,12 +39,7 @@ export const ALLOWED_ACTIONS: Record<DriverState, ReadonlySet<DriverAction>> = {
     'brake',
     'emergencyStop',
   ]),
-  EMERGENCY_STOP: new Set<DriverAction>([
-    'disconnect',
-    'cancelSpeedCalibration',
-    'emergencyStop',
-    'resetEmergencyStop',
-  ]),
+  EMERGENCY_STOP: new Set<DriverAction>(['disconnect', 'emergencyStop', 'resetEmergencyStop']),
 };
 
 /** Exhaustive allowed state transitions keyed by DRIVER_STATES. */

@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { STALL_HOLD_MS } from '../core/constants.ts';
+import { HUB_IMU_ORIENTATION_PORT, STALL_HOLD_MS } from '../core/constants.ts';
 import type { HubLedColor } from '../core/contracts.ts';
 import { DebugLogger } from '../core/debug-logger.ts';
+import { computeSpeedCalTargetDeg } from '../driver/telemetry.ts';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
 import { VehicleSession } from './vehicle-session.ts';
 
@@ -43,6 +44,19 @@ function encodePosPacket(port: number, angleDeg: number): Uint8Array {
   return buf;
 }
 
+function encodeImuPacket(port: number, x: number, y: number, z: number): Uint8Array {
+  const buf = new Uint8Array(10);
+  buf[0] = 0x0a;
+  buf[1] = 0x00;
+  buf[2] = 0x45;
+  buf[3] = port;
+  const view = new DataView(buf.buffer);
+  view.setInt16(4, x, true);
+  view.setInt16(6, y, true);
+  view.setInt16(8, z, true);
+  return buf;
+}
+
 async function flushMicrotasks(ticks = 50): Promise<void> {
   for (let i = 0; i < ticks; i += 1) {
     await Promise.resolve();
@@ -69,17 +83,21 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     vi.restoreAllMocks();
   });
 
-  it('exposes accurate state capabilities, manages LED & hub params, and keeps debugLog off by default', async () => {
+  it('exposes accurate state capabilities, IMU readouts, calibration controls, and keeps debugLog off by default', async () => {
     const adapter = new MockHubAdapter('hub-sess-1', 'Buggy');
     const session = new VehicleSession(adapter);
 
     expect(session.debugLog.isEnabled()).toBe(false);
     expect(session.getState()).toBe('DISCONNECTED');
+    expect('cancelSpeed' in session.calibration).toBe(false);
+    expect('canCancelSpeedCalibration' in session.getCapabilities()).toBe(false);
     expect(session.getCapabilities()).toMatchObject({
       canConnect: true,
       canDisconnect: false,
       canSetLed: false,
       canCalibrate: false,
+      canStartSpeedCalibration: false,
+      canSaveSpeedCalibration: false,
       canDrive: false,
       canSteer: false,
       canResume: false,
@@ -89,14 +107,25 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
 
     await connectSession(session, adapter, 85);
     expect(session.debugLog.getEntries()).toEqual([]); // still off
+    expect(session.hub.getImuTelemetry()).toBeNull();
+    expect(session.hub.getHeadingDeg()).toBeNull();
+    expect(session.calibration.getLastSteeringCalibrationResult()).toBeNull();
+    expect(session.calibration.getSpeedTheoreticalMeters()).toBeCloseTo(1.0, 2);
     expect(session.getCapabilities()).toMatchObject({
       canConnect: false,
       canDisconnect: true,
       canSetLed: true,
       canCalibrate: true,
+      canStartSpeedCalibration: false,
+      canSaveSpeedCalibration: false,
       canDrive: true,
       canSteer: false,
     });
+
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 178, 0, 0));
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -177, 0, 0));
+    expect(session.hub.getHeadingDeg()).toBe(183);
+    expect(session.hub.getImuTelemetry()?.rawAxes).toEqual([-177, 0, 0]);
 
     await session.hub.setLed('cyan');
     expect(session.hub.getProfile()?.ledColor).toBe('cyan');
@@ -112,21 +141,51 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     expect(session.hub.getProfile()?.name).toBe('Crawler');
     expect(session.hub.listRemembered().length).toBe(1);
 
-    // Steering calibration flips canSteer to true
-    adapter.clearSentPackets();
-    const calPromise = session.calibration.runSteering();
-    await flushMicrotasks();
-    expect(session.getCapabilities().canDrive).toBe(false);
-    adapter.emitMessage(encodePosPacket(0x01, -90));
-    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
-    await flushMicrotasks();
-    adapter.emitMessage(encodePosPacket(0x01, 90));
-    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
-    await calPromise;
+    // Steering calibration (homing-fallback when IMU disconnected/absent -> disconnect & reconnect cleanly without IMU)
+    await session.hub.disconnect();
+    const adapterNoImu = new MockHubAdapter('hub-sess-1', 'Buggy');
+    const sessionNoImu = new VehicleSession(adapterNoImu);
+    await connectSession(sessionNoImu, adapterNoImu, 85);
 
-    expect(session.getCapabilities().canSteer).toBe(true);
-    await session.calibration.reset();
-    expect(session.getCapabilities().canSteer).toBe(false);
+    sessionNoImu.debugLog.setEnabled(true);
+    adapterNoImu.clearSentPackets();
+    const calPromise = sessionNoImu.calibration.runSteering();
+    await flushMicrotasks();
+    expect(sessionNoImu.getCapabilities().canDrive).toBe(false);
+    expect(sessionNoImu.getCapabilities().canStartSpeedCalibration).toBe(false);
+    adapterNoImu.emitMessage(encodePosPacket(0x01, -90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    adapterNoImu.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    const calResult = await calPromise;
+
+    expect(calResult.mode).toBe('homing-fallback');
+    expect(sessionNoImu.calibration.getLastSteeringCalibrationResult()).toEqual(calResult);
+    expect(sessionNoImu.getCapabilities().canSteer).toBe(true);
+    expect(sessionNoImu.getCapabilities().canStartSpeedCalibration).toBe(true);
+
+    // Guided speed calibration -> saveSpeed with DebugLogger entries
+    const targetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12);
+    const speedPromise = sessionNoImu.calibration.startSpeed();
+    await flushMicrotasks();
+    expect(sessionNoImu.getState()).toBe('CALIBRATING');
+    adapterNoImu.emitMessage(encodePosPacket(0x00, -targetDeg));
+    await speedPromise;
+    expect(sessionNoImu.calibration.isSpeedRunCompleted()).toBe(true);
+    expect(sessionNoImu.getCapabilities().canSaveSpeedCalibration).toBe(true);
+    const saved = await sessionNoImu.calibration.saveSpeed(1.04);
+    expect(saved.calibration.kCal).toBeGreaterThan(1.03);
+
+    const logEntries = sessionNoImu.debugLog.getEntries();
+    expect(logEntries.some((e) => e.dir === 'cmd' && e.tag === 'calibration.runSteering')).toBe(true);
+    expect(logEntries.some((e) => e.dir === 'cmd' && e.tag === 'calibration.startSpeed')).toBe(true);
+    expect(logEntries.some((e) => e.dir === 'cmd' && e.tag === 'calibration.saveSpeed')).toBe(true);
+
+    await sessionNoImu.calibration.reset();
+    expect(sessionNoImu.getCapabilities().canSteer).toBe(false);
+    expect(sessionNoImu.getCapabilities().canStartSpeedCalibration).toBe(false);
+    expect(sessionNoImu.calibration.getLastSteeringCalibrationResult()).toBeNull();
   });
 
   it('captures TX/RX/cmd/state/err entries when DebugLogger is enabled and exports JSON trace', async () => {

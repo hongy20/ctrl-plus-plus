@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { SpeedCalRuler } from '../components/SpeedCalRuler.tsx';
+import { SPEED_CAL_TARGET_METERS } from '../core/constants.ts';
 import { HUB_LED_COLORS, type HubLedColor } from '../core/contracts.ts';
 import { installMobileLifecycleGuards } from '../lifecycle/mobile-guards.ts';
 import type { VehicleSession } from '../session/vehicle-session.ts';
@@ -39,7 +41,7 @@ const STEER_PRESETS = [
 /** Minimal functional hardware bench test UI wired exclusively to VehicleSession. */
 export function BenchApp({ session }: BenchAppProps) {
   const [, setTick] = useState(0);
-  const [measuredMeters, setMeasuredMeters] = useState('1.00');
+  const [measuredMeters, setMeasuredMeters] = useState<number>(SPEED_CAL_TARGET_METERS);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [tracePreview, setTracePreview] = useState<string | null>(null);
 
@@ -70,10 +72,13 @@ export function BenchApp({ session }: BenchAppProps) {
   const battery = session.hub.getBatteryPct();
   const voltageMv = session.hub.getVoltageMv();
   const tempDeciC = session.hub.getTemperatureDeciC();
+  const headingDeg = session.hub.getHeadingDeg();
   const driveTel = session.drive.getDriveTelemetry();
   const steerTel = session.drive.getSteerTelemetry();
   const speedMps = session.drive.getCurrentSpeedMps();
   const maxSpeedMps = session.drive.getMaxSpeedMps();
+  const lastSteerCal = session.calibration.getLastSteeringCalibrationResult();
+  const theoreticalMeters = session.calibration.getSpeedTheoreticalMeters();
   const logEnabled = session.debugLog.isEnabled();
   const logEntries = session.debugLog.getEntries();
 
@@ -104,6 +109,7 @@ export function BenchApp({ session }: BenchAppProps) {
             {voltageMv !== null ? ` (${(voltageMv / 1000).toFixed(2)}V)` : ''}
           </div>
           <div>Temp: {tempDeciC !== null ? `${(tempDeciC / 10).toFixed(1)}°C` : '--'}</div>
+          <div>Heading: {headingDeg !== null ? `${headingDeg.toFixed(1)}°` : '--'}</div>
           <div>Steering Ready: {session.drive.isSteeringReady() ? 'YES' : 'NO'}</div>
           <div>Speed: {speedMps.toFixed(2)} m/s</div>
           <div>
@@ -202,21 +208,14 @@ export function BenchApp({ session }: BenchAppProps) {
           </button>
           <button
             type="button"
-            disabled={!caps.canCalibrate}
-            onClick={() => void runAction('Start Speed Cal', () => session.calibration.startSpeed())}
+            disabled={!caps.canStartSpeedCalibration}
+            onClick={() => {
+              setMeasuredMeters(SPEED_CAL_TARGET_METERS);
+              void runAction('Start Speed Cal', () => session.calibration.startSpeed());
+            }}
             className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
           >
             Start 1m Speed Cal
-          </button>
-          <button
-            type="button"
-            disabled={!caps.canCancelSpeedCalibration}
-            onClick={() =>
-              void runAction('Cancel Speed Cal', () => session.calibration.cancelSpeed())
-            }
-            className="rounded bg-slate-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
-          >
-            Cancel Speed Cal
           </button>
           <button
             type="button"
@@ -227,28 +226,33 @@ export function BenchApp({ session }: BenchAppProps) {
             Reset Cal
           </button>
         </div>
-        <div className="flex items-center gap-2">
-          <label htmlFor="measured-meters" className="text-xs text-slate-300">
-            Measured (m):
-          </label>
-          <input
-            id="measured-meters"
-            type="number"
-            step="0.01"
-            min="0.01"
-            value={measuredMeters}
-            onChange={(e) => setMeasuredMeters(e.target.value)}
-            className="w-24 rounded border border-slate-600 bg-slate-900 px-2 py-1 text-xs"
+        {lastSteerCal && (
+          <div
+            data-testid="steering-cal-summary"
+            className="rounded border border-slate-700 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-300"
+          >
+            Steering Cal ({lastSteerCal.mode}): {lastSteerCal.rawCenterPos}° →{' '}
+            {lastSteerCal.finalCenterPos}° · Δyaw:{' '}
+            {lastSteerCal.measuredYawDeltaDeg !== null
+              ? `${lastSteerCal.measuredYawDeltaDeg.toFixed(1)}°`
+              : 'N/A'}{' '}
+            · attempts: {lastSteerCal.attempts}
+          </div>
+        )}
+        <div className="space-y-2">
+          <SpeedCalRuler
+            valueMeters={measuredMeters}
+            theoreticalMeters={theoreticalMeters}
+            disabled={!caps.canSaveSpeedCalibration}
+            onChange={setMeasuredMeters}
           />
           <button
             type="button"
             disabled={!caps.canSaveSpeedCalibration}
             onClick={() =>
-              void runAction('Save Speed Cal', () =>
-                session.calibration.saveSpeed(Number.parseFloat(measuredMeters)),
-              )
+              void runAction('Save Speed Cal', () => session.calibration.saveSpeed(measuredMeters))
             }
-            className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium disabled:opacity-40"
+            className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
           >
             Save Speed Cal
           </button>

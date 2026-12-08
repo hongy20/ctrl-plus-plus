@@ -168,6 +168,45 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     });
     expect(committed.calibration.kCal).toBe(1.12);
     expect(committedName).toBe('Hub 1');
+
+    // Throwing beforeCommit aborts inside withHubLock without writing or invoking onCommitted
+    const onCommittedSpy = vi.fn();
+    let sawLock = false;
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: async (_name: string, cb: () => Promise<unknown>) => {
+          sawLock = true;
+          return cb();
+        },
+      },
+    });
+    await expect(
+      commitHubCalibration(
+        'hub-1',
+        currentEpoch,
+        { kCal: 1.44 },
+        onCommittedSpy,
+        () => {
+          expect(sawLock).toBe(true);
+          throw new Error('Aborted before commit');
+        },
+      ),
+    ).rejects.toThrow(/aborted before commit/i);
+    expect(onCommittedSpy).not.toHaveBeenCalled();
+    expect(listRememberedHubs().find((h) => h.hubId === 'hub-1')?.calibration.kCal).toBe(1.12);
+
+    // Non-throwing beforeCommit runs inside lock and allows commit
+    const okBefore = vi.fn();
+    const committedAfterGuard = await commitHubCalibration(
+      'hub-1',
+      currentEpoch,
+      { kCal: 1.15 },
+      onCommittedSpy,
+      okBefore,
+    );
+    expect(okBefore).toHaveBeenCalledTimes(1);
+    expect(onCommittedSpy).toHaveBeenCalledTimes(1);
+    expect(committedAfterGuard.calibration.kCal).toBe(1.15);
   });
 
   it('validates parameter overrides and resets calibration on preset or tire diameter change', async () => {
