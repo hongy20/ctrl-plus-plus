@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { SpeedCalRuler } from '../components/SpeedCalRuler.tsx';
-import { SPEED_CAL_TARGET_METERS } from '../core/constants.ts';
+import { SPEED_CAL_TARGET_METERS, STATUS_TOAST_MS } from '../core/constants.ts';
 import { HUB_LED_COLORS, type HubLedColor } from '../core/contracts.ts';
 import { installMobileLifecycleGuards } from '../lifecycle/mobile-guards.ts';
 import type { VehicleSession } from '../session/vehicle-session.ts';
+import { ToastStack, type ToastItem } from './ToastStack.tsx';
 
 export interface BenchAppProps {
   session: VehicleSession;
@@ -57,6 +58,12 @@ export function BenchApp({ session }: BenchAppProps) {
     };
   }, [session]);
 
+  useEffect(() => {
+    if (!statusMessage) return undefined;
+    const timer = setTimeout(() => setStatusMessage(null), STATUS_TOAST_MS);
+    return () => clearTimeout(timer);
+  }, [statusMessage]);
+
   const runAction = async (label: string, fn: () => Promise<unknown>) => {
     setStatusMessage(null);
     try {
@@ -93,8 +100,49 @@ export function BenchApp({ session }: BenchAppProps) {
     }
   };
 
+  const toasts: ToastItem[] = [];
+  if (session.drive.isBlocked()) {
+    toasts.push({
+      id: 'drive-blocked',
+      tone: 'warning',
+      role: 'alert',
+      testId: 'drive-blocked-banner',
+      message: 'Blocked: drive stalled',
+    });
+  }
+  if (session.hub.hasUnexpectedDisconnect()) {
+    toasts.push({
+      id: 'unexpected-disconnect',
+      tone: 'warning',
+      role: 'alert',
+      testId: 'unexpected-disconnect-toast',
+      message: 'Unexpected BLE disconnect detected — motors stopped.',
+      action: { label: 'Dismiss', onClick: () => session.hub.clearUnexpectedDisconnect() },
+    });
+  }
+  if (session.drive.isLowBatteryCutoff()) {
+    toasts.push({
+      id: 'low-battery',
+      tone: 'danger',
+      role: 'alert',
+      testId: 'low-battery-toast',
+      message: 'Low battery cutoff active — driving and calibration locked.',
+    });
+  }
+  if (statusMessage) {
+    toasts.push({
+      id: 'status',
+      tone: 'info',
+      role: 'status',
+      testId: 'status-toast',
+      message: statusMessage,
+      onDismiss: () => setStatusMessage(null),
+    });
+  }
+
   return (
-    <div className="mx-auto max-w-2xl space-y-4 p-4 font-sans text-slate-100">
+    <div className="mx-auto max-w-2xl space-y-4 p-4 pb-40 font-sans text-slate-100">
+      <ToastStack toasts={toasts} />
       <header className="rounded-lg border border-slate-700 bg-slate-800 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg font-bold">Ctrl++ Hardware Bench</h1>
@@ -119,31 +167,6 @@ export function BenchApp({ session }: BenchAppProps) {
           <div>kCal: {profile ? profile.calibration.kCal.toFixed(3) : '--'}</div>
         </div>
       </header>
-
-      {session.hub.hasUnexpectedDisconnect() && (
-        <div className="flex items-center justify-between rounded border border-amber-500 bg-amber-950/60 p-2 text-xs text-amber-200">
-          <span>Unexpected BLE disconnect detected — motors stopped.</span>
-          <button
-            type="button"
-            className="rounded bg-amber-700 px-2 py-1 text-white"
-            onClick={() => session.hub.clearUnexpectedDisconnect()}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {session.drive.isLowBatteryCutoff() && (
-        <div className="rounded border border-red-500 bg-red-950/60 p-2 text-xs text-red-200">
-          Low battery cutoff active — driving and calibration locked.
-        </div>
-      )}
-
-      {statusMessage && (
-        <div role="status" className="rounded border border-slate-600 bg-slate-800 p-2 text-xs text-sky-200">
-          {statusMessage}
-        </div>
-      )}
 
       <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
         <h2 className="text-sm font-semibold">1. Hub</h2>
@@ -226,19 +249,23 @@ export function BenchApp({ session }: BenchAppProps) {
             Reset Cal
           </button>
         </div>
-        {lastSteerCal && (
-          <div
-            data-testid="steering-cal-summary"
-            className="rounded border border-slate-700 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-300"
-          >
-            Steering Cal ({lastSteerCal.mode}): {lastSteerCal.rawCenterPos}° →{' '}
-            {lastSteerCal.finalCenterPos}° · Δyaw:{' '}
-            {lastSteerCal.measuredYawDeltaDeg !== null
-              ? `${lastSteerCal.measuredYawDeltaDeg.toFixed(1)}°`
-              : 'N/A'}{' '}
-            · attempts: {lastSteerCal.attempts}
-          </div>
-        )}
+        <div
+          data-testid="steering-cal-summary"
+          className="truncate rounded border border-slate-700 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-300"
+        >
+          {lastSteerCal ? (
+            <>
+              Steering Cal ({lastSteerCal.mode}): {lastSteerCal.rawCenterPos}° →{' '}
+              {lastSteerCal.finalCenterPos}° · Δyaw:{' '}
+              {lastSteerCal.measuredYawDeltaDeg !== null
+                ? `${lastSteerCal.measuredYawDeltaDeg.toFixed(1)}°`
+                : 'N/A'}{' '}
+              · attempts: {lastSteerCal.attempts}
+            </>
+          ) : (
+            'Steering Cal: --'
+          )}
+        </div>
         <div className="space-y-2">
           <SpeedCalRuler
             valueMeters={measuredMeters}
@@ -260,18 +287,7 @@ export function BenchApp({ session }: BenchAppProps) {
       </section>
 
       <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
-        <div className="flex min-h-6 items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">4. Drive & Safety</h2>
-          {session.drive.isBlocked() && (
-            <span
-              role="alert"
-              data-testid="drive-blocked-banner"
-              className="whitespace-nowrap rounded border border-amber-500 bg-amber-950/80 px-2 py-0.5 text-xs font-medium leading-tight text-amber-200"
-            >
-              Blocked: drive stalled
-            </span>
-          )}
-        </div>
+        <h2 className="text-sm font-semibold">4. Drive & Safety</h2>
         <div className="flex flex-wrap gap-1.5">
           {SPEED_PRESETS.map((preset) => (
             <button

@@ -66,3 +66,6 @@ export const BRAKE_TAP_MAX_MS = 250;
 export const BRAKE_TAP_STEP_RATIO = 0.2;
 export const TILT_DEADZONE_DEG = 5;
 export const TILT_MAX_DEG = 30;
+
+/** How long transient UI status toasts stay visible before auto-dismissing (ms). */
+export const STATUS_TOAST_MS = 4000;

@@ -6,6 +6,7 @@ import {
   HUB_IMU_ORIENTATION_PORT,
   HUB_VOLTAGE_PORT,
   STALL_HOLD_MS,
+  STATUS_TOAST_MS,
   STEER_ROLL_TRIM_METERS,
   STEER_ROLL_TRIM_SETTLE_MS,
 } from '../core/constants.ts';
@@ -474,13 +475,11 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
 
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
-    const driveSection = Array.from(container.querySelectorAll('section')).find(
-      (sec) => sec.querySelector('h2')?.textContent?.trim() === '4. Drive & Safety',
-    );
-    expect(driveSection).toBeDefined();
-    expect(
-      driveSection?.querySelector('[data-testid="drive-blocked-banner"]')?.textContent,
-    ).toBe('Blocked: drive stalled');
+    const toastStack = container.querySelector('[data-testid="toast-stack"]');
+    expect(toastStack?.className).toContain('fixed');
+    const banner = toastStack?.querySelector('[data-testid="drive-blocked-banner"]');
+    expect(banner?.getAttribute('role')).toBe('alert');
+    expect(banner?.textContent).toBe('Blocked: drive stalled');
 
     // Subsequent speed command clears banner
     await act(async () => {
@@ -488,5 +487,43 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="drive-blocked-banner"]')).toBeNull();
+  });
+
+  it('renders status messages as fixed overlay toasts without shifting page layout', async () => {
+    const adapter = new MockHubAdapter('hub-bench-toast', 'Buggy');
+    adapter.connect = () => Promise.reject(new Error('User cancelled the requestDevice() chooser.'));
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    const page = container.firstElementChild as HTMLElement;
+    const flowSnapshot = () =>
+      Array.from(page.children)
+        .filter((el) => el.getAttribute('data-testid') !== 'toast-stack')
+        .map((el) => el.tagName)
+        .join(',');
+    const before = flowSnapshot();
+    expect(container.querySelector('[data-testid="steering-cal-summary"]')?.textContent).toBe(
+      'Steering Cal: --',
+    );
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+    });
+
+    const toast = container.querySelector('[data-testid="status-toast"]');
+    expect(toast?.getAttribute('role')).toBe('status');
+    expect(toast?.textContent).toBe('Connect: User cancelled the requestDevice() chooser.');
+    expect(toast?.closest('[data-testid="toast-stack"]')?.className).toContain('fixed');
+    expect(flowSnapshot()).toBe(before);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STATUS_TOAST_MS + 10);
+    });
+    expect(container.querySelector('[data-testid="status-toast"]')).toBeNull();
+    expect(flowSnapshot()).toBe(before);
   });
 });

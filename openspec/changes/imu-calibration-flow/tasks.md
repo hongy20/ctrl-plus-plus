@@ -23,6 +23,8 @@
 - [x] 4.1 Implement reusable `SpeedCalRuler` in `src/components/SpeedCalRuler.tsx` (importing only `src/core/*`, `src/session/*`, or sibling UI modules; `0.80 m .. 1.20 m` in `0.01 m` steps, finish-line mark, `setPointerCapture?.`, `-1 cm` / `+1 cm` / `1.00 m` buttons, live `kCal` preview, compact numeric fallback `> 0`, disabled guard) with `jsdom` tests in `src/components/SpeedCalRuler.test.tsx`.
 - [x] 4.2 Update `src/bench/BenchApp.tsx` to display live IMU `Heading`, guide Step 1 `Run Steering Cal` (rendering IMU trim summary: mode, `rawCenterPos` -> `finalCenterPos`, `Δyaw`, attempts) -> Step 2 `Start 1m Speed Cal` (disabled until `caps.canStartSpeedCalibration`, resetting `SpeedCalRuler` to `1.00 m`, and removing `Cancel Speed Cal`) -> `Save Speed Cal` / `Reset Cal`; update `src/bench/BenchApp.test.tsx`.
 
+- [x] 4.3 Move all `BenchApp` status/error/safety banners (incl. `Blocked: drive stalled`) into a fixed-overlay `ToastStack` (`src/bench/ToastStack.tsx`, `STATUS_TOAST_MS` auto-dismiss) and always reserve the steering summary slot so feedback never shifts layout; verify in `src/bench/BenchApp.test.tsx`.
+
 ## 5. Verification
 
 - [x] 5.1 Run `openspec validate --all --strict && npm run lint && npm test && npm run build`, confirming strict OpenSpec validation, zero lint/type errors (including ESLint UI import boundaries), `>= 80%` test coverage, and clean Vite build.
