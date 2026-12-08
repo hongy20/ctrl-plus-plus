@@ -163,6 +163,7 @@ export class VehicleSession {
     emergencyStop: () => Promise<void>;
     resetEmergencyStop: () => Promise<void>;
     isSteeringReady: () => boolean;
+    isBlocked: () => boolean;
     isLowBatteryCutoff: () => boolean;
     getDriveTelemetry: () => MotorTelemetry | null;
     getSteerTelemetry: () => MotorTelemetry | null;
@@ -259,6 +260,7 @@ export class VehicleSession {
       resetEmergencyStop: () =>
         this.runLogged('drive.resetEmergencyStop', () => this.driver.resetEmergencyStop()),
       isSteeringReady: () => this.driver.isSteeringReady(),
+      isBlocked: () => this.driver.isBlocked(),
       isLowBatteryCutoff: () => this.driver.isLowBatteryCutoff(),
       getDriveTelemetry: () => this.driver.getDriveTelemetry(),
       getSteerTelemetry: () => this.driver.getSteerTelemetry(),

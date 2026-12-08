@@ -11,6 +11,7 @@ export interface BrakeContext {
   getCommandedSpeedMps: () => number;
   sendDriveSpeed: (targetMps: number) => Promise<void>;
   sendBrakeHold: () => Promise<void>;
+  onAccepted?: () => void;
   onStopped: () => void;
 }
 
@@ -50,6 +51,8 @@ export class BrakeController {
         throw new Error('Brake targetSpeedMps cannot exceed active vehicle speed.');
       }
     }
+
+    ctx.onAccepted?.();
 
     // Supersede any existing active brake ramp cleanly as incomplete.
     this.cancel();

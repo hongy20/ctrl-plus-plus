@@ -159,4 +159,67 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     session.debugLog.clear();
     expect(session.debugLog.getEntries()).toEqual([]);
   });
+
+  it('notifies subscribers and logs drive:stall on session.drive.isBlocked(), clearing on setSpeed, brake, E-STOP, and disconnect', async () => {
+    const adapter = new MockHubAdapter('hub-sess-stall', 'Buggy');
+    const session = new VehicleSession(adapter);
+    session.debugLog.setEnabled(true);
+    await connectSession(session, adapter, 85);
+
+    const listener = vi.fn();
+    const unsub = session.subscribe(listener);
+
+    expect(session.drive.isBlocked()).toBe(false);
+
+    let angle = 0;
+    const triggerStall = async () => {
+      await session.drive.setSpeed(0.25);
+      for (let i = 0; i < 45; i += 1) {
+        await vi.advanceTimersByTimeAsync(50);
+        angle -= 30;
+        adapter.emitMessage(encodePosPacket(0x00, angle));
+      }
+      await vi.advanceTimersByTimeAsync(160);
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+      await vi.advanceTimersByTimeAsync(200);
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+      await vi.advanceTimersByTimeAsync(210);
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+    };
+
+    listener.mockClear();
+    await triggerStall();
+    expect(session.getState()).toBe('READY');
+    expect(session.drive.isBlocked()).toBe(true);
+    expect(listener).toHaveBeenCalled();
+    expect(
+      session.debugLog.getEntries().some((e) => e.dir === 'state' && e.tag === 'drive:stall'),
+    ).toBe(true);
+
+    // Cleared on accepted setSpeed
+    await session.drive.setSpeed(0.2);
+    expect(session.drive.isBlocked()).toBe(false);
+    await session.drive.setSpeed(0);
+
+    // Cleared on accepted brake
+    await triggerStall();
+    expect(session.drive.isBlocked()).toBe(true);
+    await session.drive.brake(undefined, 0);
+    expect(session.drive.isBlocked()).toBe(false);
+
+    // Cleared on E-STOP
+    await triggerStall();
+    expect(session.drive.isBlocked()).toBe(true);
+    await session.drive.emergencyStop();
+    expect(session.drive.isBlocked()).toBe(false);
+    await session.drive.resetEmergencyStop();
+
+    // Cleared on disconnect
+    await triggerStall();
+    expect(session.drive.isBlocked()).toBe(true);
+    await session.hub.disconnect();
+    expect(session.drive.isBlocked()).toBe(false);
+
+    unsub();
+  });
 });

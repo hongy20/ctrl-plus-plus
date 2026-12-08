@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   BRAKE_TICK_HZ,
+  DRIVE_STALL_GRACE_MS,
+  DRIVE_STALL_WINDOW_MS,
   GATT_WRITE_TIMEOUT_MS,
   HUB_TEMP_DELTA_DECI_C,
   HUB_TEMP_PORT,
@@ -14,6 +16,7 @@ import {
   STEER_SPEED,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
+import { DebugLogger } from '../core/debug-logger.ts';
 import {
   forgetHub,
   getOrCreateHubProfile,
@@ -478,5 +481,157 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     for (let i = 1; i < sentSpeeds.length; i += 1) {
       expect(sentSpeeds[i]).not.toBe(sentSpeeds[i - 1]);
     }
+  });
+
+  it('detects drive stall after grace period, cancels partial brake, leaves steering untouched, and logs drive:stall', async () => {
+    const adapter = new MockHubAdapter('hub-stall-stop', 'Buggy');
+    const logger = new DebugLogger({ enabled: true });
+    const driver = new VehicleDriver(adapter, logger);
+    await connectDriver(driver, adapter, 85);
+
+    expect(driver.isBlocked()).toBe(false);
+    await driver.setSpeed(0.25);
+
+    // Cruise well past grace period (2000 ms) so live speed > 0.15 m/s
+    let angle = 0;
+    for (let i = 0; i < 45; i += 1) {
+      await vi.advanceTimersByTimeAsync(50);
+      angle -= 30;
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+    }
+    expect(driver.getCurrentSpeedMps()).toBeGreaterThan(0.15);
+
+    // Start low-intensity partial brake ramp (active for ~2.5s) while drive hits an obstacle
+    const partialBrake = driver.brake(0.05, 0.06);
+    await vi.advanceTimersByTimeAsync(50);
+
+    // Stationary/zero-delta encoder frames snap speed to 0 and sustain < 0.03 m/s for >= DRIVE_STALL_WINDOW_MS
+    adapter.clearSentPackets();
+    adapter.sentCalls.length = 0;
+    await vi.advanceTimersByTimeAsync(160);
+    adapter.emitMessage(encodePosPacket(0x00, angle)); // speed snaps to 0 (window starts)
+    await vi.advanceTimersByTimeAsync(200);
+    adapter.emitMessage(encodePosPacket(0x00, angle)); // +200 ms
+    await vi.advanceTimersByTimeAsync(210);
+    adapter.emitMessage(encodePosPacket(0x00, angle)); // +410 ms >= 400 ms -> triggers stall
+
+    expect(await partialBrake).toEqual({ completed: false });
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isBlocked()).toBe(true);
+    expect(adapter.isConnected()).toBe(true);
+
+    // Ordinary-priority brake hold on drivePort (0x00) only; no emergency priority and no steerPort writes
+    const holdCall = adapter.sentCalls.find(
+      (c) =>
+        c.packet[2] === 0x81 &&
+        c.packet[3] === 0x00 &&
+        c.packet[5] === 0x51 &&
+        c.packet[7] === 127,
+    );
+    expect(holdCall).toBeDefined();
+    expect(holdCall?.options?.priority).toBe('ordinary');
+    expect(adapter.sentCalls.some((c) => c.options?.priority === 'emergency')).toBe(false);
+    expect(adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x01)).toBe(false);
+    expect(
+      logger.getEntries().some((e) => e.dir === 'state' && e.tag === 'drive:stall'),
+    ).toBe(true);
+
+    // Rejected brake() while stationary must NOT clear blocked flag
+    await expect(driver.brake(undefined, 0.2)).rejects.toThrow(/stationary/i);
+    expect(driver.isBlocked()).toBe(true);
+
+    // Accepted full brake() clears blocked flag
+    await expect(driver.brake(undefined, 0)).resolves.toEqual({ completed: true });
+    expect(driver.isBlocked()).toBe(false);
+  });
+
+  it('clears blocked flag on setSpeed, emergencyStop, and disconnect, and polls stalled dead-lock at 200ms with 30ms RTT', async () => {
+    const adapter = new MockHubAdapter('hub-stall-poll', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 85);
+
+    const triggerDeadlockStall = async () => {
+      adapter.clearSentPackets();
+      let seenPollCount = 0;
+      const sendSpy = vi.spyOn(adapter, 'send').mockImplementation(async (packet) => {
+        adapter.sentPackets.push(packet);
+        if (packet[2] === 0x21 && packet[3] === 0x00) {
+          seenPollCount += 1;
+          setTimeout(() => {
+            if (adapter.isConnected()) {
+              adapter.emitMessage(encodePosPacket(0x00, 0));
+            }
+          }, 30);
+        }
+      });
+
+      await driver.setSpeed(0.15);
+      // Grace period (2000ms) + stall window (400ms) + 200ms margin; every 200ms poll fires despite 30ms RTT
+      await vi.advanceTimersByTimeAsync(DRIVE_STALL_GRACE_MS + DRIVE_STALL_WINDOW_MS + 200);
+      sendSpy.mockRestore();
+      return seenPollCount;
+    };
+
+    const pollCount = await triggerDeadlockStall();
+    expect(pollCount).toBeGreaterThanOrEqual(11);
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isBlocked()).toBe(true);
+
+    // 1. Cleared by setSpeed (even before send finishes)
+    await driver.setSpeed(0.2);
+    expect(driver.isBlocked()).toBe(false);
+    await driver.setSpeed(0);
+
+    // 2. Re-stall and clear by emergencyStop
+    await triggerDeadlockStall();
+    expect(driver.isBlocked()).toBe(true);
+    await driver.emergencyStop();
+    expect(driver.isBlocked()).toBe(false);
+    await driver.resetEmergencyStop();
+
+    // 3. Re-stall and clear by disconnect
+    await triggerDeadlockStall();
+    expect(driver.isBlocked()).toBe(true);
+    await driver.disconnect();
+    expect(driver.isBlocked()).toBe(false);
+  });
+
+  it('resets drive stall window across >= 300 ms telemetry gaps until a fresh window completes', async () => {
+    const adapter = new MockHubAdapter('hub-stall-gap', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 85);
+
+    await driver.setSpeed(0.2);
+    // Advance past 2000 ms grace while cruising
+    let angle = 0;
+    for (let i = 0; i < 44; i += 1) {
+      await vi.advanceTimersByTimeAsync(50);
+      angle -= 30;
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+    }
+
+    // Start blocked telemetry (250 ms < 400 ms window)
+    await vi.advanceTimersByTimeAsync(160);
+    adapter.emitMessage(encodePosPacket(0x00, angle)); // window t0
+    await vi.advanceTimersByTimeAsync(250);
+    adapter.emitMessage(encodePosPacket(0x00, angle)); // +250 ms
+    expect(driver.getState()).toBe('DRIVING');
+    expect(driver.isBlocked()).toBe(false);
+
+    // Missing telemetry for 350 ms (>= IDLE_ZERO_TIMEOUT_MS = 300 ms) resets stall window
+    await vi.advanceTimersByTimeAsync(350);
+    adapter.emitMessage(encodePosPacket(0x00, angle)); // new window starts here (not cumulating +250)
+    expect(driver.getState()).toBe('DRIVING');
+    expect(driver.isBlocked()).toBe(false);
+
+    // After another 200 ms: still DRIVING; after +410 ms total from resumed frame: triggers
+    await vi.advanceTimersByTimeAsync(200);
+    adapter.emitMessage(encodePosPacket(0x00, angle));
+    expect(driver.getState()).toBe('DRIVING');
+
+    await vi.advanceTimersByTimeAsync(210);
+    adapter.emitMessage(encodePosPacket(0x00, angle));
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isBlocked()).toBe(true);
   });
 });

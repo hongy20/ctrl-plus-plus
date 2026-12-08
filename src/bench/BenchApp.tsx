@@ -133,6 +133,16 @@ export function BenchApp({ session }: BenchAppProps) {
         </div>
       )}
 
+      {session.drive.isBlocked() && (
+        <div
+          role="alert"
+          data-testid="drive-blocked-banner"
+          className="rounded border border-amber-500 bg-amber-950/60 p-2 text-xs text-amber-200"
+        >
+          Blocked: drive stalled
+        </div>
+      )}
+
       {statusMessage && (
         <div role="status" className="rounded border border-slate-600 bg-slate-800 p-2 text-xs text-sky-200">
           {statusMessage}
