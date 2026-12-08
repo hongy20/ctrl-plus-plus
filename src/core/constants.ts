@@ -14,9 +14,24 @@ export const CALIBRATION_STALL_TIMEOUT_MS = 5000;
 export const STEER_CAL_SPEED = 30;
 export const STEER_CAL_MAX_POWER = 40;
 export const MIN_STEER_SPAN_DEG = 20;
+export const STEER_ROLL_TRIM_METERS = 0.4;
+export const STEER_ROLL_TRIM_MIN_METERS = 0.2;
+export const STEER_ROLL_TRIM_SHRINK_RATIO = 0.75;
+export const STEER_ROLL_TRIM_MAX_STALL_RETRIES = 2;
+export const STEER_ROLL_TRIM_EARLY_YAW_DEG = 15;
+export const STEER_ROLL_TRIM_SPEED = 35;
+export const STEER_ROLL_TRIM_TIMEOUT_MS = 6000;
+export const STEER_ROLL_TRIM_SETTLE_MS = 250;
+export const STEER_ROLL_TRIM_DEADBAND_DEG = 2.0;
+export const STEER_ROLL_TRIM_GAIN = 0.35;
+export const STEER_ROLL_TRIM_MAX_STEP_DEG = 8;
+export const STEER_ROLL_TRIM_MAX_ATTEMPTS = 3;
+export const STEER_ROLL_TRIM_MAX_OFFSET_RATIO = 0.5;
 export const SPEED_CAL_TARGET_METERS = 1.0;
 export const SPEED_CAL_DRIVE_SPEED = 40;
 export const SPEED_CAL_TIMEOUT_MS = 10000;
+export const SPEED_CAL_RULER_HALF_SPAN_METERS = 0.2;
+export const SPEED_CAL_RULER_STEP_METERS = 0.01;
 
 // Control & Safety Constants
 export const BRAKE_TICK_HZ = 20;
@@ -33,6 +48,9 @@ export const HUB_VOLTAGE_PORT = 0x3c;
 export const HUB_VOLTAGE_DELTA_RAW = 40;
 export const HUB_VOLTAGE_RAW_MAX = 3893;
 export const HUB_VOLTAGE_SCALE_MV = 9600;
+export const HUB_IMU_ORIENTATION_PORT = 0x63;
+export const HUB_IMU_ORIENTATION_IO_TYPE_ID = 0x003b;
+export const HUB_IMU_DELTA_DEG = 1;
 export const DRIVE_ACC_TIME_MS = 2000;
 export const DRIVE_DEC_TIME_MS = 2000;
 export const DRIVE_STALL_SPEED_MPS = 0.03;
@@ -48,3 +66,6 @@ export const BRAKE_TAP_MAX_MS = 250;
 export const BRAKE_TAP_STEP_RATIO = 0.2;
 export const TILT_DEADZONE_DEG = 5;
 export const TILT_MAX_DEG = 30;
+
+/** How long transient UI status toasts stay visible before auto-dismissing (ms). */
+export const STATUS_TOAST_MS = 4000;

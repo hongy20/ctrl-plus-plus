@@ -190,6 +190,15 @@ describe('LWP v3 Codec (src/lwp/codec.ts)', () => {
       port: 0x00,
       value: 42,
     });
+    // Six-byte 0x45 IMU orientation frame: three little-endian Int16 values
+    expect(
+      decodeLwpMessage(new Uint8Array([0x0a, 0x00, 0x45, 0x63, 0xfe, 0xff, 0x0a, 0x00, 0x64, 0x00])),
+    ).toEqual({
+      messageType: 0x45,
+      port: 0x63,
+      value: -2,
+      int16Tuple: [-2, 10, 100],
+    });
 
     // Short / unknown message fallback
     expect(decodeLwpMessage(new Uint8Array([0x02, 0x00])).messageType).toBe(0);

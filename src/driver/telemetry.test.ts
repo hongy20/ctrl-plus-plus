@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { getVehicleProfile } from '../core/catalog.ts';
 import {
+  HUB_IMU_ORIENTATION_IO_TYPE_ID,
+  HUB_IMU_ORIENTATION_PORT,
   HUB_TEMP_PORT,
   HUB_VOLTAGE_PORT,
   HUB_VOLTAGE_RAW_MAX,
@@ -25,6 +27,19 @@ function encodePosPacket(port: number, angleDeg: number): Uint8Array {
   return buf;
 }
 
+function encodeImuPacket(port: number, x: number, y: number, z: number): Uint8Array {
+  const buf = new Uint8Array(10);
+  buf[0] = 0x0a;
+  buf[1] = 0x00;
+  buf[2] = 0x45;
+  buf[3] = port;
+  const view = new DataView(buf.buffer);
+  view.setInt16(4, x, true);
+  view.setInt16(6, y, true);
+  view.setInt16(8, z, true);
+  return buf;
+}
+
 describe('Driver Telemetry & Watchdog (src/driver/telemetry.ts, src/driver/watchdog.ts)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -38,19 +53,19 @@ describe('Driver Telemetry & Watchdog (src/driver/telemetry.ts, src/driver/watch
 
   it('computes calibrated physics values for 42124 Off-Road Buggy', () => {
     const buggy = getVehicleProfile('42124');
-    const circumferenceM = Math.PI * (71.6 / 1000);
-    const expectedMax = ((250 / 60) / (28 / 12)) * circumferenceM * 1.0;
+    const circumferenceM = Math.PI * (75.1 / 1000);
+    const expectedMax = ((250 / 60) / (28 / 36)) * circumferenceM * 1.0;
 
-    expect(computeMaxSpeedMps(buggy, 71.6, 1.0)).toBeCloseTo(expectedMax, 6);
-    expect(computeMaxSpeedMps(buggy, 71.6, 1.1)).toBeCloseTo(expectedMax * 1.1, 6);
+    expect(computeMaxSpeedMps(buggy, 75.1, 1.0)).toBeCloseTo(expectedMax, 6);
+    expect(computeMaxSpeedMps(buggy, 75.1, 1.1)).toBeCloseTo(expectedMax * 1.1, 6);
 
     // 42124 has drivePolarity: -1 so negative encoder deg/s corresponds to positive forward m/s
-    const forwardMps = computeSpeedMpsFromDegPerSec(-360, buggy, 71.6, 1.0);
-    expect(forwardMps).toBeCloseTo((1 / (28 / 12)) * circumferenceM, 6);
+    const forwardMps = computeSpeedMpsFromDegPerSec(-360, buggy, 75.1, 1.0);
+    expect(forwardMps).toBeCloseTo((1 / (28 / 36)) * circumferenceM, 6);
 
-    const targetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12, 1.0);
-    expect(targetDeg).toBe(Math.round((1.0 / circumferenceM) * 360 * (28 / 12)));
-    expect(computeTheoreticalMeters(targetDeg, 71.6, 28 / 12)).toBeCloseTo(1.0, 3);
+    const targetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, 1.0);
+    expect(targetDeg).toBe(Math.round((1.0 / circumferenceM) * 360 * (28 / 36)));
+    expect(computeTheoreticalMeters(targetDeg, 75.1, 28 / 36)).toBeCloseTo(1.0, 3);
   });
 
   it('tracks hub properties, attached I/O, temp, EMA velocity, zero-delta snap, and idle zeroing', () => {
@@ -179,5 +194,63 @@ describe('Driver Telemetry & Watchdog (src/driver/telemetry.ts, src/driver/watch
     expect(c1).not.toHaveBeenCalled();
     expect(c2).toHaveBeenCalledTimes(1);
     expect(c3).toHaveBeenCalledTimes(1);
+  });
+
+  it('discovers 0x003B IMU port, unwraps +-180 wraparounds with axis/polarity, and clears on reset', () => {
+    const store = new TelemetryStore();
+    expect(store.getImuOrientationPort()).toBe(HUB_IMU_ORIENTATION_PORT);
+    expect(store.getImuTelemetry()).toBeNull();
+    expect(store.getHeadingDeg()).toBeNull();
+
+    // Default port 0x63 unwraps across +180 and -180
+    store.ingest(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 175, 5, -10), 1000);
+    expect(store.getHeadingDeg()).toBe(175);
+    expect(store.getImuTelemetry()).toEqual({
+      portId: HUB_IMU_ORIENTATION_PORT,
+      rawAxes: [175, 5, -10],
+      rawYawDeg: 175,
+      headingDeg: 175,
+      updatedAt: 1000,
+    });
+    expect(store.getPortTelemetry(HUB_IMU_ORIENTATION_PORT)).toBeNull();
+
+    store.ingest(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -175, 5, -10), 1050);
+    expect(store.getHeadingDeg()).toBe(185);
+
+    store.ingest(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 175, 5, -10), 1100);
+    expect(store.getHeadingDeg()).toBe(175);
+
+    // Custom 0x003B port discovery + axis/polarity switch
+    store.reset();
+    expect(store.getImuTelemetry()).toBeNull();
+    expect(store.getHeadingDeg()).toBeNull();
+
+    store.ingest(
+      new Uint8Array([
+        0x07,
+        0x00,
+        0x04,
+        0x61,
+        0x01,
+        HUB_IMU_ORIENTATION_IO_TYPE_ID & 0xff,
+        (HUB_IMU_ORIENTATION_IO_TYPE_ID >> 8) & 0xff,
+      ]),
+      2000,
+    );
+    expect(store.getImuOrientationPort()).toBe(0x61);
+
+    store.setImuConfig(2, -1);
+    store.ingest(encodeImuPacket(0x61, 0, 0, 0), 2050);
+    expect(Object.is(store.getHeadingDeg(), 0)).toBe(true);
+    store.ingest(encodeImuPacket(0x61, 1, 2, 15), 2100);
+    expect(store.getHeadingDeg()).toBe(-15);
+
+    // Detach resets discovered port back to default 0x63
+    store.ingest(new Uint8Array([0x05, 0x00, 0x04, 0x61, 0x00]), 2200);
+    expect(store.getImuOrientationPort()).toBe(HUB_IMU_ORIENTATION_PORT);
+
+    store.reset();
+    expect(store.getImuTelemetry()).toBeNull();
+    expect(store.getHeadingDeg()).toBeNull();
   });
 });

@@ -28,6 +28,14 @@ export const MOTOR_POLARITIES = [-1, 1] as const;
 
 export type MotorPolarity = (typeof MOTOR_POLARITIES)[number];
 
+export const IMU_AXES = [0, 1, 2] as const;
+
+export type ImuAxis = (typeof IMU_AXES)[number];
+
+export const STEERING_CALIBRATION_MODES = ['imu-roll', 'homing-fallback'] as const;
+
+export type SteeringCalibrationMode = (typeof STEERING_CALIBRATION_MODES)[number];
+
 export interface VehicleProfile {
   readonly legoSetId: string;
   readonly displayName: string;
@@ -36,6 +44,8 @@ export interface VehicleProfile {
   readonly drivePolarity: MotorPolarity;
   readonly steerPort: number;
   readonly steerPolarity: MotorPolarity;
+  readonly imuYawAxis: ImuAxis;
+  readonly imuYawPolarity: MotorPolarity;
   readonly stockTireDiameterMm: number;
   readonly driveGearRatio: number;
   readonly motorMaxRpm: number;
@@ -81,6 +91,23 @@ export interface MotorTelemetry {
   angleDeg: number;
   speedDegPerSec: number;
   updatedAt: number;
+}
+
+export interface ImuOrientationTelemetry {
+  portId: number;
+  rawAxes: readonly [number, number, number];
+  rawYawDeg: number;
+  headingDeg: number;
+  updatedAt: number;
+}
+
+export interface SteeringCalibrationResult {
+  profile: HubProfile;
+  mode: SteeringCalibrationMode;
+  rawCenterPos: number;
+  finalCenterPos: number;
+  measuredYawDeltaDeg: number | null;
+  attempts: number;
 }
 
 export interface HubSendOptions {

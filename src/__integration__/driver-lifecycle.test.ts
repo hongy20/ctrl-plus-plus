@@ -2,7 +2,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   BRAKE_TICK_HZ,
   HOLD_BRAKE_SPEED_MPS,
+  HUB_IMU_ORIENTATION_PORT,
   STALL_HOLD_MS,
+  STEER_ROLL_TRIM_METERS,
+  STEER_ROLL_TRIM_MIN_METERS,
+  STEER_ROLL_TRIM_SETTLE_MS,
+  STEER_ROLL_TRIM_SHRINK_RATIO,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
 import type { DebugTrace } from '../core/debug-logger.ts';
@@ -52,6 +57,19 @@ function encodePosPacket(port: number, angleDeg: number): Uint8Array {
   buf[2] = 0x45;
   buf[3] = port;
   new DataView(buf.buffer).setInt32(4, angleDeg, true);
+  return buf;
+}
+
+function encodeImuPacket(port: number, x: number, y: number, z: number): Uint8Array {
+  const buf = new Uint8Array(10);
+  buf[0] = 0x0a;
+  buf[1] = 0x00;
+  buf[2] = 0x45;
+  buf[3] = port;
+  const view = new DataView(buf.buffer);
+  view.setInt16(4, x, true);
+  view.setInt16(6, y, true);
+  view.setInt16(8, z, true);
   return buf;
 }
 
@@ -126,7 +144,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
 
     adapter.emitMessage(encodePosPacket(0x00, 0));
     vi.advanceTimersByTime(100);
-    adapter.emitMessage(encodePosPacket(0x00, -360));
+    adapter.emitMessage(encodePosPacket(0x00, -115));
     expect(session.drive.getCurrentSpeedMps()).toBeGreaterThan(0.2);
 
     const partialBrake = session.drive.brake(1.0, 0.2);
@@ -136,17 +154,21 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
 
     const fullBrake = session.drive.brake(1.0, 0);
     await vi.advanceTimersByTimeAsync(500);
-    adapter.emitMessage(encodePosPacket(0x00, -370));
+    adapter.emitMessage(encodePosPacket(0x00, -120));
     await vi.advanceTimersByTimeAsync(500);
     expect(await fullBrake).toEqual({ completed: true });
     expect(session.getState()).toBe('READY');
 
     // 2-step 1m speed calibration
-    const targetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12);
+    const targetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
     const speedRun = session.calibration.startSpeed();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flushMicrotasks();
     const startAngle = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
     adapter.emitMessage(encodePosPacket(0x00, startAngle - targetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await speedRun;
     expect(session.calibration.isSpeedRunCompleted()).toBe(true);
     const updated = await session.calibration.saveSpeed(1.08);
@@ -236,20 +258,40 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
 
     await session.calibration.reset();
     expect(session.drive.isSteeringReady()).toBe(false);
+    expect(session.getCapabilities().canStartSpeedCalibration).toBe(false);
     await expect(session.drive.setSteering(0.1)).rejects.toThrow(/not calibrated/i);
+    await expect(session.calibration.startSpeed()).rejects.toThrow(/steering calibration/i);
 
-    const targetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12);
+    // Re-run steering calibration before starting speed calibration
+    adapter.clearSentPackets();
+    const recal = session.calibration.runSteering();
+    await flushMicrotasks();
+    expect(startSpeedPackets().length).toBe(1);
+    adapter.emitMessage(encodePosPacket(0x01, -90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    expect(startSpeedPackets().length).toBe(2);
+    adapter.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await recal;
+    expect(session.drive.isSteeringReady()).toBe(true);
+
+    const targetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
     const speedRun = session.calibration.startSpeed();
     await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
     adapter.emitMessage(encodePosPacket(0x00, -targetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await speedRun;
 
     await session.hub.forget('hub-e2e-reset');
     expect(listRememberedHubs().some((h) => h.hubId === 'hub-e2e-reset')).toBe(false);
-    await getOrCreateHubProfile('hub-e2e-reset', 'Recreated');
-    await expect(session.calibration.saveSpeed(1.0)).rejects.toThrow(/epoch/i);
-    await session.calibration.cancelSpeed();
     expect(session.getState()).toBe('READY');
+    expect(session.drive.isSteeringReady()).toBe(false);
+    await getOrCreateHubProfile('hub-e2e-reset', 'Recreated');
+    await expect(session.calibration.saveSpeed(1.0)).rejects.toThrow(/READY/);
   });
 
   it('records a live session trace and replays rx frames deterministically into a fresh session', async () => {
@@ -347,13 +389,13 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     let angleDeg = -8692;
     for (let i = 0; i < 6; i += 1) {
       adapter.emitMessage(encodePosPacket(0x00, angleDeg));
-      angleDeg -= 40;
+      angleDeg -= 15;
       await vi.advanceTimersByTimeAsync(45);
     }
     expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === 0x00)).toBe(false);
 
     // 3. Inject short-interval duplicate angle (30ms later, matching 52311 -> 52341 trace)
-    const lastAngle = angleDeg + 40;
+    const lastAngle = angleDeg + 15;
     await vi.advanceTimersByTimeAsync(30);
     adapter.emitMessage(encodePosPacket(0x00, lastAngle));
     expect(session.drive.getCurrentSpeedMps()).toBeGreaterThan(0.15);
@@ -407,7 +449,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
         name: 'Legacy Fox',
         legoSetId: '42124',
         ledColor: 9,
-        tireDiameterMm: 71.6,
+        tireDiameterMm: 75.1,
         steeringClampRatio: 0.9,
         defaultBrakeIntensity: 0.6,
         calibration: { leftLimit: -85, rightLimit: 85, centerPos: 0, kCal: 1.08 },
@@ -498,10 +540,13 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     }
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS + 25);
 
-    const profile = await calPromise;
+    const calResult = await calPromise;
     expect(session.getState()).toBe('READY');
     expect(session.drive.isSteeringReady()).toBe(true);
-    expect(profile.calibration).toEqual({
+    expect(calResult.mode).toBe('homing-fallback');
+    expect(calResult.rawCenterPos).toBe(4);
+    expect(calResult.finalCenterPos).toBe(4);
+    expect(calResult.profile.calibration).toEqual({
       leftLimit: -33,
       rightLimit: 40,
       centerPos: 4,
@@ -525,7 +570,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     const session = new VehicleSession(adapter);
     await connectWithBattery(session, adapter, 100);
 
-    // 1. Speed -50% at 250 RPM (~0.20 m/s, ~+755 deg/s on port 0)
+    // 1. Speed -50% at 250 RPM (~0.632 m/s, ~+755 deg/s on port 0)
     await session.drive.setSpeed(-session.drive.getMaxSpeedMps() * 0.5);
     let driveAngle = 0;
     const feedSteadyDrive = async (deltaDegPer45ms: number, frames = 14) => {
@@ -536,7 +581,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       }
     };
     await feedSteadyDrive(34);
-    expect(session.drive.getCurrentSpeedMps()).toBeCloseTo(-0.202, 2);
+    expect(session.drive.getCurrentSpeedMps()).toBeCloseTo(-0.637, 2);
 
     const runPartialBrakeStep = async (expectedRemainingTicks: number) => {
       adapter.clearSentPackets();
@@ -555,23 +600,23 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       return { speedCmds, hasHold: adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127) };
     };
 
-    // 2. Partial Brake #1 (~-0.202 -> ~-0.101 m/s): first tick is ~44% (not a sudden cliff to 28%), ends ~25%
-    const step1 = await runPartialBrakeStep(6);
+    // 2. Partial Brake #1 (~-0.637 -> ~-0.318 m/s): first tick is ~48%, ends ~25%
+    const step1 = await runPartialBrakeStep(14);
     expect(step1.hasHold).toBe(false);
-    expect(step1.speedCmds[0]).toBeGreaterThanOrEqual(40);
-    expect(step1.speedCmds[0]).toBeLessThanOrEqual(46);
+    expect(step1.speedCmds[0]).toBeGreaterThanOrEqual(46);
+    expect(step1.speedCmds[0]).toBeLessThanOrEqual(50);
     expect(step1.speedCmds[step1.speedCmds.length - 1]).toBe(25);
     expect(session.getState()).toBe('DRIVING');
 
-    // 3. Partial Brake #2 (~-0.107 -> ~-0.0535 m/s >= HOLD_BRAKE_SPEED_MPS): ends cleanly ~13%
-    await feedSteadyDrive(18);
-    const step2 = await runPartialBrakeStep(4);
+    // 3. Partial Brake #2 (~-0.112 -> ~-0.056 m/s >= HOLD_BRAKE_SPEED_MPS): ends cleanly ~4%
+    await feedSteadyDrive(6);
+    const step2 = await runPartialBrakeStep(3);
     expect(step2.hasHold).toBe(false);
-    expect(step2.speedCmds[step2.speedCmds.length - 1]).toBeGreaterThanOrEqual(12);
+    expect(step2.speedCmds[step2.speedCmds.length - 1]).toBeGreaterThanOrEqual(4);
     expect(session.getState()).toBe('DRIVING');
 
-    // 4. Partial Brake #3 (~-0.065 -> ~-0.033 m/s < HOLD_BRAKE_SPEED_MPS): snaps to electrical brake 127 + READY
-    await feedSteadyDrive(11);
+    // 4. Partial Brake #3 (~-0.056 -> ~-0.028 m/s < HOLD_BRAKE_SPEED_MPS): snaps to electrical brake 127 + READY
+    await feedSteadyDrive(3);
     const currentBeforeFinal = session.drive.getCurrentSpeedMps();
     expect(Math.abs(currentBeforeFinal * 0.5)).toBeLessThan(HOLD_BRAKE_SPEED_MPS);
     const step3 = await runPartialBrakeStep(3);
@@ -657,6 +702,115 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     }
   });
 
+  it('completes IMU-trimmed steering cal, guides centered 1m speed cal, and escapes CALIBRATING on Reset Cal', async () => {
+    const adapter = new MockHubAdapter('hub-e2e-imu', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 90);
+
+    // Steering-first gating before steering calibration runs
+    expect(session.getCapabilities().canStartSpeedCalibration).toBe(false);
+    await expect(session.calibration.startSpeed()).rejects.toThrow(/steering calibration/i);
+
+    // Live IMU packet establishes heading baseline (imuYawPolarity: -1 -> raw -12/-13 = +12/+13 deg clockwise)
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    expect(session.hub.getHeadingDeg()).toBe(0);
+
+    const calPromise = session.calibration.runSteering();
+    await flushMicrotasks();
+
+    // 2-pass mechanical homing: -36 and +44 => rawCenterPos = 4
+    adapter.emitMessage(encodePosPacket(0x01, -36));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 44));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+
+    const rollTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, STEER_ROLL_TRIM_METERS);
+
+    // Attempt 1 (centerPos = 4): steer center settle -> 0.4m forward roll -> +12 deg yaw drift -> step -4 -> centerPos = 0
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg));
+    await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -12, 0, 0));
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+
+    // Attempt 2 (centerPos = 0): steer center settle -> return-reverse -> drive settle -> forward roll -> +1 deg drift (within +-2 deg deadband)
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg));
+    await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -13, 0, 0));
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+
+    const calResult = await calPromise;
+    expect(calResult.mode).toBe('imu-roll');
+    expect(calResult.rawCenterPos).toBe(4);
+    expect(calResult.finalCenterPos).toBe(0);
+    expect(calResult.measuredYawDeltaDeg).toBe(1);
+    expect(calResult.attempts).toBe(2);
+    expect(session.calibration.getLastSteeringCalibrationResult()).toEqual(calResult);
+    expect(session.getCapabilities().canStartSpeedCalibration).toBe(true);
+
+    // Guided 1m speed calibration centers steering to 0 and waits before driving
+    adapter.clearSentPackets();
+    const speedRun = session.calibration.startSpeed();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+
+    const steerCenterIdx = adapter.sentPackets.findIndex(
+      (p) =>
+        p[2] === 0x81 &&
+        p[3] === 0x01 &&
+        p[5] === 0x0d &&
+        new DataView(p.buffer).getInt32(6, true) === 0,
+    );
+    const driveStartIdx = adapter.sentPackets.findIndex(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07,
+    );
+    expect(steerCenterIdx).toBeGreaterThanOrEqual(0);
+    expect(driveStartIdx).toBeGreaterThan(steerCenterIdx);
+
+    const speedTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
+    adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg - speedTargetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await speedRun;
+    expect(session.getCapabilities().canSaveSpeedCalibration).toBe(true);
+
+    const saved = await session.calibration.saveSpeed(1.06);
+    expect(saved.calibration.kCal).toBeGreaterThan(1.05);
+    expect(session.getState()).toBe('READY');
+
+    // Reset Cal cleanly escapes CALIBRATING (without Cancel button) and stops motors
+    const escapeRun = session.calibration.startSpeed();
+    await flushMicrotasks();
+    expect(session.getState()).toBe('CALIBRATING');
+    adapter.clearSentPackets();
+    const escapeReject = expect(escapeRun).rejects.toThrow(/invalidated|aborted/i);
+    await session.calibration.reset();
+    await escapeReject;
+
+    expect(session.getState()).toBe('READY');
+    expect(session.drive.isSteeringReady()).toBe(false);
+    expect(session.getCapabilities().canStartSpeedCalibration).toBe(false);
+    expect(session.calibration.getLastSteeringCalibrationResult()).toBeNull();
+    expect(
+      adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 0),
+    ).toBe(true);
+    expect(
+      adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x51 && p[7] === 0),
+    ).toBe(true);
+  });
+
   it('replays captured 42124 blocked-drive trace, ignores cruise/creep lurches, applies protective stop, and clears on setSpeed', async () => {
     const adapter = new MockHubAdapter('42124-drive-stall-replay', 'Technic Hub');
     const session = new VehicleSession(adapter);
@@ -716,10 +870,15 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(session.getState()).toBe('DRIVING');
     expect(session.drive.isBlocked()).toBe(false);
 
-    // Final blocked poll frame (+226 ms -> +601 ms total stall elapsed) triggers protective stop
+    // Under true 28/36 gear ratio, the -5 deg/45 ms lurch ending at 33304 resets the stall window;
+    // subsequent stationary poll frames at 200ms intervals sustain < 0.03 m/s for >= 400ms to trigger stop
     adapter.clearSentPackets();
     adapter.sentCalls.length = 0;
     await vi.advanceTimersByTimeAsync(1796745233530 - 1796745233304);
+    adapter.emitMessage(encodePosPacket(0x00, -5029));
+    await vi.advanceTimersByTimeAsync(200);
+    adapter.emitMessage(encodePosPacket(0x00, -5029));
+    await vi.advanceTimersByTimeAsync(200);
     adapter.emitMessage(encodePosPacket(0x00, -5029));
     await flushMicrotasks();
 
@@ -746,5 +905,160 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await session.drive.setSpeed(-session.drive.getMaxSpeedMps() * 0.3);
     expect(session.drive.isBlocked()).toBe(false);
     expect(session.getState()).toBe('DRIVING');
+  });
+
+  it('adapts steering roll-trim to forward stall with sufficient space and aborts cleanly when clear space falls below threshold', async () => {
+    const adapter = new MockHubAdapter('hub-e2e-adaptive-roll', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 90);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+
+    // Case 1: Forward stall with sufficient space shrinks cap, backs up exact actualDeg, retries, and unlocks Speed Cal
+    const recoverPromise = session.calibration.runSteering();
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, -40));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 40));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+    const minRollTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, STEER_ROLL_TRIM_MIN_METERS);
+    const stallDeg = Math.ceil(minRollTargetDeg / STEER_ROLL_TRIM_SHRINK_RATIO) + 100;
+    const shrunkTargetDeg = Math.floor(stallDeg * STEER_ROLL_TRIM_SHRINK_RATIO);
+
+    // Obstacle bump skews yaw (+8 deg raw -8), discarded on stall after STALL_HOLD_MS
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -8, 0, 0));
+    adapter.emitMessage(encodePosPacket(0x00, -stallDeg));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+
+    // Retry steer center settle -> reverse exact stallDeg -> settle -> retry completes at shrunkTargetDeg within deadband (+1 deg)
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -9, 0, 0));
+    adapter.emitMessage(encodePosPacket(0x00, -shrunkTargetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+
+    const recovered = await recoverPromise;
+    expect(recovered.mode).toBe('imu-roll');
+    expect(recovered.attempts).toBe(1);
+    expect(recovered.finalCenterPos).toBe(0);
+    expect(session.drive.isSteeringReady()).toBe(true);
+    expect(session.getCapabilities().canStartSpeedCalibration).toBe(true);
+
+    // Case 2: Tight obstacle stalls below minimum clear space -> resets ready state cleanly in READY
+    const tightPromise = session.calibration.runSteering();
+    const tightAssert = expect(tightPromise).rejects.toThrow(/not enough clear space/i);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, -40));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 40));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+
+    adapter.emitMessage(encodePosPacket(0x00, -shrunkTargetDeg - 150));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await tightAssert;
+
+    expect(session.getState()).toBe('READY');
+    expect(session.drive.isSteeringReady()).toBe(false);
+    expect(session.getCapabilities().canStartSpeedCalibration).toBe(false);
+  });
+
+  it('deduplicates IMU subscribe on connect and enforces steer-center, coast-stop, and brake-release across steering and speed cal', async () => {
+    const adapter = new MockHubAdapter('42124-cal-trace-e2e', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+
+    // Simulate 0x04 port-attach for 0x003B on 0x63 arriving mid-handshake
+    const connectPromise = session.hub.connect();
+    await flushMicrotasks();
+    adapter.emitMessage(new Uint8Array([0x07, 0x00, 0x04, 0x63, 0x01, 0x3b, 0x00]));
+    await flushMicrotasks();
+    adapter.emitMessage(encodeBatteryPacket(90));
+    await connectPromise;
+
+    const imuSetups = adapter.sentPackets.filter(
+      (p) => p[2] === 0x41 && p[3] === 0x63 && p[4] === 0x00,
+    );
+    expect(imuSetups.length).toBe(1);
+
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    adapter.clearSentPackets();
+
+    const calPromise = session.calibration.runSteering();
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, -26));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 42));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+
+    // Streaming steerPort +42 -> +8 every 120 ms blocks drive launch past 250 ms until settled near rawCenterPos = +8
+    await vi.advanceTimersByTimeAsync(120);
+    adapter.emitMessage(encodePosPacket(0x01, 30));
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(120);
+    adapter.emitMessage(encodePosPacket(0x01, 18));
+    await vi.advanceTimersByTimeAsync(120);
+    expect(
+      adapter.sentPackets.filter((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07).length,
+    ).toBe(0);
+    adapter.emitMessage(encodePosPacket(0x01, 8));
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS + 25);
+    await flushMicrotasks();
+
+    const forwardStartPkts = () =>
+      adapter.sentPackets.filter((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07);
+    expect(forwardStartPkts().length).toBe(1);
+
+    // Roll 1 reaches 475 deg then coasts -95 deg while watchdog stays fed; settled yaw converges within deadband (+1 deg)
+    const rollTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, STEER_ROLL_TRIM_METERS);
+    adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(150);
+    adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg - 95));
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -1, 0, 0));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS + 120);
+
+    const calRes = await calPromise;
+    expect(calRes.mode).toBe('imu-roll');
+    expect(calRes.finalCenterPos).toBe(8);
+
+    // Drive motor brake hold released with StartPower(0x00, 0)
+    const drivePowerPkts = adapter.sentPackets.filter(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51,
+    );
+    expect(drivePowerPkts.map((p) => p[7])).toEqual([127, 0]);
+
+    // Simulated hub arrived near centerPos +8 -> startSpeed waits if moving, then drives and releases brake hold
+    adapter.clearSentPackets();
+    adapter.emitMessage(encodePosPacket(0x01, 8));
+    const speedPromise = session.calibration.startSpeed();
+    await flushMicrotasks();
+    const speedTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
+    adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg - 95 - speedTargetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await speedPromise;
+
+    const speedPowerPkts = adapter.sentPackets.filter(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51,
+    );
+    expect(speedPowerPkts.map((p) => p[7])).toEqual([127, 0]);
   });
 });

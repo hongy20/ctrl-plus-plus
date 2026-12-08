@@ -427,6 +427,7 @@ function applyCalibrationCommit(
   expectedEpoch: string | undefined,
   patch: HubCalibrationPatch,
   onCommitted?: (profile: HubProfile) => void,
+  beforeCommit?: () => void,
 ): HubProfile {
   const normalizedId = hubId.trim();
   const existing = readStoredProfile(normalizedId);
@@ -437,6 +438,8 @@ function applyCalibrationCommit(
   if (expectedEpoch !== undefined && getHubCalibrationEpoch(normalizedId) !== expectedEpoch) {
     throw new Error(`Stale calibration epoch for hub ${normalizedId}; calibration was reset or modified.`);
   }
+
+  beforeCommit?.();
 
   const nextCalibration: HubCalibration = {
     ...existing.calibration,
@@ -464,16 +467,17 @@ export async function saveHubCalibration(
   return withHubLock(normalizedId, () => applyCalibrationCommit(normalizedId, expectedEpoch, patch));
 }
 
-/** Atomically verify calibration epoch, save calibration, and invoke onCommitted inside one lock. */
+/** Atomically verify calibration epoch, beforeCommit guard, save calibration, and invoke onCommitted inside one lock. */
 export async function commitHubCalibration(
   hubId: string,
   expectedEpoch: string,
   patch: HubCalibrationPatch,
   onCommitted?: (profile: HubProfile) => void,
+  beforeCommit?: () => void,
 ): Promise<HubProfile> {
   const normalizedId = hubId.trim();
   return withHubLock(normalizedId, () =>
-    applyCalibrationCommit(normalizedId, expectedEpoch, patch, onCommitted),
+    applyCalibrationCommit(normalizedId, expectedEpoch, patch, onCommitted, beforeCommit),
   );
 }
 

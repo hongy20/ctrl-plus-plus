@@ -32,14 +32,19 @@ See `proposal.md` for motivation and scope.
      ├─ IMU present?
      │   ├─ NO  ──▶ fallback: centerPos = rawCenterPos
      │   └─ YES ──▶ Watchdog on drivePort:
+     │              rollCap = 0.4 m nominal (min clear threshold = 0.2 m)
      │              for attempt = 1..3:
-     │                if attempt > 1: reverse 0.6 m back to start patch
-     │                forward 0.6 m -> brake -> settle 250 ms -> Δyaw
-     │                record (centerPos, |Δyaw|)
+     │                moveSteerAndWait(currentCenter)  // wait until <=2° & slow (or 250ms mock fallback)
+     │                if lastForwardDeg >= 1: reverse lastForwardDeg -> waitDriveStopped()
+     │                forward <= rollCap (or stop early on |Δyaw| >= 15°) -> brake (127)
+     │                if stalled: discard pass yaw; nextCap = floor(actualDeg * 0.75)
+     │                  if nextCap < minRollTargetDeg or stallRetries >= 2 -> release drive (0) -> abort unsaved
+     │                  else shrink rollCap = nextCap, waitDriveStopped(), record post-coast lastForwardDeg -> retry
+     │                waitDriveStopped() -> Δyaw, record post-coast (centerPos, |Δyaw|, lastForwardDeg)
      │                if |Δyaw| <= 2° -> break
      │                step = clamp(round(-Δyaw * 0.35), -8, +8)
      │                next centerPos clamped to 50% half-span inside (leftLimit, rightLimit)
-     │              pick best evaluated (centerPos, |Δyaw|)
+     │              release drive brake hold (StartPower(drivePort, 0)); pick best (centerPos, |Δyaw|)
      └─ GoToAbsolutePosition(finalCenterPos) -> commitHubCalibration(..., beforeCommit)
      │
      ▼  isSteeringReady() = true
@@ -47,41 +52,45 @@ See `proposal.md` for motivation and scope.
      │
      ▼  2. startSpeedCalibration()    (canStartSpeedCalibration)
   [CALIBRATING]
-     ├─ Center steerPort to calibrated centerPos
-     ├─ Watchdog on drivePort -> drive 1m target encoder travel -> brake hold -> disarm watchdog
+     ├─ moveSteerAndWait(centerPos)
+     ├─ Watchdog on drivePort -> drive 1m target encoder travel -> brake (127) -> waitDriveStopped() -> release (0) -> disarm watchdog
      ├─ User measures distance on SpeedCalRuler (0.80..1.20 m, 1 cm steps, kCal preview)
      └─ saveSpeedCalibration(measuredMeters) -> commitHubCalibration(..., beforeCommit) -> [READY]
 ```
 
 ## Decisions
 
-1. **Fused Hub Orientation (`0x003B`, port `0x63`, Mode `0`) over raw Gyro (`0x003A`) + unwrap math**
-   - *Decision*: During `connect()`, discover any attached I/O with `ioTypeId === HUB_IMU_ORIENTATION_IO_TYPE_ID` (`0x003b`, falling back to `HUB_IMU_ORIENTATION_PORT = 0x63`), send volatile `PortInputFormatSetup(port, 0, HUB_IMU_DELTA_DEG, true)` and initial `PortValueRequest(port)`. Decode 6-byte `0x45` frames into `int16Tuple: [axis0, axis1, axis2]`, read `rawYaw = int16Tuple[profile.imuYawAxis]`, and unwrap `[-180, 180]` crossings into continuous `headingDeg`:
+1. **Fused Hub Orientation (`0x003B`, port `0x63`, Mode `0`) over raw Gyro (`0x003A`) + unwrap math & `42124` baseline**
+   - *Decision*: During `connect()`, discover any attached I/O with `ioTypeId === HUB_IMU_ORIENTATION_IO_TYPE_ID` (`0x003b`, falling back to `HUB_IMU_ORIENTATION_PORT = 0x63`), deduplicating via `subscribedImuPort` so `PortInputFormatSetup(port, 0, HUB_IMU_DELTA_DEG, true)` and initial `PortValueRequest(port)` are sent only once even when `0x04` attach arrives during handshake. Decode 6-byte `0x45` frames into `int16Tuple: [axis0, axis1, axis2]`, read `rawYaw = int16Tuple[profile.imuYawAxis]`, and unwrap `[-180, 180]` crossings into continuous `headingDeg`:
      - `rawDelta = ((rawYaw - prevRawYaw + 540) % 360) - 180`
      - `headingDeg += rawDelta * profile.imuYawPolarity` (`+` = clockwise)
-   - *Rationale*: Hub firmware sensor-fuses Euler degrees on `0x003B`, eliminating raw deg/s LSB scaling error and Bluetooth integration drift. Reserving `imuYawAxis` (`0 | 1 | 2`) and `imuYawPolarity` (`-1 | 1`) on `VehicleProfile` keeps `TelemetryStore` set-agnostic.
+     - Update `BUGGY_42124` (`src/core/catalog.ts`) to match official physical `42124` hardware: `stockTireDiameterMm: 75.1` (`69909`), `driveGearRatio: 28 / 36` (`32498` motor gear -> `65413` diff ring, with internal `6589` spider bevels at `1:1`), `imuYawAxis: 0`, and `imuYawPolarity: -1`.
+   - *Rationale*: Hub firmware sensor-fuses Euler degrees on `0x003B`, eliminating raw deg/s LSB scaling error and Bluetooth integration drift. Fixing `28 / 36` and `75.1 mm` eliminates the ~`3.14×` travel overshoot seen in initial `42124` bench testing (`1187°` vs `3735°` for 1m), and deduplicating `subscribedImuPort` avoids duplicate subscriptions.
 
-2. **Autonomous closed-loop IMU steering trim inside `runSteeringCalibration()`**
+2. **Autonomous distance-agnostic, adaptive IMU steering trim inside `runSteeringCalibration()`**
    - *Decision*: After 2-pass mechanical stall homing finds fixed `[leftLimit, rightLimit]` (`rawCenterPos = Math.round((leftLimit + rightLimit) / 2)`):
      - If `getHeadingDeg() === null`, fall back immediately (`mode: 'homing-fallback'`, `finalCenterPos = rawCenterPos`, `attempts: 0`).
-     - If live IMU heading is present, run up to `STEER_ROLL_TRIM_MAX_ATTEMPTS = 3` forward `STEER_ROLL_TRIM_METERS = 0.6` rolls at `STEER_ROLL_TRIM_SPEED = 35` (`STEER_ROLL_TRIM_TIMEOUT_MS = 6000` + `< 2°` chatter stall check), brake (`StartPower(drivePort, 127)`), wait `STEER_ROLL_TRIM_SETTLE_MS = 250`, and sample `Δyaw = headingEnd - headingStart`.
-     - Before attempt `2` or `3`, update steering to the candidate center and reverse `0.6 m` (`-STEER_ROLL_TRIM_SPEED * drivePolarity`) so the car reuses the same ~`0.8 m` clear patch of floor without driving into furniture.
+     - Wait for steering centering (`moveSteerAndWait`: resolves immediately if already within `±2°` and settled, waits up to `1500 ms` until `|angle - target| <= 2°` and slow `< 30 deg/s` or `StallTracker` settles when fresh steer frames arrive, or `250 ms` if a mock emits no steer telemetry) BEFORE each forward or reverse roll so drive never launches with steering mid-travel.
+     - Because `kCal` is uncalibrated prior to Speed Calibration, treat `STEER_ROLL_TRIM_METERS = 0.4` strictly as a nominal encoder upper bound rather than trusted floor distance. Run up to `STEER_ROLL_TRIM_MAX_ATTEMPTS = 3` forward passes at `STEER_ROLL_TRIM_SPEED = 35` (`STEER_ROLL_TRIM_TIMEOUT_MS = 6000` + `< 2°` chatter stall check), brake (`StartPower(drivePort, 127)`), and call `waitDriveStopped()` (minimum `250 ms`, extending up to `1200 ms` while fresh drive coasting frames arrive until `StallTracker` reports stopped) before reading settled `headingEnd` and measuring post-coast `actualDeg`.
+     - Stop a forward pass early (`outcome: 'early-yaw'`) if live `|Δyaw|` reaches `STEER_ROLL_TRIM_EARLY_YAW_DEG = 15°` mid-roll so severe misalignment stops before curving into walls.
+     - If a forward pass stalls (`outcome: 'stalled'`), discard its impact-skewed yaw and compute `nextTargetDeg = Math.floor(actualDeg * STEER_ROLL_TRIM_SHRINK_RATIO)` (`0.75`). If `nextTargetDeg < minRollTargetDeg` (`STEER_ROLL_TRIM_MIN_METERS = 0.2`) or `stallRetries >= STEER_ROLL_TRIM_MAX_STALL_RETRIES` (`2`), release `StartPower(drivePort, 0)` and abort unsaved with `"not enough clear space"`. Otherwise wait `waitDriveStopped()`, shrink the roll cap to `nextTargetDeg`, record post-coast `lastForwardDeg`, re-center steering (`moveSteerAndWait`), reverse the exact `lastForwardDeg`, and retry without consuming an attempt slot.
+     - Before any re-attempt (`lastForwardDeg >= 1`), wait for steering centering and reverse the exact post-coast `lastForwardDeg` (`-STEER_ROLL_TRIM_SPEED * drivePolarity`) -> `waitDriveStopped()` back to the starting patch; reverse stalls and roll timeouts brake (`127`), release (`0`), and abort unsaved.
      - Use conservative under-damped gain `STEER_ROLL_TRIM_GAIN = 0.35`, deadband `STEER_ROLL_TRIM_DEADBAND_DEG = 2.0`, per-step cap `STEER_ROLL_TRIM_MAX_STEP_DEG = 8`, and tight bounds inside fixed stops:
        `halfLeft = rawCenterPos - leftLimit`, `halfRight = rightLimit - rawCenterPos`,
        `minCenter = Math.max(leftLimit + 1, rawCenterPos - Math.floor(halfLeft * STEER_ROLL_TRIM_MAX_OFFSET_RATIO))`,
        `maxCenter = Math.min(rightLimit - 1, rawCenterPos + Math.floor(halfRight * STEER_ROLL_TRIM_MAX_OFFSET_RATIO))`
        (`STEER_ROLL_TRIM_MAX_OFFSET_RATIO = 0.5`).
        Candidate offset update maps through `steerPolarity`: `candidateCenter = clamp(currentCenter + step * steerPolarity, minCenter, maxCenter)` where `step = clamp(Math.round(-deltaYaw * STEER_ROLL_TRIM_GAIN), -8, 8)`.
-     - Always retain the evaluated attempt with the smallest `|Δyaw|`; after finishing (early on deadband or after 3 attempts), move `GoToAbsolutePosition` to the winning `finalCenterPos` and persist `{ leftLimit, rightLimit, centerPos: finalCenterPos }`.
-   - *Rationale*: Bounded per-step gain + return reverse + best-candidate retention guarantees autonomous convergence in small spaces while making it impossible for a wrong sign or floor bump to commit a worse center than initial homing.
+     - Always retain the evaluated attempt with the smallest `|Δyaw|`; after exiting the trim loop, release drive brake hold (`StartPower(drivePort, 0)`) so idle `0x45` motor chatter stops in `READY`, move `GoToAbsolutePosition` to the winning `finalCenterPos`, and persist `{ leftLimit, rightLimit, centerPos: finalCenterPos }`.
+   - *Rationale*: Waiting for actual steering centering & drive coast settling prevents skewed rolls and accumulated return drift on real hubs, while releasing `StartPower(drivePort, 0)` stops endless PWM/encoder jitter logs once idle in `READY`.
 
-3. **Steering-first gating (`isSteeringReady()`) and centering before 1m Speed Cal**
-   - *Decision*: `VehicleDriver.startSpeedCalibration()` rejects unless `isSteeringReady()` is `true` and `hubProfile.calibration.centerPos !== null`. Once entering `CALIBRATING`, it sends `encodeGoToAbsolutePosition(steerPort, centerPos, STEER_SPEED, STEER_MAX_POWER, STEER_END_STATE, 0)` before starting the 1m drive motor command. `VehicleSession.getCapabilities()` adds `canStartSpeedCalibration = canCalibrate && this.driver.isSteeringReady()`.
-   - *Rationale*: Guarantees front wheels point along the IMU-verified straight center before measuring 1m travel, matching the requested **Steering Cal first -> Speed Cal second** workflow.
+3. **Steering-first gating (`isSteeringReady()`), centering wait, and brake release in 1m Speed Cal**
+   - *Decision*: `VehicleDriver.startSpeedCalibration()` rejects unless `isSteeringReady()` is `true` and `hubProfile.calibration.centerPos !== null`. Once entering `CALIBRATING`, it waits via `moveSteerAndWait` to `centerPos` before starting `SpeedCalibrationSession.start()`, which after reaching `targetDeg` brakes (`127`), waits `waitDriveStopped()`, and releases `StartPower(drivePort, 0)` before marking `isCompleted() === true` (and releases `127` -> `0` on stall/timeout abort). `VehicleSession.getCapabilities()` adds `canStartSpeedCalibration = canCalibrate && this.driver.isSteeringReady()`.
+   - *Rationale*: Guarantees wheels are physically centered before driving 1m, ensures the car is stationary before unlocking `SpeedCalRuler`/`Save Speed Cal`, and releases PWM hold when finished.
 
 4. **Cancel-free 2-step Speed Cal + locked `beforeCommit` + run-ownership safety**
    - *Decision*:
-     - Remove `cancelSpeedCalibration()`, `cancelSpeed`, `canCancelSpeedCalibration`, and `Cancel Speed Cal` so speed cal uses only `Start -> SpeedCalRuler -> Save`.
+     - Remove `cancelSpeedCalibration()`, `session.calibration.cancelSpeed()`, `canCancelSpeedCalibration`, and `Cancel Speed Cal` so speed cal uses only `Start -> SpeedCalRuler -> Save`.
      - Add `beforeCommit?: () => void` to `commitHubCalibration(hubId, expectedEpoch, patch, onCommitted?, beforeCommit?)` in `src/core/storage.ts`, running inside `withHubLock` right after epoch verification and before writing storage/invoking `onCommitted`. Both `runSteeringCalibration()` and `SpeedCalibrationSession.save()` pass `beforeCommit` checks verifying matching run state, `state === 'CALIBRATING'`, `adapter.isConnected()`, `!disconnecting`, and `!lowBatteryCutoff`.
      - Track monotonic `activeCalibrationRunId` in `VehicleDriver` so watchdog disarm / state cleanup in `catch` / `finally` only runs while the closing run owns `CALIBRATING`.
      - Extend `attachEpochListener(hubId)` so `Reset Cal`, `forgetHub`, preset change, or tire-diameter update aborts active steering/speed runs (sending `StartPower(drivePort, 0)` and `StartPower(steerPort, 0)`), clears `lastSteeringCalResult` and `steeringReady`, disarms watchdog, and returns connected `CALIBRATING` to `READY`.
@@ -93,7 +102,7 @@ See `proposal.md` for motivation and scope.
 
 ## Risks / Trade-offs
 
-- **[Physical `42124` `0x003B` yaw axis index/sign depends on Hub mounting]** → Seeded as configurable `imuYawAxis` / `imuYawPolarity` on `VehicleProfile` and explicitly verified against debug trace + physical roll in Task 5.2 before relying on IMU trim.
-- **[Floor space needed for `0.6 m` roll during steering calibration]** → Reversing back over the same `~0.8 m` patch limits total space needed; stall/timeout aborts unsaved, and `homing-fallback` still works when IMU telemetry is absent.
+- **[Physical `42124` `0x003B` yaw axis index/sign depends on Hub mounting]** → Seeded as configurable `imuYawAxis` / `imuYawPolarity` on `VehicleProfile` (`imuYawAxis: 0`, `imuYawPolarity: -1`) and verified in Task 5.2 before relying on IMU trim.
+- **[Tight floor space during steering calibration]** → Shortened nominal cap to `0.4 m` with exact `actualDeg` return-reverse, `15°` early-yaw cutoff, and dynamic stall shrink (`0.75×` down to `0.2 m`); if space shrinks below `0.2 m` or retries run out, calibration aborts cleanly with an explicit insufficient-space error without saving.
 - **[Wait-free Cancel removal]** → Without a Cancel button during `CALIBRATING`, users exit an unwanted speed run via `E-STOP -> Resume`, `Reset Cal`, or `Disconnect`.
 - **[`mobile-cockpit-ui` is an unapplied sibling change]** → Its `hub-setup-views` spec, `design.md`, and `tasks.md` (`CalibrateTab`) still reference the old `Cancel Run` numeric input; noted in `tasks.md` follow-up so `mobile-cockpit-ui` is reconciled before applying it.

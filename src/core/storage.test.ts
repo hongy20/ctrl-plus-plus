@@ -57,7 +57,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(seeded.legoSetId).toBe('42124');
     expect(seeded.name).toBe('Buggy Hub');
     expect(HUB_LED_COLORS).toContain(seeded.ledColor);
-    expect(seeded.tireDiameterMm).toBe(71.6);
+    expect(seeded.tireDiameterMm).toBe(75.1);
     expect(seeded.steeringClampRatio).toBe(0.75);
     expect(seeded.defaultBrakeIntensity).toBe(0.6);
     expect(seeded.calibration).toEqual({
@@ -168,6 +168,45 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     });
     expect(committed.calibration.kCal).toBe(1.12);
     expect(committedName).toBe('Hub 1');
+
+    // Throwing beforeCommit aborts inside withHubLock without writing or invoking onCommitted
+    const onCommittedSpy = vi.fn();
+    let sawLock = false;
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: async (_name: string, cb: () => Promise<unknown>) => {
+          sawLock = true;
+          return cb();
+        },
+      },
+    });
+    await expect(
+      commitHubCalibration(
+        'hub-1',
+        currentEpoch,
+        { kCal: 1.44 },
+        onCommittedSpy,
+        () => {
+          expect(sawLock).toBe(true);
+          throw new Error('Aborted before commit');
+        },
+      ),
+    ).rejects.toThrow(/aborted before commit/i);
+    expect(onCommittedSpy).not.toHaveBeenCalled();
+    expect(listRememberedHubs().find((h) => h.hubId === 'hub-1')?.calibration.kCal).toBe(1.12);
+
+    // Non-throwing beforeCommit runs inside lock and allows commit
+    const okBefore = vi.fn();
+    const committedAfterGuard = await commitHubCalibration(
+      'hub-1',
+      currentEpoch,
+      { kCal: 1.15 },
+      onCommittedSpy,
+      okBefore,
+    );
+    expect(okBefore).toHaveBeenCalledTimes(1);
+    expect(onCommittedSpy).toHaveBeenCalledTimes(1);
+    expect(committedAfterGuard.calibration.kCal).toBe(1.15);
   });
 
   it('validates parameter overrides and resets calibration on preset or tire diameter change', async () => {
@@ -214,7 +253,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
 
     const switched = await updateHubParameters('hub-1', { legoSetId: 'other-set' });
     expect(switched.legoSetId).toBe('other-set');
-    expect(switched.tireDiameterMm).toBe(71.6);
+    expect(switched.tireDiameterMm).toBe(75.1);
     expect(switched.steeringClampRatio).toBe(0.75);
     expect(switched.defaultBrakeIntensity).toBe(0.6);
     expect(switched.calibration).toEqual({
@@ -278,7 +317,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     const resetProfile = await resetHubCalibration('hub-new');
     expect(resetProfile.name).toBe('Custom New');
     expect(resetProfile.ledColor).toBe('yellow');
-    expect(resetProfile.tireDiameterMm).toBe(71.6);
+    expect(resetProfile.tireDiameterMm).toBe(75.1);
     expect(resetProfile.calibration).toEqual({
       leftLimit: null,
       rightLimit: null,
@@ -319,7 +358,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
         name: 'Legacy Buggy',
         legoSetId: '42124',
         ledColor: 9,
-        tireDiameterMm: 71.6,
+        tireDiameterMm: 75.1,
         steeringClampRatio: 0.9,
         defaultBrakeIntensity: 0.6,
         calibration: { leftLimit: -85, rightLimit: 85, centerPos: 0, kCal: 1.08 },
@@ -333,7 +372,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
         name: 'Legacy Pink',
         legoSetId: '42124',
         ledColor: 1,
-        tireDiameterMm: 71.6,
+        tireDiameterMm: 75.1,
         steeringClampRatio: 0.9,
         defaultBrakeIntensity: 0.6,
         calibration: { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 },
@@ -347,7 +386,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
         name: 'Legacy White',
         legoSetId: '42124',
         ledColor: 10,
-        tireDiameterMm: 71.6,
+        tireDiameterMm: 75.1,
         steeringClampRatio: 0.9,
         defaultBrakeIntensity: 0.6,
         calibration: { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 },
@@ -361,7 +400,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
         name: 'Corrupt Zero',
         legoSetId: '42124',
         ledColor: 0,
-        tireDiameterMm: 71.6,
+        tireDiameterMm: 75.1,
         steeringClampRatio: 0.9,
         defaultBrakeIntensity: 0.6,
         calibration: { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 },
@@ -375,7 +414,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
         name: 'Corrupt Eleven',
         legoSetId: '42124',
         ledColor: 11,
-        tireDiameterMm: 71.6,
+        tireDiameterMm: 75.1,
         steeringClampRatio: 0.9,
         defaultBrakeIntensity: 0.6,
         calibration: { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 },
@@ -389,7 +428,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
         name: 'Corrupt Name',
         legoSetId: '42124',
         ledColor: 'magenta',
-        tireDiameterMm: 71.6,
+        tireDiameterMm: 75.1,
         steeringClampRatio: 0.9,
         defaultBrakeIntensity: 0.6,
         calibration: { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 },

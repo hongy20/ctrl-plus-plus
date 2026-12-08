@@ -16,16 +16,21 @@ describe('Driver State Machine (src/driver/state-machine.ts)', () => {
       expect(Array.isArray(VALID_TRANSITIONS[state])).toBe(true);
     }
     expect(DRIVER_ACTIONS.length).toBeGreaterThan(0);
+    expect((DRIVER_ACTIONS as readonly string[]).includes('cancelSpeedCalibration')).toBe(false);
   });
 
   it('enforces allowed actions and valid transitions per state', () => {
     expect(canPerformAction('DISCONNECTED', 'connect')).toBe(true);
     expect(canPerformAction('DISCONNECTED', 'setSpeed')).toBe(false);
     expect(canPerformAction('READY', 'runSteeringCalibration')).toBe(true);
+    expect(canPerformAction('READY', 'startSpeedCalibration')).toBe(true);
+    expect(canPerformAction('READY', 'saveSpeedCalibration')).toBe(false);
     expect(canPerformAction('READY', 'setHubLed')).toBe(true);
     expect(canPerformAction('CALIBRATING', 'setSpeed')).toBe(false);
+    expect(canPerformAction('CALIBRATING', 'startSpeedCalibration')).toBe(false);
     expect(canPerformAction('CALIBRATING', 'saveSpeedCalibration')).toBe(true);
     expect(canPerformAction('DRIVING', 'runSteeringCalibration')).toBe(false);
+    expect(canPerformAction('DRIVING', 'startSpeedCalibration')).toBe(false);
     expect(canPerformAction('DRIVING', 'brake')).toBe(true);
     expect(canPerformAction('EMERGENCY_STOP', 'resetEmergencyStop')).toBe(true);
     expect(canPerformAction('EMERGENCY_STOP', 'setSpeed')).toBe(false);

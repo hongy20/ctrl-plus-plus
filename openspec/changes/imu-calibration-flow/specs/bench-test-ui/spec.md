@@ -24,3 +24,21 @@
 #### Scenario: Bench UI adjusts measured speed distance via SpeedCalRuler and saves kCal
 - **WHEN** the user runs `Start 1m Speed Cal` (resetting `SpeedCalRuler` to `1.00 m`), adjusts distance via `SpeedCalRuler`, and clicks `Save Speed Cal`
 - **THEN** `BenchApp` displays the live `kCal` preview, renders no Cancel button, and calls `session.calibration.saveSpeed(measuredMeters)` with the ruler's selected value
+
+## ADDED Requirements
+
+### Requirement: Bench feedback never shifts page layout
+`BenchApp` SHALL render transient status, error, and safety messages (action errors, unexpected disconnect, low-battery cutoff, `Blocked: drive stalled`) as toasts in a fixed overlay outside document flow, preserving `role="status"`/`role="alert"`; status toasts SHALL auto-dismiss or dismiss on tap. In-flow result slots (e.g. steering summary) SHALL be always reserved with a placeholder.
+
+#### Scenario: Action error appears as a toast without moving controls
+- **WHEN** `Connect` fails with `User cancelled the requestDevice() chooser.`
+- **THEN** a `role="status"` toast inside the fixed toast stack shows `Connect: User cancelled the requestDevice() chooser.`, the in-flow sections are unchanged, and the toast auto-dismisses after `STATUS_TOAST_MS`
+
+#### Scenario: Drive stall alert appears as a toast
+- **WHEN** drive stall detection blocks the drive
+- **THEN** `Blocked: drive stalled` renders as a `role="alert"` toast in the fixed toast stack and clears on the next drive command
+
+#### Scenario: Steering summary slot is always reserved
+- **WHEN** no steering calibration result exists yet
+- **THEN** the steering summary slot renders `Steering Cal: --`
+

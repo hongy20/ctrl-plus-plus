@@ -5,12 +5,15 @@ import {
   DRIVE_DEC_TIME_MS,
   GATT_WRITE_TIMEOUT_MS,
   HOLD_BRAKE_SPEED_MPS,
+  HUB_IMU_DELTA_DEG,
+  HUB_IMU_ORIENTATION_IO_TYPE_ID,
   HUB_TEMP_DELTA_DECI_C,
   HUB_TEMP_PORT,
   HUB_VOLTAGE_DELTA_RAW,
   HUB_VOLTAGE_PORT,
   LOW_BATTERY_CUTOFF_PCT,
   LWP_USE_PROFILE_BOTH,
+  SPEED_CAL_TARGET_METERS,
   SPEED_ZERO_DEADBAND_MPS,
   STEER_END_STATE,
   STEER_MAX_POWER,
@@ -24,7 +27,9 @@ import {
   type DriverState,
   type HubAdapter,
   type HubProfile,
+  type ImuOrientationTelemetry,
   type MotorTelemetry,
+  type SteeringCalibrationResult,
   type VehicleProfile,
 } from '../core/contracts.ts';
 import {
@@ -44,7 +49,11 @@ import {
   encodeStartSpeed,
 } from '../lwp/codec.ts';
 import { BrakeController } from './braking.ts';
-import { SpeedCalibrationSession, runSteeringCalibrationFlow } from './calibration.ts';
+import {
+  SpeedCalibrationSession,
+  moveSteerAndWait,
+  runSteeringCalibrationFlow,
+} from './calibration.ts';
 import { DriveStallMonitor } from './drive-stall.ts';
 import { assertActionAllowed, type DriverAction } from './state-machine.ts';
 import {
@@ -52,6 +61,7 @@ import {
   computeMaxSpeedMps,
   computeSpeedCalTargetDeg,
   computeSpeedMpsFromDegPerSec,
+  computeTheoreticalMeters,
   type AttachedIoInfo,
 } from './telemetry.ts';
 import { AbortRegistry, HeartbeatPoller, WatchdogTimer } from './watchdog.ts';
@@ -79,6 +89,9 @@ export class VehicleDriver {
   private hubProfile: HubProfile | null = null;
   private vehicleProfile: VehicleProfile = getVehicleProfile(DEFAULT_LEGO_SET_ID);
   private steeringReady = false;
+  private lastSteeringCalResult: SteeringCalibrationResult | null = null;
+  private activeCalibrationRunId = 0;
+  private subscribedImuPort: number | null = null;
   private unexpectedDisconnect = false;
   private lowBatteryCutoff = false;
   private blocked = false;
@@ -118,12 +131,40 @@ export class VehicleDriver {
     return this.steeringReady;
   }
 
+  getLastSteeringCalibrationResult(): SteeringCalibrationResult | null {
+    if (!this.lastSteeringCalResult) {
+      return null;
+    }
+    return {
+      ...this.lastSteeringCalResult,
+      profile: {
+        ...this.lastSteeringCalResult.profile,
+        calibration: { ...this.lastSteeringCalResult.profile.calibration },
+      },
+    };
+  }
+
   isBlocked(): boolean {
     return this.blocked;
   }
 
   isSpeedCalibrationCompleted(): boolean {
     return this.speedCal.isCompleted();
+  }
+
+  getSpeedCalibrationTheoreticalMeters(): number {
+    const bound = this.speedCal.getBoundTheoreticalMeters();
+    if (bound !== null) {
+      return bound;
+    }
+    const tireDiameterMm =
+      this.hubProfile?.tireDiameterMm ?? this.vehicleProfile.stockTireDiameterMm;
+    const targetDeg = computeSpeedCalTargetDeg(
+      tireDiameterMm,
+      this.vehicleProfile.driveGearRatio,
+      SPEED_CAL_TARGET_METERS,
+    );
+    return computeTheoreticalMeters(targetDeg, tireDiameterMm, this.vehicleProfile.driveGearRatio);
   }
 
   hasUnexpectedDisconnect(): boolean {
@@ -151,6 +192,14 @@ export class VehicleDriver {
 
   getVoltageMv(): number | null {
     return this.telemetry.getVoltageMv();
+  }
+
+  getImuTelemetry(): ImuOrientationTelemetry | null {
+    return this.telemetry.getImuTelemetry();
+  }
+
+  getHeadingDeg(): number | null {
+    return this.telemetry.getHeadingDeg();
   }
 
   getDriveTelemetry(): MotorTelemetry | null {
@@ -216,12 +265,17 @@ export class VehicleDriver {
     if (found) {
       this.hubProfile = found;
       this.vehicleProfile = getVehicleProfile(found.legoSetId);
+      this.telemetry.setImuConfig(
+        this.vehicleProfile.imuYawAxis,
+        this.vehicleProfile.imuYawPolarity,
+      );
       if (
         found.calibration.leftLimit === null ||
         found.calibration.rightLimit === null ||
         found.calibration.centerPos === null
       ) {
         this.steeringReady = false;
+        this.lastSteeringCalResult = null;
       }
       this.notify();
     }
@@ -234,10 +288,13 @@ export class VehicleDriver {
     assertActionAllowed(this.state, 'connect');
 
     this.transitionState('CONNECTING');
+    this.activeCalibrationRunId += 1;
     this.unexpectedDisconnect = false;
     this.lowBatteryCutoff = false;
     this.blocked = false;
     this.steeringReady = false;
+    this.lastSteeringCalResult = null;
+    this.subscribedImuPort = null;
     this.emergencyStopPending = false;
     this.commandedSpeedMps = 0;
     this.driveStall.reset();
@@ -263,6 +320,10 @@ export class VehicleDriver {
       const profile = await getOrCreateHubProfile(hubId, hubName);
       this.hubProfile = profile;
       this.vehicleProfile = getVehicleProfile(profile.legoSetId);
+      this.telemetry.setImuConfig(
+        this.vehicleProfile.imuYawAxis,
+        this.vehicleProfile.imuYawPolarity,
+      );
 
       await this.sendOrdinary(encodeSetHubLed(profile.ledColor));
       await this.sendOrdinary(
@@ -279,6 +340,14 @@ export class VehicleDriver {
         encodePortInputFormatSetup(HUB_VOLTAGE_PORT, 0x00, HUB_VOLTAGE_DELTA_RAW, true),
       );
       await this.sendOrdinary(encodePortValueRequest(HUB_VOLTAGE_PORT));
+      const imuPort = this.telemetry.getImuOrientationPort();
+      if (this.subscribedImuPort !== imuPort) {
+        this.subscribedImuPort = imuPort;
+        await this.sendOrdinary(
+          encodePortInputFormatSetup(imuPort, 0x00, HUB_IMU_DELTA_DEG, true),
+        );
+        await this.sendOrdinary(encodePortValueRequest(imuPort));
+      }
       await this.sendOrdinary(
         encodeSetAccTime(this.vehicleProfile.drivePort, DRIVE_ACC_TIME_MS),
       );
@@ -300,10 +369,13 @@ export class VehicleDriver {
     } catch (error) {
       this.rejectBatteryWaiter(error instanceof Error ? error : new Error(String(error)));
       this.detachAllListeners();
+      this.speedCal.abort('Disconnected during handshake.');
       this.driveStall.reset();
       this.telemetry.reset();
       this.hubProfile = null;
       this.steeringReady = false;
+      this.lastSteeringCalResult = null;
+      this.subscribedImuPort = null;
       this.lowBatteryCutoff = false;
       this.blocked = false;
       await this.adapter.disconnect().catch(() => undefined);
@@ -320,8 +392,9 @@ export class VehicleDriver {
 
     this.disconnecting = true;
     this.commandEpoch += 1;
+    this.activeCalibrationRunId += 1;
     this.brakeController.cancel();
-    this.speedCal.cancel();
+    this.speedCal.abort('Disconnected.');
     this.abortRegistry.abortAll();
     this.stopWatchdog();
     this.commandedSpeedMps = 0;
@@ -353,6 +426,8 @@ export class VehicleDriver {
       this.telemetry.reset();
       this.hubProfile = null;
       this.steeringReady = false;
+      this.lastSteeringCalResult = null;
+      this.subscribedImuPort = null;
       this.lowBatteryCutoff = false;
       this.blocked = false;
       this.emergencyStopPending = false;
@@ -495,7 +570,7 @@ export class VehicleDriver {
     });
   }
 
-  async runSteeringCalibration(): Promise<HubProfile> {
+  async runSteeringCalibration(): Promise<SteeringCalibrationResult> {
     if (this.disconnecting) {
       throw new Error('Cannot run steering calibration while disconnecting.');
     }
@@ -508,39 +583,83 @@ export class VehicleDriver {
     }
 
     const activeHub = this.hubProfile;
+    const runId = ++this.activeCalibrationRunId;
     this.driveStall.reset();
     this.transitionState('CALIBRATING');
     this.steeringReady = false;
+    this.lastSteeringCalResult = null;
     this.notify();
     this.startWatchdog(this.vehicleProfile.steerPort);
 
     try {
-      const updated = await runSteeringCalibrationFlow({
+      const result = await runSteeringCalibrationFlow({
         hubId: activeHub.hubId,
+        drivePort: this.vehicleProfile.drivePort,
+        drivePolarity: this.vehicleProfile.drivePolarity,
         steerPort: this.vehicleProfile.steerPort,
         steerPolarity: this.vehicleProfile.steerPolarity,
+        tireDiameterMm: activeHub.tireDiameterMm,
+        driveGearRatio: this.vehicleProfile.driveGearRatio,
         send: (packet) => this.sendOrdinary(packet),
         getPortTelemetry: (portId) => this.telemetry.getPortTelemetry(portId),
+        getHeadingDeg: () => this.telemetry.getHeadingDeg(),
         subscribeTelemetry: (listener) => this.subscribeTelemetry(listener),
         registerAbort: (cleanup) => this.abortRegistry.register(cleanup),
+        onPhaseChange: (phase) => {
+          if (
+            this.activeCalibrationRunId !== runId ||
+            this.disconnecting ||
+            this.state !== 'CALIBRATING'
+          ) {
+            return;
+          }
+          const nextPort =
+            phase === 'roll-trim'
+              ? this.vehicleProfile.drivePort
+              : this.vehicleProfile.steerPort;
+          if (this.monitoredPort !== nextPort) {
+            this.startWatchdog(nextPort);
+          }
+        },
+        beforeCommit: () => {
+          if (
+            this.activeCalibrationRunId !== runId ||
+            this.disconnecting ||
+            this.lowBatteryCutoff ||
+            this.state !== 'CALIBRATING' ||
+            !this.adapter.isConnected()
+          ) {
+            throw new Error('Steering calibration aborted before save completed.');
+          }
+        },
         onCommitted: (profile) => {
           this.hubProfile = profile;
           this.steeringReady = true;
         },
       });
+      if (this.activeCalibrationRunId !== runId) {
+        throw new Error('Steering calibration superseded before completion.');
+      }
+      this.lastSteeringCalResult = result;
       if (!this.disconnecting && this.state === 'CALIBRATING') {
         this.transitionState('READY');
         this.notify();
       }
-      return updated;
+      return result;
     } catch (error) {
-      if (!this.disconnecting && this.state === 'CALIBRATING') {
+      if (
+        this.activeCalibrationRunId === runId &&
+        !this.disconnecting &&
+        this.state === 'CALIBRATING'
+      ) {
         this.transitionState('READY');
         this.notify();
       }
       throw error;
     } finally {
-      this.stopWatchdog();
+      if (this.activeCalibrationRunId === runId) {
+        this.stopWatchdog();
+      }
     }
   }
 
@@ -557,6 +676,11 @@ export class VehicleDriver {
     }
 
     const activeHub = this.hubProfile;
+    const centerPos = activeHub.calibration.centerPos;
+    if (!this.steeringReady || centerPos === null) {
+      throw new Error('Run steering calibration before starting 1m speed calibration.');
+    }
+
     const targetDeg = computeSpeedCalTargetDeg(
       activeHub.tireDiameterMm,
       this.vehicleProfile.driveGearRatio,
@@ -565,12 +689,39 @@ export class VehicleDriver {
       throw new Error(`Invalid speed calibration target displacement: ${targetDeg}°.`);
     }
 
+    const runId = ++this.activeCalibrationRunId;
     this.driveStall.reset();
     this.transitionState('CALIBRATING');
     this.notify();
     this.startWatchdog(this.vehicleProfile.drivePort);
 
     try {
+      await moveSteerAndWait(
+        {
+          steerPort: this.vehicleProfile.steerPort,
+          send: (packet) => this.sendOrdinary(packet),
+          getPortTelemetry: (portId) => this.telemetry.getPortTelemetry(portId),
+          subscribeTelemetry: (listener) => this.subscribeTelemetry(listener),
+          registerAbort: (cleanup) => this.abortRegistry.register(cleanup),
+          isAborted: () =>
+            this.activeCalibrationRunId !== runId ||
+            this.disconnecting ||
+            this.state !== 'CALIBRATING'
+              ? new Error('Speed calibration aborted.')
+              : null,
+        },
+        centerPos,
+        STEER_SPEED,
+        STEER_MAX_POWER,
+      );
+      if (
+        this.activeCalibrationRunId !== runId ||
+        this.disconnecting ||
+        this.state !== 'CALIBRATING'
+      ) {
+        throw new Error('Speed calibration aborted.');
+      }
+
       await this.speedCal.start({
         hubId: activeHub.hubId,
         drivePort: this.vehicleProfile.drivePort,
@@ -582,14 +733,23 @@ export class VehicleDriver {
         subscribeTelemetry: (listener) => this.subscribeTelemetry(listener),
         registerAbort: (cleanup) => this.abortRegistry.register(cleanup),
       });
+      if (this.activeCalibrationRunId === runId) {
+        this.notify();
+      }
     } catch (error) {
-      if (!this.disconnecting && this.state === 'CALIBRATING') {
+      if (
+        this.activeCalibrationRunId === runId &&
+        !this.disconnecting &&
+        this.state === 'CALIBRATING'
+      ) {
         this.transitionState('READY');
         this.notify();
       }
       throw error;
     } finally {
-      this.stopWatchdog();
+      if (this.activeCalibrationRunId === runId) {
+        this.stopWatchdog();
+      }
     }
   }
 
@@ -605,11 +765,23 @@ export class VehicleDriver {
       throw new Error('Cannot save speed calibration: hub is not connected.');
     }
 
+    const runId = this.activeCalibrationRunId;
     const updated = await this.speedCal.save(
       measuredMeters,
       this.hubProfile.tireDiameterMm,
       (profile) => {
         this.hubProfile = profile;
+      },
+      () => {
+        if (
+          this.activeCalibrationRunId !== runId ||
+          this.disconnecting ||
+          this.lowBatteryCutoff ||
+          this.state !== 'CALIBRATING' ||
+          !this.adapter.isConnected()
+        ) {
+          throw new Error('Speed calibration invalidated before save completed.');
+        }
       },
     );
 
@@ -620,25 +792,11 @@ export class VehicleDriver {
     return updated;
   }
 
-  async cancelSpeedCalibration(): Promise<void> {
-    this.speedCal.cancel();
-    this.stopWatchdog();
-
-    if (this.state === 'CALIBRATING' && this.adapter.isConnected() && !this.disconnecting) {
-      await this.sendOrdinary(encodeStartPower(this.vehicleProfile.drivePort, 0)).catch(
-        () => undefined,
-      );
-      if (this.state === 'CALIBRATING' && this.adapter.isConnected() && !this.disconnecting) {
-        this.transitionState('READY');
-        this.notify();
-      }
-    }
-  }
-
   async emergencyStop(): Promise<void> {
     this.commandEpoch += 1;
+    this.activeCalibrationRunId += 1;
     this.brakeController.cancel();
-    this.speedCal.cancel();
+    this.speedCal.abort('Emergency stop.');
     this.driveStall.reset();
     this.abortRegistry.abortAll();
     this.stopWatchdog();
@@ -760,11 +918,34 @@ export class VehicleDriver {
       if (changedHubId !== hubId) {
         return;
       }
+      const wasCalibrating = this.state === 'CALIBRATING';
+      this.activeCalibrationRunId += 1;
       this.steeringReady = false;
+      this.lastSteeringCalResult = null;
+      this.speedCal.abort('Calibration invalidated by profile reset or change.');
+      this.abortRegistry.abortAll();
+
       const found = listRememberedHubs().find((h) => h.hubId === hubId);
       if (found) {
         this.hubProfile = found;
         this.vehicleProfile = getVehicleProfile(found.legoSetId);
+        this.telemetry.setImuConfig(
+          this.vehicleProfile.imuYawAxis,
+          this.vehicleProfile.imuYawPolarity,
+        );
+      }
+
+      if (wasCalibrating) {
+        this.stopWatchdog();
+        if (this.adapter.isConnected() && !this.disconnecting) {
+          void this.sendOrdinary(encodeStartPower(this.vehicleProfile.drivePort, 0)).catch(
+            () => undefined,
+          );
+          void this.sendOrdinary(encodeStartPower(this.vehicleProfile.steerPort, 0)).catch(
+            () => undefined,
+          );
+          this.transitionState('READY');
+        }
       }
       this.notify();
     });
@@ -781,6 +962,23 @@ export class VehicleDriver {
 
   private handleInboundPacket(packet: Uint8Array): void {
     const decoded = this.telemetry.ingest(packet);
+
+    if (
+      decoded.messageType === 0x04 &&
+      'port' in decoded &&
+      decoded.attached &&
+      decoded.ioTypeId === HUB_IMU_ORIENTATION_IO_TYPE_ID &&
+      decoded.port !== this.subscribedImuPort &&
+      this.adapter.isConnected() &&
+      !this.disconnecting
+    ) {
+      this.subscribedImuPort = decoded.port;
+      void this.sendOrdinary(
+        encodePortInputFormatSetup(decoded.port, 0x00, HUB_IMU_DELTA_DEG, true),
+      )
+        .then(() => this.sendOrdinary(encodePortValueRequest(decoded.port)))
+        .catch(() => undefined);
+    }
 
     if (
       decoded.messageType === 0x01 &&
@@ -812,7 +1010,8 @@ export class VehicleDriver {
       decoded.messageType === 0x45 &&
       'port' in decoded &&
       decoded.port !== HUB_TEMP_PORT &&
-      decoded.port !== HUB_VOLTAGE_PORT
+      decoded.port !== HUB_VOLTAGE_PORT &&
+      decoded.port !== this.telemetry.getImuOrientationPort()
     ) {
       if (decoded.port === this.monitoredPort && this.watchdog.isArmed()) {
         this.lastMonitoredTelemetryAt = Date.now();
@@ -874,8 +1073,9 @@ export class VehicleDriver {
     }
     const wasActive = this.state === 'DRIVING' || this.state === 'CALIBRATING';
     this.commandEpoch += 1;
+    this.activeCalibrationRunId += 1;
     this.brakeController.cancel();
-    this.speedCal.cancel();
+    this.speedCal.abort('BLE disconnected.');
     this.driveStall.reset();
     this.abortRegistry.abortAll();
     this.stopWatchdog();
@@ -884,6 +1084,8 @@ export class VehicleDriver {
     this.telemetry.reset();
     this.hubProfile = null;
     this.steeringReady = false;
+    this.lastSteeringCalResult = null;
+    this.subscribedImuPort = null;
     this.lowBatteryCutoff = false;
     this.blocked = false;
     this.emergencyStopPending = false;

@@ -2,7 +2,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { HUB_VOLTAGE_PORT, STALL_HOLD_MS } from '../core/constants.ts';
+import {
+  HUB_IMU_ORIENTATION_PORT,
+  HUB_VOLTAGE_PORT,
+  STALL_HOLD_MS,
+  STATUS_TOAST_MS,
+  STEER_ROLL_TRIM_METERS,
+  STEER_ROLL_TRIM_SETTLE_MS,
+} from '../core/constants.ts';
+import { computeSpeedCalTargetDeg } from '../driver/telemetry.ts';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
 import { DebugLogger } from '../core/debug-logger.ts';
 import { VehicleSession } from '../session/vehicle-session.ts';
@@ -43,6 +51,19 @@ function encodePosPacket(port: number, angleDeg: number): Uint8Array {
   buf[2] = 0x45;
   buf[3] = port;
   new DataView(buf.buffer).setInt32(4, angleDeg, true);
+  return buf;
+}
+
+function encodeImuPacket(port: number, x: number, y: number, z: number): Uint8Array {
+  const buf = new Uint8Array(10);
+  buf[0] = 0x0a;
+  buf[1] = 0x00;
+  buf[2] = 0x45;
+  buf[3] = port;
+  const view = new DataView(buf.buffer);
+  view.setInt16(4, x, true);
+  view.setInt16(6, y, true);
+  view.setInt16(8, z, true);
   return buf;
 }
 
@@ -141,6 +162,9 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
     expect(container.textContent).toContain('Battery: 85% (8.38V)');
+    expect(container.textContent).toContain('Heading: --');
+    expect(container.textContent).not.toContain('Cancel Speed Cal');
+    expect(findButton('Start 1m Speed Cal').disabled).toBe(true);
 
     // LED update
     await act(async () => {
@@ -162,6 +186,12 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       await flushMicrotasks();
     });
     expect(session.drive.isSteeringReady()).toBe(true);
+    expect(findButton('Start 1m Speed Cal').disabled).toBe(false);
+    const summaryText = container.querySelector('[data-testid="steering-cal-summary"]')?.textContent;
+    expect(summaryText).toContain('homing-fallback');
+    expect(summaryText).toContain('0° → 0°');
+    expect(summaryText).toContain('Δyaw: N/A');
+    expect(summaryText).toContain('attempts: 0');
 
     // Drive & Steer & E-STOP & Resume
     await act(async () => {
@@ -293,6 +323,111 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     }
   });
 
+  it('displays live IMU heading, runs IMU-trimmed steering cal, adjusts 1m speed via SpeedCalRuler, and saves kCal', async () => {
+    const adapter = new MockHubAdapter('hub-bench-imu', 'Buggy');
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(92));
+      await flushMicrotasks();
+    });
+
+    expect(container.textContent).toContain('Heading: --');
+    expect(findButton('Start 1m Speed Cal').disabled).toBe(true);
+    expect(findButton('Save Speed Cal').disabled).toBe(true);
+
+    await act(async () => {
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+      await flushMicrotasks();
+    });
+    expect(container.textContent).toContain('Heading: 0.0°');
+
+    // Run IMU-trimmed steering calibration (homing -36..44 => rawCenterPos 4, 2 attempts => 0)
+    const rollTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, STEER_ROLL_TRIM_METERS);
+    await act(async () => {
+      findButton('Run Steering Cal').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x01, -36));
+      await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x01, 44));
+      await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+      await flushMicrotasks();
+
+      // Attempt 1 (raw -12 => +12 deg clockwise)
+      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg));
+      await flushMicrotasks();
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -12, 0, 0));
+      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await flushMicrotasks();
+
+      // Attempt 2: wait for steering center -> return reverse -> drive stop settle -> forward roll (+13)
+      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg));
+      await flushMicrotasks();
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -13, 0, 0));
+      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await flushMicrotasks();
+    });
+
+    expect(container.textContent).toContain('Heading: 13.0°');
+    const summaryText = container.querySelector('[data-testid="steering-cal-summary"]')?.textContent;
+    expect(summaryText).toContain('imu-roll');
+    expect(summaryText).toContain('4° → 0°');
+    expect(summaryText).toContain('Δyaw: 1.0°');
+    expect(summaryText).toContain('attempts: 2');
+    expect(findButton('Start 1m Speed Cal').disabled).toBe(false);
+
+    // Start 1m speed calibration -> wait steering center -> completes drive -> wait stop -> adjust via SpeedCalRuler -> Save
+    const speedTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
+    await act(async () => {
+      findButton('Start 1m Speed Cal').click();
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg - speedTargetDeg));
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await flushMicrotasks();
+    });
+
+    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('CALIBRATING');
+    expect(findButton('Save Speed Cal').disabled).toBe(false);
+    expect(container.querySelector('[data-testid="speed-cal-kcal-preview"]')?.textContent).toBe(
+      'kCal: 1.000',
+    );
+
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        findButton('+1 cm').click();
+      });
+    }
+    expect(container.querySelector('[data-testid="speed-cal-kcal-preview"]')?.textContent).toBe(
+      'kCal: 1.040',
+    );
+
+    await act(async () => {
+      findButton('Save Speed Cal').click();
+      await flushMicrotasks();
+    });
+
+    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
+    expect(session.hub.getProfile()?.calibration.kCal).toBeGreaterThan(1.03);
+  });
+
   it('displays Blocked: drive stalled banner when drive stalls and clears it on next command', async () => {
     const adapter = new MockHubAdapter('hub-bench-stall', 'Buggy');
     const session = new VehicleSession(adapter);
@@ -340,13 +475,11 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
 
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
-    const driveSection = Array.from(container.querySelectorAll('section')).find(
-      (sec) => sec.querySelector('h2')?.textContent?.trim() === '4. Drive & Safety',
-    );
-    expect(driveSection).toBeDefined();
-    expect(
-      driveSection?.querySelector('[data-testid="drive-blocked-banner"]')?.textContent,
-    ).toBe('Blocked: drive stalled');
+    const toastStack = container.querySelector('[data-testid="toast-stack"]');
+    expect(toastStack?.className).toContain('fixed');
+    const banner = toastStack?.querySelector('[data-testid="drive-blocked-banner"]');
+    expect(banner?.getAttribute('role')).toBe('alert');
+    expect(banner?.textContent).toBe('Blocked: drive stalled');
 
     // Subsequent speed command clears banner
     await act(async () => {
@@ -354,5 +487,43 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="drive-blocked-banner"]')).toBeNull();
+  });
+
+  it('renders status messages as fixed overlay toasts without shifting page layout', async () => {
+    const adapter = new MockHubAdapter('hub-bench-toast', 'Buggy');
+    adapter.connect = () => Promise.reject(new Error('User cancelled the requestDevice() chooser.'));
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    const page = container.firstElementChild as HTMLElement;
+    const flowSnapshot = () =>
+      Array.from(page.children)
+        .filter((el) => el.getAttribute('data-testid') !== 'toast-stack')
+        .map((el) => el.tagName)
+        .join(',');
+    const before = flowSnapshot();
+    expect(container.querySelector('[data-testid="steering-cal-summary"]')?.textContent).toBe(
+      'Steering Cal: --',
+    );
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+    });
+
+    const toast = container.querySelector('[data-testid="status-toast"]');
+    expect(toast?.getAttribute('role')).toBe('status');
+    expect(toast?.textContent).toBe('Connect: User cancelled the requestDevice() chooser.');
+    expect(toast?.closest('[data-testid="toast-stack"]')?.className).toContain('fixed');
+    expect(flowSnapshot()).toBe(before);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STATUS_TOAST_MS + 10);
+    });
+    expect(container.querySelector('[data-testid="status-toast"]')).toBeNull();
+    expect(flowSnapshot()).toBe(before);
   });
 });

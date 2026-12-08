@@ -8,7 +8,9 @@ import {
   type HubParametersPatch,
   type HubProfile,
   type HubSendOptions,
+  type ImuOrientationTelemetry,
   type MotorTelemetry,
+  type SteeringCalibrationResult,
   type VehicleProfile,
 } from '../core/contracts.ts';
 import {
@@ -33,8 +35,8 @@ export interface SessionCapabilities {
   canDisconnect: boolean;
   canSetLed: boolean;
   canCalibrate: boolean;
+  canStartSpeedCalibration: boolean;
   canSaveSpeedCalibration: boolean;
-  canCancelSpeedCalibration: boolean;
   canDrive: boolean;
   canSteer: boolean;
   canBrake: boolean;
@@ -141,6 +143,8 @@ export class VehicleSession {
     getBatteryPct: () => number | null;
     getTemperatureDeciC: () => number | null;
     getVoltageMv: () => number | null;
+    getImuTelemetry: () => ImuOrientationTelemetry | null;
+    getHeadingDeg: () => number | null;
     getProperties: () => Record<number, string | number | Uint8Array>;
     getAttachedIo: () => Record<number, AttachedIoInfo>;
     hasUnexpectedDisconnect: () => boolean;
@@ -148,12 +152,13 @@ export class VehicleSession {
   };
 
   public readonly calibration: {
-    runSteering: () => Promise<HubProfile>;
+    runSteering: () => Promise<SteeringCalibrationResult>;
+    getLastSteeringCalibrationResult: () => SteeringCalibrationResult | null;
     startSpeed: () => Promise<void>;
     saveSpeed: (measuredMeters: number) => Promise<HubProfile>;
-    cancelSpeed: () => Promise<void>;
     reset: (hubId?: string) => Promise<HubProfile>;
     isSpeedRunCompleted: () => boolean;
+    getSpeedTheoreticalMeters: () => number;
   };
 
   public readonly drive: {
@@ -207,6 +212,8 @@ export class VehicleSession {
       getBatteryPct: () => this.driver.getBatteryPct(),
       getTemperatureDeciC: () => this.driver.getTemperatureDeciC(),
       getVoltageMv: () => this.driver.getVoltageMv(),
+      getImuTelemetry: () => this.driver.getImuTelemetry(),
+      getHeadingDeg: () => this.driver.getHeadingDeg(),
       getProperties: () => this.driver.getHubProperties(),
       getAttachedIo: () => this.driver.getAttachedIo(),
       hasUnexpectedDisconnect: () => this.driver.hasUnexpectedDisconnect(),
@@ -216,6 +223,7 @@ export class VehicleSession {
     this.calibration = {
       runSteering: () =>
         this.runLogged('calibration.runSteering', () => this.driver.runSteeringCalibration()),
+      getLastSteeringCalibrationResult: () => this.driver.getLastSteeringCalibrationResult(),
       startSpeed: () =>
         this.runLogged('calibration.startSpeed', () => this.driver.startSpeedCalibration()),
       saveSpeed: (measuredMeters) =>
@@ -224,8 +232,6 @@ export class VehicleSession {
           () => this.driver.saveSpeedCalibration(measuredMeters),
           String(measuredMeters),
         ),
-      cancelSpeed: () =>
-        this.runLogged('calibration.cancelSpeed', () => this.driver.cancelSpeedCalibration()),
       reset: async (hubId) => {
         const targetId = hubId ?? this.driver.getHubProfile()?.hubId;
         if (!targetId) {
@@ -238,6 +244,7 @@ export class VehicleSession {
         return resetProfile;
       },
       isSpeedRunCompleted: () => this.driver.isSpeedCalibrationCompleted(),
+      getSpeedTheoreticalMeters: () => this.driver.getSpeedCalibrationTheoreticalMeters(),
     };
 
     this.drive = {
@@ -305,12 +312,16 @@ export class VehicleSession {
       canDisconnect: canPerformAction(state, 'disconnect') && connected,
       canSetLed: canPerformAction(state, 'setHubLed') && connected,
       canCalibrate: canPerformAction(state, 'runSteeringCalibration') && connected && batteryOk,
+      canStartSpeedCalibration:
+        canPerformAction(state, 'startSpeedCalibration') &&
+        connected &&
+        batteryOk &&
+        this.driver.isSteeringReady(),
       canSaveSpeedCalibration:
         canPerformAction(state, 'saveSpeedCalibration') &&
         connected &&
         batteryOk &&
         this.driver.isSpeedCalibrationCompleted(),
-      canCancelSpeedCalibration: state === 'CALIBRATING' && connected,
       canDrive: canPerformAction(state, 'setSpeed') && connected && batteryOk,
       canSteer:
         canPerformAction(state, 'setSteering') &&

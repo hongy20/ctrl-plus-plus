@@ -18,6 +18,7 @@ export type DecodedLwpMessage =
       messageType: 0x45;
       port: number;
       value: number;
+      int16Tuple?: readonly [number, number, number];
     }
   | {
       messageType: number;
@@ -244,6 +245,17 @@ export function decodeLwpMessage(packet: Uint8Array): DecodedLwpMessage {
     const payloadStart = headerOffset + 4;
     const payloadLen = packet.length - payloadStart;
     const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+    if (payloadLen === 6) {
+      const a0 = view.getInt16(payloadStart, true);
+      const a1 = view.getInt16(payloadStart + 2, true);
+      const a2 = view.getInt16(payloadStart + 4, true);
+      return {
+        messageType: 0x45,
+        port,
+        value: a0,
+        int16Tuple: [a0, a1, a2] as const,
+      };
+    }
     let value = 0;
     if (payloadLen === 1) {
       value = view.getInt8(payloadStart);
