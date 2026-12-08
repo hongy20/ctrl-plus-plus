@@ -10,4 +10,4 @@
 
 ## 3. Verification
 
-- [ ] 3.1 Run `openspec validate --all --strict && npm run lint && npm test && npm run build`, and confirm the PR deleting `.coderabbit.yaml` receives zero CodeRabbit checks, reviews, or summary comments.
+- [x] 3.1 Run `openspec validate --all --strict && npm run lint && npm test && npm run build`, and confirm the PR deleting `.coderabbit.yaml` receives zero CodeRabbit checks, reviews, or summary comments.
