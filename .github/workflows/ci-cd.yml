@@ -3,14 +3,17 @@ name: CI/CD Pipeline
 on:
   push:
     branches: [main]
+  workflow_dispatch:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, closed]
 
 permissions:
   contents: read
 
 jobs:
   quality-gates:
+    if: github.event_name != 'pull_request' || github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -29,26 +32,322 @@ jobs:
           npm test
           npm run build
 
-      - name: Upload GitHub Pages Artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v4
-        with:
-          path: ./dist
-
-  deploy:
+  deploy-pages:
     needs: quality-gates
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      contents: write
+    concurrency:
+      group: gh-pages-publish
+      cancel-in-progress: false
     steps:
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+      - name: Checkout repository
+        uses: actions/checkout@v7
 
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Setup Node.js Engine
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: 'package.json'
+          cache: npm
+
+      - name: Install & Build Production Bundle
+        run: |
+          npm ci
+          npm run build
+
+      - name: Publish Production Root to gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          WORK_DIR=""
+          cleanup() {
+            if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+              rm -rf -- "$WORK_DIR"
+            fi
+          }
+          trap cleanup EXIT
+
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          REMOTE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+
+          for attempt in 1 2 3; do
+            if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+              rm -rf -- "$WORK_DIR"
+            fi
+            WORK_DIR="$(mktemp -d)"
+
+            git -C "$WORK_DIR" init -q
+            git -C "$WORK_DIR" config user.name "github-actions[bot]"
+            git -C "$WORK_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git -C "$WORK_DIR" config "http.https://github.com/.extraheader" "$AUTH_HEADER"
+            git -C "$WORK_DIR" remote add origin "$REMOTE_URL"
+
+            if git -C "$WORK_DIR" ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+              git -C "$WORK_DIR" fetch --depth=1 origin gh-pages
+              git -C "$WORK_DIR" checkout -q -B gh-pages FETCH_HEAD
+            else
+              git -C "$WORK_DIR" checkout -q --orphan gh-pages
+            fi
+
+            find "$WORK_DIR" -mindepth 1 -maxdepth 1 ! -name '.git' ! -name 'pr-preview' -exec rm -rf -- {} +
+            cp -R "${GITHUB_WORKSPACE}/dist/." "$WORK_DIR/"
+            touch "${WORK_DIR}/.nojekyll"
+
+            git -C "$WORK_DIR" add -A
+            if git -C "$WORK_DIR" diff --cached --quiet; then
+              echo "No changes to deploy to gh-pages root."
+              exit 0
+            fi
+
+            git -C "$WORK_DIR" commit -q -m "chore(pages): deploy main (${GITHUB_SHA:0:7})"
+            if git -C "$WORK_DIR" push origin HEAD:gh-pages; then
+              exit 0
+            fi
+
+            echo "Push attempt ${attempt} failed; retrying..."
+            sleep 2
+          done
+
+          echo "Failed to push gh-pages root after 3 attempts." >&2
+          exit 1
+
+  deploy-pr-preview:
+    needs: quality-gates
+    if: github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: gh-pages-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js Engine
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: 'package.json'
+          cache: npm
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Build Isolated PR Preview
+        env:
+          VITE_BASE_PATH: /ctrl-plus-plus/pr-preview/pr-${{ github.event.pull_request.number }}/
+          VITE_DISABLE_PWA: 'true'
+        run: |
+          npx vite build --outDir dist-preview
+          test ! -e dist-preview/sw.js
+          test ! -e dist-preview/manifest.webmanifest
+
+      - name: Publish PR Preview to gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          WORK_DIR=""
+          cleanup() {
+            if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+              rm -rf -- "$WORK_DIR"
+            fi
+          }
+          trap cleanup EXIT
+
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          REMOTE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+
+          for attempt in 1 2 3; do
+            if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+              rm -rf -- "$WORK_DIR"
+            fi
+            WORK_DIR="$(mktemp -d)"
+
+            git -C "$WORK_DIR" init -q
+            git -C "$WORK_DIR" config user.name "github-actions[bot]"
+            git -C "$WORK_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git -C "$WORK_DIR" config "http.https://github.com/.extraheader" "$AUTH_HEADER"
+            git -C "$WORK_DIR" remote add origin "$REMOTE_URL"
+
+            if git -C "$WORK_DIR" ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+              git -C "$WORK_DIR" fetch --depth=1 origin gh-pages
+              git -C "$WORK_DIR" checkout -q -B gh-pages FETCH_HEAD
+            else
+              git -C "$WORK_DIR" checkout -q --orphan gh-pages
+            fi
+
+            touch "${WORK_DIR}/.nojekyll"
+            rm -rf -- "${WORK_DIR}/pr-preview/pr-${PR_NUMBER}"
+            mkdir -p "${WORK_DIR}/pr-preview/pr-${PR_NUMBER}"
+            cp -R "${GITHUB_WORKSPACE}/dist-preview/." "${WORK_DIR}/pr-preview/pr-${PR_NUMBER}/"
+
+            git -C "$WORK_DIR" add -A
+            if git -C "$WORK_DIR" diff --cached --quiet; then
+              echo "No preview changes for PR #${PR_NUMBER}."
+              exit 0
+            fi
+
+            git -C "$WORK_DIR" commit -q -m "chore(pages): deploy preview for PR #${PR_NUMBER} (${PR_HEAD_SHA:0:7})"
+            if git -C "$WORK_DIR" push origin HEAD:gh-pages; then
+              exit 0
+            fi
+
+            echo "Push attempt ${attempt} failed; retrying..."
+            sleep 2
+          done
+
+          echo "Failed to push PR #${PR_NUMBER} preview after 3 attempts." >&2
+          exit 1
+
+      - name: Upsert Sticky PR Preview Comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = '<!-- ctrl-plus-plus-pr-preview -->';
+            const prNumber = context.payload.pull_request.number;
+            const headSha = context.payload.pull_request.head.sha;
+            const shortSha = headSha.slice(0, 7);
+            const previewUrl = `https://${context.repo.owner.toLowerCase()}.github.io/${context.repo.repo}/pr-preview/pr-${prNumber}/`;
+            const body = [
+              marker,
+              '### PR Preview Deployed',
+              '',
+              `- **URL**: ${previewUrl}`,
+              `- **Commit**: \`${shortSha}\``,
+              '- **PWA / Service Worker**: Disabled for clean Web Bluetooth hardware testing',
+              '- **Propagation**: GitHub Pages usually publishes within ~15-45s after workflow completion.',
+            ].join('\n');
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                body,
+              });
+            }
+
+  cleanup-pr-preview:
+    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: gh-pages-publish
+      cancel-in-progress: false
+    steps:
+      - name: Remove PR Preview from gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          WORK_DIR=""
+          cleanup() {
+            if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+              rm -rf -- "$WORK_DIR"
+            fi
+          }
+          trap cleanup EXIT
+
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          REMOTE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+
+          for attempt in 1 2 3; do
+            if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+              rm -rf -- "$WORK_DIR"
+            fi
+            WORK_DIR="$(mktemp -d)"
+
+            git -C "$WORK_DIR" init -q
+            git -C "$WORK_DIR" config user.name "github-actions[bot]"
+            git -C "$WORK_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git -C "$WORK_DIR" config "http.https://github.com/.extraheader" "$AUTH_HEADER"
+            git -C "$WORK_DIR" remote add origin "$REMOTE_URL"
+
+            if ! git -C "$WORK_DIR" ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+              echo "gh-pages branch does not exist; nothing to clean up."
+              exit 0
+            fi
+
+            git -C "$WORK_DIR" fetch --depth=1 origin gh-pages
+            git -C "$WORK_DIR" checkout -q -B gh-pages FETCH_HEAD
+
+            if [ ! -e "${WORK_DIR}/pr-preview/pr-${PR_NUMBER}" ]; then
+              echo "Preview directory pr-preview/pr-${PR_NUMBER}/ not present; nothing to clean up."
+              exit 0
+            fi
+
+            rm -rf -- "${WORK_DIR}/pr-preview/pr-${PR_NUMBER}"
+            git -C "$WORK_DIR" add -A
+            if git -C "$WORK_DIR" diff --cached --quiet; then
+              echo "No changes after cleanup."
+              exit 0
+            fi
+
+            git -C "$WORK_DIR" commit -q -m "chore(pages): remove preview for closed PR #${PR_NUMBER}"
+            if git -C "$WORK_DIR" push origin HEAD:gh-pages; then
+              exit 0
+            fi
+
+            echo "Push attempt ${attempt} failed; retrying..."
+            sleep 2
+          done
+
+          echo "Failed to clean up PR #${PR_NUMBER} preview after 3 attempts." >&2
+          exit 1
+
+      - name: Update Sticky PR Preview Comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = '<!-- ctrl-plus-plus-pr-preview -->';
+            const prNumber = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+
+            if (!existing) {
+              core.info(`No preview comment found on PR #${prNumber}; skipping update.`);
+              return;
+            }
+
+            const body = [
+              marker,
+              '### PR Preview Removed',
+              '',
+              `Preview directory \`pr-preview/pr-${prNumber}/\` was cleaned up after PR #${prNumber} was closed.`,
+            ].join('\n');
+
+            await github.rest.issues.updateComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: existing.id,
+              body,
+            });
