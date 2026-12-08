@@ -86,8 +86,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async (pkt) => {
         sent.push(pkt);
       },
@@ -150,8 +150,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: -1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async () => undefined,
       getPortTelemetry: (portId) => (portId === 0x01 ? currentSteer : null),
       getHeadingDeg: () => null,
@@ -184,8 +184,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async (p) => {
         sentTimeout.push(p);
       },
@@ -208,8 +208,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async () => undefined,
       getPortTelemetry: (portId) => (portId === 0x01 ? currentSteer : null),
       getHeadingDeg: () => null,
@@ -236,8 +236,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async () => undefined,
       getPortTelemetry: () => null,
       getHeadingDeg: () => null,
@@ -276,13 +276,13 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     ).rejects.toThrow(/target displacement/i);
     expect(sent.length).toBe(0);
 
-    const targetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12);
+    const targetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
     const runPromise = session.start({
       hubId: 'hub-spd',
       drivePort: 0x00,
       drivePolarity: -1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async (p) => {
         sent.push(p);
       },
@@ -296,22 +296,27 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
 
     await Promise.resolve();
     expect(session.getBoundTheoreticalMeters()).toBeCloseTo(
-      computeTheoreticalMeters(targetDeg, 71.6, 28 / 12),
+      computeTheoreticalMeters(targetDeg, 75.1, 28 / 36),
       6,
     );
     // Early save rejected before completion
-    await expect(session.save(1.0, 71.6, () => undefined)).rejects.toThrow(/no completed/i);
+    await expect(session.save(1.0, 75.1, () => undefined)).rejects.toThrow(/no completed/i);
 
-    // Negative displacement (-targetDeg) completes run
+    // Negative displacement (-targetDeg) brakes, waits for stop, and releases (StartPower 0)
     currentDrive = { portId: 0x00, angleDeg: -targetDeg, speedDegPerSec: -200, updatedAt: Date.now() };
     for (const l of listeners) {
       l(0x00, currentDrive);
     }
+    await Promise.resolve();
+    expect(session.isCompleted()).toBe(false);
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await runPromise;
+    expect(Array.from(sent[sent.length - 2])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127]);
+    expect(Array.from(sent[sent.length - 1])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0]);
 
-    const theoretical = computeTheoreticalMeters(targetDeg, 71.6, 28 / 12);
+    const theoretical = computeTheoreticalMeters(targetDeg, 75.1, 28 / 36);
     expect(session.getBoundTheoreticalMeters()).toBeCloseTo(theoretical, 6);
-    const saved = await session.save(1.08, 71.6, () => undefined);
+    const saved = await session.save(1.08, 75.1, () => undefined);
     expect(saved.calibration.kCal).toBeCloseTo(1.08 / theoretical, 6);
     expect(session.getBoundTheoreticalMeters()).toBeNull();
 
@@ -320,8 +325,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       hubId: 'hub-spd',
       drivePort: 0x00,
       drivePolarity: -1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async () => undefined,
       getPortTelemetry: () => ({ portId: 0x00, angleDeg: 0, speedDegPerSec: 0, updatedAt: Date.now() }),
       subscribeTelemetry: (l) => {
@@ -335,6 +340,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     for (const l of listeners) {
       l(0x00, doneTel);
     }
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await run2;
     await updateHubParameters('hub-spd', { tireDiameterMm: 80 });
     await expect(session.save(1.0, 80, () => undefined)).rejects.toThrow(/diameter changed/i);
@@ -345,7 +352,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePort: 0x00,
       drivePolarity: -1,
       tireDiameterMm: 80,
-      driveGearRatio: 28 / 12,
+      driveGearRatio: 28 / 36,
       send: async () => undefined,
       getPortTelemetry: () => ({ portId: 0x00, angleDeg: 0, speedDegPerSec: 0, updatedAt: Date.now() }),
       subscribeTelemetry: (l) => {
@@ -359,6 +366,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     for (const l of listeners) {
       l(0x00, doneTel3);
     }
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await run3;
     await expect(
       session.save(
@@ -373,13 +382,16 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(listRememberedHubs().find((h) => h.hubId === 'hub-spd')?.calibration.kCal).toBe(1.0);
 
     // Timeout abort & forget rejection
+    const timeoutSent: Uint8Array[] = [];
     const timeoutRun = session.start({
       hubId: 'hub-spd',
       drivePort: 0x00,
       drivePolarity: -1,
       tireDiameterMm: 80,
-      driveGearRatio: 28 / 12,
-      send: async () => undefined,
+      driveGearRatio: 28 / 36,
+      send: async (p) => {
+        timeoutSent.push(p);
+      },
       getPortTelemetry: () => null,
       subscribeTelemetry: () => () => undefined,
       registerAbort: (c) => abortRegistry.register(c),
@@ -387,6 +399,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     const timeoutAssert = expect(timeoutRun).rejects.toThrow(/timed out/i);
     await vi.advanceTimersByTimeAsync(SPEED_CAL_TIMEOUT_MS);
     await timeoutAssert;
+    expect(Array.from(timeoutSent[timeoutSent.length - 2])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127]);
+    expect(Array.from(timeoutSent[timeoutSent.length - 1])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0]);
 
     await forgetHub('hub-spd');
     session.abort();
@@ -480,8 +494,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async (pkt) => {
         sent.push(pkt);
       },
@@ -548,8 +562,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       hubId: 'hub-chatter-speed',
       drivePort: 0x00,
       drivePolarity: -1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async (p) => {
         sent.push(p);
       },
@@ -576,7 +590,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
 
     await stallAssert;
     expect(Date.now() - stallStartAt).toBeLessThanOrEqual(STALL_HOLD_MS + 50);
-    expect(Array.from(sent[sent.length - 1])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127]);
+    expect(Array.from(sent[sent.length - 2])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127]);
+    expect(Array.from(sent[sent.length - 1])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0]);
   });
 
   it('snaps partial brake targets below HOLD_BRAKE_SPEED_MPS cleanly to full stop', async () => {
@@ -639,7 +654,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
         await Promise.resolve();
       }
     };
-    const rollTargetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12, STEER_ROLL_TRIM_METERS);
+    const rollTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, STEER_ROLL_TRIM_METERS);
 
     // 1. Two-attempt convergence: [-110, 90] (raw=-10), roll 1 drifts +12°, return reverse, roll 2 at -14 drifts +1.0°
     await getOrCreateHubProfile('hub-imu-2', 'Buggy');
@@ -668,8 +683,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async (pkt) => {
         sent2.push(pkt);
       },
@@ -692,7 +707,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     await flush();
 
-    // Attempt 1 settle -> forward roll (+12° clockwise) -> settle
+    // Attempt 1 steer center settle -> forward roll (+12° clockwise) -> stop settle
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
     headingDeg = 12;
@@ -701,7 +716,9 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
 
-    // Attempt 2: return reverse -> settle -> forward roll (+1.0° inside deadband) -> settle
+    // Attempt 2: steer center settle -> return reverse -> stop settle -> forward roll (+1.0° inside deadband) -> stop settle
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
     emitDrive(driveAngle + rollTargetDeg, 200);
     await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
@@ -724,6 +741,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       centerPos: -14,
       kCal: 1.0,
     });
+    expect(Array.from(sent2[sent2.length - 2])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0]);
 
     // 2. Single-roll early exit inside deadband without return reverse
     await getOrCreateHubProfile('hub-imu-1', 'Buggy');
@@ -737,8 +755,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async (pkt) => {
         sentSingle.push(pkt);
       },
@@ -787,8 +805,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async () => undefined,
       getPortTelemetry: (portId) => (portId === 0x01 ? steerTel : portId === 0x00 ? driveTel : null),
       getHeadingDeg: () => headingDeg,
@@ -816,7 +834,9 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
 
-    // Attempt 2 (return + forward +14°)
+    // Attempt 2 (steer center settle + return + forward +14°)
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
     emitDrive(driveAngle + rollTargetDeg, 200);
     await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
@@ -827,7 +847,9 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
 
-    // Attempt 3 (return + forward +10°)
+    // Attempt 3 (steer center settle + return + forward +10°)
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
     emitDrive(driveAngle + rollTargetDeg, 200);
     await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
@@ -854,8 +876,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async (pkt) => {
         sentStall.push(pkt);
       },
@@ -884,22 +906,28 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       emitDrive(i % 2 === 0 ? -11 : -10, i % 2 === 0 ? -25 : 25);
     }
     await stallAssert;
-    expect(Array.from(sentStall[sentStall.length - 1])).toEqual([
+    expect(Array.from(sentStall[sentStall.length - 2])).toEqual([
       0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127,
+    ]);
+    expect(Array.from(sentStall[sentStall.length - 1])).toEqual([
+      0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0,
     ]);
     expect(listRememberedHubs().find((h) => h.hubId === 'hub-imu-abort')?.calibration.centerPos).toBeNull();
 
-    // Roll timeout
+    // Roll timeout releases drive brake hold (127 -> 0)
     driveTel = null;
+    const sentTimeoutRoll: Uint8Array[] = [];
     const pTimeout = runSteeringCalibrationFlow({
       hubId: 'hub-imu-abort',
       drivePort: 0x00,
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
-      send: async () => undefined,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
+      send: async (pkt) => {
+        sentTimeoutRoll.push(pkt);
+      },
       getPortTelemetry: (portId) => (portId === 0x01 ? steerTel : null),
       getHeadingDeg: () => headingDeg,
       subscribeTelemetry: (l) => {
@@ -919,6 +947,12 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS + STEER_ROLL_TRIM_TIMEOUT_MS);
     await timeoutAssert;
+    expect(Array.from(sentTimeoutRoll[sentTimeoutRoll.length - 2])).toEqual([
+      0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127,
+    ]);
+    expect(Array.from(sentTimeoutRoll[sentTimeoutRoll.length - 1])).toEqual([
+      0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0,
+    ]);
 
     // beforeCommit guard throwing aborts commit cleanly
     const onCommitBlocked = vi.fn();
@@ -928,8 +962,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1,
       steerPort: 0x01,
       steerPolarity: 1,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async () => undefined,
       getPortTelemetry: (portId) => (portId === 0x01 ? steerTel : null),
       getHeadingDeg: () => null,
@@ -960,8 +994,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
         await Promise.resolve();
       }
     };
-    const rollTargetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12, STEER_ROLL_TRIM_METERS);
-    const minRollTargetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12, STEER_ROLL_TRIM_MIN_METERS);
+    const rollTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, STEER_ROLL_TRIM_METERS);
+    const minRollTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, STEER_ROLL_TRIM_MIN_METERS);
 
     let steerTel: MotorTelemetry | null = null;
     let driveTel: MotorTelemetry | null = null;
@@ -984,8 +1018,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       drivePolarity: -1 as const,
       steerPort: 0x01,
       steerPolarity: 1 as const,
-      tireDiameterMm: 71.6,
-      driveGearRatio: 28 / 12,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
       send: async (pkt: Uint8Array) => {
         sent.push(pkt);
       },
@@ -1013,7 +1047,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     await flush();
 
-    // Initial settle -> forward roll stalls at 1100 deg (>= minRollTargetDeg / 0.75) with skewed +8 deg yaw
+    // Initial steer settle -> forward roll stalls (>= minRollTargetDeg / 0.75) with skewed +8 deg yaw
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
     const firstStallDeg = Math.ceil(minRollTargetDeg / STEER_ROLL_TRIM_SHRINK_RATIO) + 100;
@@ -1023,7 +1057,9 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     await flush();
 
-    // Post-stall settle -> return-reverse exact firstStallDeg back to 0 -> settle -> retry converges (+1 deg)
+    // Post-stall drive settle -> retry steer center settle -> return-reverse exact firstStallDeg back to 0 -> settle -> retry converges (+1 deg)
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
     emitDrive(0, 200);
@@ -1041,7 +1077,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(shrinkRes.finalCenterPos).toBe(0);
     expect(shrinkRes.measuredYawDeltaDeg).toBe(1);
 
-    // 2. Forward stall with insufficient clear space (floor(actualDeg * 0.75) < minRollTargetDeg) aborts unsaved
+    // 2. Forward stall with insufficient clear space (floor(actualDeg * 0.75) < minRollTargetDeg) aborts unsaved and releases brake hold
     await getOrCreateHubProfile('hub-too-tight', 'Buggy');
     headingDeg = 0;
     driveTel = null;
@@ -1057,11 +1093,14 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
-    emitDrive(-300, -100);
+    emitDrive(-150, -100);
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     await tightAssert;
-    expect(Array.from(sentTight[sentTight.length - 1])).toEqual([
+    expect(Array.from(sentTight[sentTight.length - 2])).toEqual([
       0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127,
+    ]);
+    expect(Array.from(sentTight[sentTight.length - 1])).toEqual([
+      0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0,
     ]);
     expect(
       listRememberedHubs().find((h) => h.hubId === 'hub-too-tight')?.calibration.centerPos,
@@ -1083,9 +1122,11 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
 
-    // Stall #1 (1400 -> shrunk cap 1050 >= 747, stallRetries: 1)
-    emitDrive(-1400, -100);
+    // Stall #1 (450 -> shrunk cap 337 >= 237, stallRetries: 1)
+    emitDrive(-450, -100);
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
@@ -1094,9 +1135,11 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
 
-    // Stall #2 (1040 -> shrunk cap 780 >= 747, stallRetries: 2)
-    emitDrive(-1040, -100);
+    // Stall #2 (330 -> shrunk cap 247 >= 237, stallRetries: 2)
+    emitDrive(-330, -100);
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
@@ -1105,16 +1148,17 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
 
-    // Stall #3 -> stallRetries === 2 triggers insufficient clear-space abort
-    emitDrive(-770, -100);
+    // Stall #3 (240) -> stallRetries === 2 triggers insufficient clear-space abort
+    emitDrive(-240, -100);
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     await exhaustAssert;
 
-    // 4. Return-reverse stall still aborts unsaved instead of retrying
+    // 4. Return-reverse stall still aborts unsaved instead of retrying and releases brake hold (127 -> 0)
     await getOrCreateHubProfile('hub-rev-stall', 'Buggy');
     headingDeg = 0;
     driveTel = null;
-    const pRevStall = runSteeringCalibrationFlow(makeCtx('hub-rev-stall'));
+    const sentRevStall: Uint8Array[] = [];
+    const pRevStall = runSteeringCalibrationFlow(makeCtx('hub-rev-stall', sentRevStall));
     const revStallAssert = expect(pRevStall).rejects.toThrow(/stall/i);
     await flush();
     emitSteer(-60);
@@ -1130,9 +1174,17 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
     emitDrive(-rollTargetDeg + 50, 100);
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     await revStallAssert;
+    expect(Array.from(sentRevStall[sentRevStall.length - 2])).toEqual([
+      0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127,
+    ]);
+    expect(Array.from(sentRevStall[sentRevStall.length - 1])).toEqual([
+      0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0,
+    ]);
 
     // 5. Early-yaw stop (>= STEER_ROLL_TRIM_EARLY_YAW_DEG) trims early and reverses only exact actualDeg
     await getOrCreateHubProfile('hub-early-yaw', 'Buggy');
@@ -1149,16 +1201,18 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
 
-    // Stops early at 410 deg once yaw reaches +16 deg (>= 15 deg) -> step = round(-16 * 0.35) = -6 -> centerPos = -16
-    const earlyActualDeg = 410;
-    emitDrive(-200, -200);
+    // Stops early at 250 deg once yaw reaches +16 deg (>= 15 deg) -> step = round(-16 * 0.35) = -6 -> centerPos = -16
+    const earlyActualDeg = 250;
+    emitDrive(-120, -200);
     headingDeg = STEER_ROLL_TRIM_EARLY_YAW_DEG + 1;
     emitDrive(-earlyActualDeg, -200);
     await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flush();
 
-    // Return-reverse only exact earlyActualDeg back to 0 -> settle -> Attempt 2 forward converges (+1 deg)
+    // Steer center settle -> return-reverse only exact earlyActualDeg back to 0 -> settle -> Attempt 2 forward converges (+1 deg)
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
     emitDrive(0, 200);
     await flush();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
@@ -1174,5 +1228,164 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(earlyRes.finalCenterPos).toBe(-16);
     expect(earlyRes.measuredYawDeltaDeg).toBe(1);
     expect(earlyRes.attempts).toBe(2);
+  });
+
+  it('waits for streaming steer centering and drive coast settle before yaw/reverse and releases drive brake hold', async () => {
+    const flush = async (ticks = 20) => {
+      for (let i = 0; i < ticks; i += 1) {
+        await Promise.resolve();
+      }
+    };
+    const listeners = new Set<(portId: number, tel: MotorTelemetry) => void>();
+    const abortRegistry = new AbortRegistry();
+    let steerTel: MotorTelemetry | null = null;
+    let driveTel: MotorTelemetry | null = null;
+    let headingDeg = 0;
+
+    const emitSteer = (angleDeg: number, speedDegPerSec = 0) => {
+      steerTel = { portId: 0x01, angleDeg, speedDegPerSec, updatedAt: Date.now() };
+      for (const l of listeners) l(0x01, steerTel);
+    };
+    const emitDrive = (angleDeg: number, speedDegPerSec: number) => {
+      driveTel = { portId: 0x00, angleDeg, speedDegPerSec, updatedAt: Date.now() };
+      for (const l of listeners) l(0x00, driveTel);
+    };
+
+    await getOrCreateHubProfile('hub-stream-coast', 'Buggy');
+    const sent: Uint8Array[] = [];
+    const rollTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, STEER_ROLL_TRIM_METERS);
+
+    const calPromise = runSteeringCalibrationFlow({
+      hubId: 'hub-stream-coast',
+      drivePort: 0x00,
+      drivePolarity: -1,
+      steerPort: 0x01,
+      steerPolarity: 1,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
+      send: async (pkt) => {
+        sent.push(pkt);
+      },
+      getPortTelemetry: (portId) => (portId === 0x01 ? steerTel : portId === 0x00 ? driveTel : null),
+      getHeadingDeg: () => headingDeg,
+      subscribeTelemetry: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+      registerAbort: (c) => abortRegistry.register(c),
+      onCommitted: () => undefined,
+    });
+
+    await flush();
+    emitSteer(-26, 0);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+    emitSteer(42, 0);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flush();
+
+    // GoToAbsolutePosition(8) issued; streaming steer frames keep StartSpeed(drivePort) blocked until settled near +8
+    const driveStartCmds = () =>
+      sent.filter((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07);
+    expect(driveStartCmds().length).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(150);
+    emitSteer(30, -80);
+    await vi.advanceTimersByTimeAsync(150);
+    emitSteer(19, -60);
+    await vi.advanceTimersByTimeAsync(150);
+    emitSteer(10, -40);
+    await flush();
+    // Still moving > STEER_SETTLED_SPEED_DEG_S (even at +10, within 2 deg of +8)
+    expect(driveStartCmds().length).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(60);
+    emitSteer(8, 0);
+    await flush();
+    expect(driveStartCmds().length).toBe(1);
+
+    // Forward roll hits rollTargetDeg (475), brakes (127), then coasts to -575 deg over 360 ms before settling
+    emitDrive(-rollTargetDeg, -180);
+    await flush();
+    await vi.advanceTimersByTimeAsync(160);
+    emitDrive(-530, -100);
+    await vi.advanceTimersByTimeAsync(200);
+    emitDrive(-575, 0);
+    headingDeg = 12;
+    await flush();
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS - 10);
+    // Must not start steering/reversing before drive coast settles
+    expect(driveStartCmds().length).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(35);
+    await flush();
+
+    // Attempt 2: steer streams +8 -> +4; drive reverses by full post-coast 575 deg (stopping at -100 must NOT finish!)
+    emitSteer(4, 0);
+    await flush();
+    expect(driveStartCmds().length).toBe(2);
+
+    // Reversing from -575: moving +475 to -100 is not enough; only reaching >= 0 finishes 575 return
+    emitDrive(-100, 180);
+    await flush();
+    expect(sent.filter((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51).length).toBe(1);
+    emitDrive(0, 180);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flush();
+
+    // Attempt 2 forward converges (+1 deg) and releases drive brake hold (127 -> 0)
+    headingDeg = 13;
+    emitDrive(-rollTargetDeg, -180);
+    await flush();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+
+    const res = await calPromise;
+    expect(res.mode).toBe('imu-roll');
+    expect(res.finalCenterPos).toBe(4);
+    expect(res.attempts).toBe(2);
+    expect(Array.from(sent[sent.length - 3])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127]);
+    expect(Array.from(sent[sent.length - 2])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0]);
+    expect(sent[sent.length - 1][5]).toBe(0x0d);
+
+    // SpeedCalibrationSession waits for drive coast frames past 250ms and releases brake hold (0)
+    const speedSession = new SpeedCalibrationSession();
+    const speedSent: Uint8Array[] = [];
+    const speedTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
+    driveTel = { portId: 0x00, angleDeg: 0, speedDegPerSec: 0, updatedAt: Date.now() };
+    const speedPromise = speedSession.start({
+      hubId: 'hub-stream-coast',
+      drivePort: 0x00,
+      drivePolarity: -1,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
+      send: async (p) => {
+        speedSent.push(p);
+      },
+      getPortTelemetry: () => driveTel,
+      subscribeTelemetry: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+      registerAbort: (c) => abortRegistry.register(c),
+    });
+
+    await flush();
+    emitDrive(-speedTargetDeg, -200);
+    await flush();
+    await vi.advanceTimersByTimeAsync(200);
+    emitDrive(-speedTargetDeg - 40, -90);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(speedSession.isCompleted()).toBe(false);
+    emitDrive(-speedTargetDeg - 70, 0);
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS + 25);
+    await speedPromise;
+    expect(speedSession.isCompleted()).toBe(true);
+    expect(Array.from(speedSent[speedSent.length - 2])).toEqual([
+      0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127,
+    ]);
+    expect(Array.from(speedSent[speedSent.length - 1])).toEqual([
+      0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0,
+    ]);
   });
 });

@@ -30,7 +30,7 @@
 - **THEN** calibration fails without overwriting stored limits and restores `READY` (or `EMERGENCY_STOP` on fault)
 
 ### Requirement: Speed calibration run
-`startSpeedCalibration()` SHALL require `READY` and `isSteeringReady()`, bind `tireDiameterMm`/`driveGearRatio`, reject if `targetDeg < 1`, enter `CALIBRATING`, center steering to `centerPos`, and drive (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `|Δangle| >= targetDeg`, then stop. On stall (`|deg/s| < STALL_SPEED_DEG_S` or `< 2°` chatter for `STALL_HOLD_MS`) or `SPEED_CAL_TIMEOUT_MS`, it SHALL stop, abort without saving, reject, and return `READY`.
+`startSpeedCalibration()` SHALL require `READY` and `isSteeringReady()`, bind `tireDiameterMm`/`driveGearRatio`, reject if `targetDeg < 1`, enter `CALIBRATING`, wait for steering centering, drive (`SPEED_CAL_DRIVE_SPEED * drivePolarity`) until `|Δangle| >= targetDeg`, brake (`127`), wait for coast stop, and release (`0`). On stall or timeout, it SHALL brake (`127`), release (`0`), abort unsaved, reject, and return `READY`.
 
 #### Scenario: Speed calibration rejects while driving
 - **WHEN** `startSpeedCalibration()` is invoked while `getState() === 'DRIVING'`
@@ -42,15 +42,15 @@
 
 #### Scenario: Either drive polarity stops at the target encoder displacement
 - **WHEN** steering is ready and the drive encoder moves by `+targetDeg` or `-targetDeg` (`targetDeg = Math.round((SPEED_CAL_TARGET_METERS / (Math.PI * tireDiameterMm / 1000)) * 360 * driveGearRatio)`) from its starting angle during a speed calibration run
-- **THEN** the drive motor stops in either case
+- **THEN** the drive motor brakes (`StartPower(drivePort, 127)`), waits for drive coasting to settle, and releases to coast (`StartPower(drivePort, 0)`) in either case
 
 #### Scenario: Speed calibration aborts on drive stall or timeout
 - **WHEN** steering is ready and the drive motor stalls for `STALL_HOLD_MS` or fails to reach `targetDeg` within `SPEED_CAL_TIMEOUT_MS`
-- **THEN** the drive motor stops, calibration aborts without modifying `kCal`, the run rejects, and state returns to `READY`
+- **THEN** the drive motor brakes (`StartPower(drivePort, 127)`) and releases (`StartPower(drivePort, 0)`), calibration aborts without modifying `kCal`, the run rejects, and state returns to `READY`
 
 #### Scenario: Speed calibration aborts on drive stall despite ±1° encoder chatter
 - **WHEN** steering is ready and the drive motor stalls against an obstacle and reports `±1°` encoder chatter (`< 2°` from the stall anchor) with non-zero velocity spikes
-- **THEN** speed calibration aborts within `STALL_HOLD_MS` (+ polling interval), sends brake (`StartPower(drivePort, 127)`), and rejects without modifying `kCal`
+- **THEN** speed calibration aborts within `STALL_HOLD_MS` (+ polling interval), sends brake (`StartPower(drivePort, 127)`) followed by coast release (`StartPower(drivePort, 0)`), and rejects without modifying `kCal`
 
 #### Scenario: Speed calibration rejects before steering is calibrated
 - **WHEN** `startSpeedCalibration()` is invoked in `READY` while `isSteeringReady()` is `false` (or `centerPos === null`)
@@ -58,7 +58,7 @@
 
 #### Scenario: Speed calibration centers steering before driving
 - **WHEN** `startSpeedCalibration()` starts after steering calibration saved `{ leftLimit: -110, rightLimit: 90, centerPos: -6 }`
-- **THEN** the driver commands `GoToAbsolutePosition` to `-6` on `steerPort` before starting the 1m drive motor sweep
+- **THEN** the driver commands `GoToAbsolutePosition` to `-6` on `steerPort` and waits until steering settles near `-6` (or `STEER_ROLL_TRIM_SETTLE_MS` when telemetry is absent) before starting the 1m drive motor sweep
 
 ## REMOVED Requirements
 
@@ -76,19 +76,19 @@
 - **THEN** every exported constant matches its specified canonical name and numeric value
 
 ### Requirement: IMU straight-roll steering trim
-When live IMU heading exists, `runSteeringCalibration()` SHALL run up to `3` forward rolls (`<= 0.4 m` nominal cap, `15°` early-yaw cutoff), return-reverse exact `actualDeg` before re-attempts, shrink cap `0.75×` on forward stall (`<= 2` retries if `>= 0.2 m`), pick best `|Δyaw|` (`<= 2°` deadband, `±8°` step, `50%` half-span), or abort unsaved on tight space/reverse stall/timeout.
+When IMU heading exists, `runSteeringCalibration()` SHALL wait for steering center, run up to `3` forward rolls (`<= 0.4 m` cap, `15°` early-yaw), wait for drive coast stop before sampling yaw and post-coast `actualDeg` return-reverse, shrink cap `0.75×` on forward stall (`>= 0.2 m`, `<= 2` retries), pick best `|Δyaw|`, release drive (`0`), or abort unsaved.
 
 #### Scenario: Converges straight tracking across forward roll and return pass
-- **WHEN** homing finds `[-110, 90]` (`rawCenterPos = -10`), forward roll 1 drifts `+12°` clockwise, return reverse repositions the car by exact `actualDeg`, and forward roll 2 at trimmed center `-14` (`step = round(-12 * 0.35) = -4`) drifts `+1.0°`
-- **THEN** loop stops early inside `STEER_ROLL_TRIM_DEADBAND_DEG`, moves steering to `-14`, commits `{ leftLimit: -110, rightLimit: 90, centerPos: -14 }`, marks `isSteeringReady()` true, enters `READY`, and returns `mode: 'imu-roll'` with `attempts: 2`
+- **WHEN** homing finds `[-110, 90]` (`rawCenterPos = -10`), forward roll 1 drifts `+12°` clockwise, return reverse repositions the car by exact post-coast `actualDeg`, and forward roll 2 at trimmed center `-14` (`step = round(-12 * 0.35) = -4`) drifts `+1.0°`
+- **THEN** loop stops early inside `STEER_ROLL_TRIM_DEADBAND_DEG`, releases `StartPower(drivePort, 0)`, moves steering to `-14`, commits `{ leftLimit: -110, rightLimit: 90, centerPos: -14 }`, marks `isSteeringReady()` true, enters `READY`, and returns `mode: 'imu-roll'` with `attempts: 2`
 
 #### Scenario: Finishes in one roll when initial homing is already within deadband
 - **WHEN** forward roll 1 at `rawCenterPos` finishes `rollTargetDeg` (`0.4 m` nominal) with settled `|Δyaw| <= STEER_ROLL_TRIM_DEADBAND_DEG`
-- **THEN** no return reverse or additional roll runs, `finalCenterPos` equals `rawCenterPos`, and `SteeringCalibrationResult` resolves with `attempts: 1`
+- **THEN** no return reverse or additional roll runs, drive brake hold is released (`StartPower(drivePort, 0)`), `finalCenterPos` equals `rawCenterPos`, and `SteeringCalibrationResult` resolves with `attempts: 1`
 
 #### Scenario: Selects best measured center if yaw drift worsens or fails to converge
 - **WHEN** forward roll 1 at `rawCenterPos` drifts `+6°`, and roll 2/3 at candidate centers drift `+14°` and `+10°`
-- **THEN** `runSteeringCalibration()` selects `rawCenterPos` (lowest `|Δyaw|` = `6°`), commands `GoToAbsolutePosition` to that center, and persists it without applying a worse center
+- **THEN** `runSteeringCalibration()` selects `rawCenterPos` (lowest `|Δyaw|` = `6°`), releases `StartPower(drivePort, 0)`, commands `GoToAbsolutePosition` to that center, and persists it without applying a worse center
 
 #### Scenario: Falls back to homing midpoint when Hub IMU telemetry is absent
 - **WHEN** `runSteeringCalibration()` finishes stop-to-stop homing and `getHeadingDeg()` is `null`
@@ -96,19 +96,19 @@ When live IMU heading exists, `runSteeringCalibration()` SHALL run up to `3` for
 
 #### Scenario: Shrinks roll cap on forward stall when enough clear space remains and discards stalled yaw
 - **WHEN** forward attempt 1 stalls after traveling `actualDeg` such that `floor(actualDeg * 0.75) >= minRollTargetDeg` (even with huge impact-skewed yaw drift)
-- **THEN** the driver brakes, discards the stalled pass yaw, settles `STEER_ROLL_TRIM_SETTLE_MS`, shrinks the roll cap to `floor(actualDeg * 0.75)`, reverses by exact `actualDeg`, and retries attempt 1 without consuming a trim attempt
+- **THEN** the driver brakes, discards the stalled pass yaw, waits for drive coast stop, shrinks the roll cap to `floor(actualDeg * 0.75)`, centers steering for the retry, reverses by exact post-coast `actualDeg`, and retries attempt 1 without consuming a trim attempt
 
 #### Scenario: Aborts without saving when shrunk distance falls below minimum threshold or stall retries exhaust
 - **WHEN** a forward roll stalls with `floor(actualDeg * 0.75) < minRollTargetDeg` (`STEER_ROLL_TRIM_MIN_METERS`) or exceeds `STEER_ROLL_TRIM_MAX_STALL_RETRIES`
-- **THEN** the drive motor brakes (`StartPower(drivePort, 127)`), stored calibration is left unchanged, `isSteeringReady()` remains `false`, `CALIBRATING` returns to `READY`, and `runSteeringCalibration()` rejects with an insufficient clear-space error
+- **THEN** the drive motor brakes (`StartPower(drivePort, 127)`) and releases (`StartPower(drivePort, 0)`), stored calibration is left unchanged, `isSteeringReady()` remains `false`, `CALIBRATING` returns to `READY`, and `runSteeringCalibration()` rejects with an insufficient clear-space error
 
 #### Scenario: Stops forward roll early on excessive yaw drift and reverses exact actualDeg
 - **WHEN** live `|Δyaw|` reaches `STEER_ROLL_TRIM_EARLY_YAW_DEG` (`15°`) mid-roll at partial displacement `actualDeg < rollTargetDeg`
-- **THEN** the forward roll brakes early, trims steering using measured `deltaYaw`, and return-reverses by exact `actualDeg` rather than full `rollTargetDeg` before attempt 2
+- **THEN** the forward roll brakes early, waits for drive coasting to stop, trims steering using settled `deltaYaw`, and return-reverses by exact post-coast `actualDeg` rather than full `rollTargetDeg` before attempt 2
 
 #### Scenario: Aborts without saving if return-reverse stalls or straight roll times out
 - **WHEN** the drive motor stalls during a return-reverse pass or exceeds `STEER_ROLL_TRIM_TIMEOUT_MS` during any roll
-- **THEN** the drive motor brakes (`StartPower(drivePort, 127)`), stored calibration is left unchanged, `isSteeringReady()` remains `false`, `CALIBRATING` returns to `READY`, and `runSteeringCalibration()` rejects
+- **THEN** the drive motor brakes (`StartPower(drivePort, 127)`) and releases (`StartPower(drivePort, 0)`), stored calibration is left unchanged, `isSteeringReady()` remains `false`, `CALIBRATING` returns to `READY`, and `runSteeringCalibration()` rejects
 
 ### Requirement: Save empirical speed calibration
 `saveSpeedCalibration(measuredMeters)` SHALL require connected `CALIBRATING`, completed speed run, finite `measuredMeters > 0`, and matching `tireDiameterMm`, validating epoch and locked `beforeCommit` inside `withHubLock` before saving `kCal` and returning `READY`. `emergencyStop()`, disconnect, and epoch rotations clear pending runs (epoch rotation returns connected `CALIBRATING` to `READY`).

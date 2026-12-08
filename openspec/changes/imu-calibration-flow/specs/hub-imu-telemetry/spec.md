@@ -21,11 +21,15 @@ Subscribes to the Technic Hub built-in 3-axis orientation IMU over volatile LWP 
 - **THEN** it returns `messageType: 0x45`, `port: 0x63`, and `int16Tuple: [-2, 10, 100]` without altering 1-, 2-, or 4-byte `0x45` decoding
 
 ### Requirement: Volatile Hub IMU subscription and unwrapped heading
-On `connect()`, `VehicleDriver` SHALL subscribe volatile Mode `0` updates on the discovered `0x003B` port (or default `0x63`) with an initial `PortValueRequest`, unwrap `[-180, 180]` yaw wraparounds into continuous `headingDeg` (`+` clockwise) using `imuYawAxis` and `imuYawPolarity`, reset IMU state on connect/disconnect, and ignore missing IMU gracefully.
+On `connect()`, `VehicleDriver` SHALL subscribe volatile Mode `0` updates on the discovered `0x003B` port once (deduplicating `0x04` attach vs fallback `0x63`) with `PortValueRequest`, unwrap `[-180, 180]` yaw into continuous `headingDeg` (`+` clockwise), reset on connect/disconnect, and ignore missing IMU.
 
 #### Scenario: Yaw wraparound unwraps continuously across +-180 degrees
 - **WHEN** consecutive IMU orientation updates report raw yaw `175` followed by `-175` (`imuYawPolarity: 1`)
 - **THEN** `getHeadingDeg()` advances continuously by `+10°` (`175` -> `185`) rather than jumping `-350°`
+
+#### Scenario: Connect deduplicates IMU subscription when 0x04 attach arrives during handshake
+- **WHEN** the Hub emits a `0x04` port-attach packet for `0x003B` (`0x63`) before `connect()` finishes subscribing ports
+- **THEN** `VehicleDriver` sends `PortInputFormatSetup(0x63, 0, 1, true)` only once without re-subscribing
 
 #### Scenario: Connect succeeds even if Hub emits no IMU orientation frames
 - **WHEN** `connect()` completes on a Hub or mock adapter that emits Battery without IMU `0x45` frames

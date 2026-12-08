@@ -348,7 +348,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(container.textContent).toContain('Heading: 0.0°');
 
     // Run IMU-trimmed steering calibration (homing -36..44 => rawCenterPos 4, 2 attempts => 0)
-    const rollTargetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12, STEER_ROLL_TRIM_METERS);
+    const rollTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, STEER_ROLL_TRIM_METERS);
     await act(async () => {
       findButton('Run Steering Cal').click();
       await flushMicrotasks();
@@ -368,7 +368,9 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
       await flushMicrotasks();
 
-      // Attempt 2 (raw -13 => +13 deg clockwise, +1 deg delta)
+      // Attempt 2: wait for steering center -> return reverse -> drive stop settle -> forward roll (+13)
+      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await flushMicrotasks();
       adapter.emitMessage(encodePosPacket(0x00, 0));
       await flushMicrotasks();
       await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
@@ -388,12 +390,16 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(summaryText).toContain('attempts: 2');
     expect(findButton('Start 1m Speed Cal').disabled).toBe(false);
 
-    // Start 1m speed calibration -> completes drive -> adjust via SpeedCalRuler -> Save
-    const speedTargetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12);
+    // Start 1m speed calibration -> wait steering center -> completes drive -> wait stop -> adjust via SpeedCalRuler -> Save
+    const speedTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
     await act(async () => {
       findButton('Start 1m Speed Cal').click();
       await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await flushMicrotasks();
       adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg - speedTargetDeg));
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
       await flushMicrotasks();
     });
 

@@ -53,19 +53,19 @@ describe('Driver Telemetry & Watchdog (src/driver/telemetry.ts, src/driver/watch
 
   it('computes calibrated physics values for 42124 Off-Road Buggy', () => {
     const buggy = getVehicleProfile('42124');
-    const circumferenceM = Math.PI * (71.6 / 1000);
-    const expectedMax = ((250 / 60) / (28 / 12)) * circumferenceM * 1.0;
+    const circumferenceM = Math.PI * (75.1 / 1000);
+    const expectedMax = ((250 / 60) / (28 / 36)) * circumferenceM * 1.0;
 
-    expect(computeMaxSpeedMps(buggy, 71.6, 1.0)).toBeCloseTo(expectedMax, 6);
-    expect(computeMaxSpeedMps(buggy, 71.6, 1.1)).toBeCloseTo(expectedMax * 1.1, 6);
+    expect(computeMaxSpeedMps(buggy, 75.1, 1.0)).toBeCloseTo(expectedMax, 6);
+    expect(computeMaxSpeedMps(buggy, 75.1, 1.1)).toBeCloseTo(expectedMax * 1.1, 6);
 
     // 42124 has drivePolarity: -1 so negative encoder deg/s corresponds to positive forward m/s
-    const forwardMps = computeSpeedMpsFromDegPerSec(-360, buggy, 71.6, 1.0);
-    expect(forwardMps).toBeCloseTo((1 / (28 / 12)) * circumferenceM, 6);
+    const forwardMps = computeSpeedMpsFromDegPerSec(-360, buggy, 75.1, 1.0);
+    expect(forwardMps).toBeCloseTo((1 / (28 / 36)) * circumferenceM, 6);
 
-    const targetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12, 1.0);
-    expect(targetDeg).toBe(Math.round((1.0 / circumferenceM) * 360 * (28 / 12)));
-    expect(computeTheoreticalMeters(targetDeg, 71.6, 28 / 12)).toBeCloseTo(1.0, 3);
+    const targetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, 1.0);
+    expect(targetDeg).toBe(Math.round((1.0 / circumferenceM) * 360 * (28 / 36)));
+    expect(computeTheoreticalMeters(targetDeg, 75.1, 28 / 36)).toBeCloseTo(1.0, 3);
   });
 
   it('tracks hub properties, attached I/O, temp, EMA velocity, zero-delta snap, and idle zeroing', () => {

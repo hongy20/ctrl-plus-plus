@@ -166,11 +166,15 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     expect(sessionNoImu.getCapabilities().canStartSpeedCalibration).toBe(true);
 
     // Guided speed calibration -> saveSpeed with DebugLogger entries
-    const targetDeg = computeSpeedCalTargetDeg(71.6, 28 / 12);
+    const targetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
     const speedPromise = sessionNoImu.calibration.startSpeed();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(250);
     await flushMicrotasks();
     expect(sessionNoImu.getState()).toBe('CALIBRATING');
     adapterNoImu.emitMessage(encodePosPacket(0x00, -targetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(250);
     await speedPromise;
     expect(sessionNoImu.calibration.isSpeedRunCompleted()).toBe(true);
     expect(sessionNoImu.getCapabilities().canSaveSpeedCalibration).toBe(true);

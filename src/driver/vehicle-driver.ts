@@ -49,7 +49,11 @@ import {
   encodeStartSpeed,
 } from '../lwp/codec.ts';
 import { BrakeController } from './braking.ts';
-import { SpeedCalibrationSession, runSteeringCalibrationFlow } from './calibration.ts';
+import {
+  SpeedCalibrationSession,
+  moveSteerAndWait,
+  runSteeringCalibrationFlow,
+} from './calibration.ts';
 import { DriveStallMonitor } from './drive-stall.ts';
 import { assertActionAllowed, type DriverAction } from './state-machine.ts';
 import {
@@ -337,11 +341,13 @@ export class VehicleDriver {
       );
       await this.sendOrdinary(encodePortValueRequest(HUB_VOLTAGE_PORT));
       const imuPort = this.telemetry.getImuOrientationPort();
-      this.subscribedImuPort = imuPort;
-      await this.sendOrdinary(
-        encodePortInputFormatSetup(imuPort, 0x00, HUB_IMU_DELTA_DEG, true),
-      );
-      await this.sendOrdinary(encodePortValueRequest(imuPort));
+      if (this.subscribedImuPort !== imuPort) {
+        this.subscribedImuPort = imuPort;
+        await this.sendOrdinary(
+          encodePortInputFormatSetup(imuPort, 0x00, HUB_IMU_DELTA_DEG, true),
+        );
+        await this.sendOrdinary(encodePortValueRequest(imuPort));
+      }
       await this.sendOrdinary(
         encodeSetAccTime(this.vehicleProfile.drivePort, DRIVE_ACC_TIME_MS),
       );
@@ -690,15 +696,23 @@ export class VehicleDriver {
     this.startWatchdog(this.vehicleProfile.drivePort);
 
     try {
-      await this.sendOrdinary(
-        encodeGoToAbsolutePosition(
-          this.vehicleProfile.steerPort,
-          centerPos,
-          STEER_SPEED,
-          STEER_MAX_POWER,
-          STEER_END_STATE,
-          0,
-        ),
+      await moveSteerAndWait(
+        {
+          steerPort: this.vehicleProfile.steerPort,
+          send: (packet) => this.sendOrdinary(packet),
+          getPortTelemetry: (portId) => this.telemetry.getPortTelemetry(portId),
+          subscribeTelemetry: (listener) => this.subscribeTelemetry(listener),
+          registerAbort: (cleanup) => this.abortRegistry.register(cleanup),
+          isAborted: () =>
+            this.activeCalibrationRunId !== runId ||
+            this.disconnecting ||
+            this.state !== 'CALIBRATING'
+              ? new Error('Speed calibration aborted.')
+              : null,
+        },
+        centerPos,
+        STEER_SPEED,
+        STEER_MAX_POWER,
       );
       if (
         this.activeCalibrationRunId !== runId ||

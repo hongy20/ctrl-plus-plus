@@ -43,6 +43,10 @@ import { computeSpeedCalTargetDeg, computeTheoreticalMeters } from './telemetry.
 
 const STALL_POLL_INTERVAL_MS = 25;
 const STALL_MOTION_MIN_DEG = 2;
+const STEER_CENTER_TOLERANCE_DEG = 2;
+const STEER_SETTLED_SPEED_DEG_S = 30;
+const STEER_CENTER_TIMEOUT_MS = 1500;
+const DRIVE_STOP_TIMEOUT_MS = 1200;
 
 class StallTracker {
   private anchorAngle: number | null = null;
@@ -75,6 +79,270 @@ class StallTracker {
     this.stallSinceMs = null;
     return false;
   }
+}
+
+export interface MoveSteerWaitContext {
+  steerPort: number;
+  send: (packet: Uint8Array) => Promise<void>;
+  getPortTelemetry: (portId: number) => MotorTelemetry | null;
+  subscribeTelemetry: (listener: (portId: number, telemetry: MotorTelemetry) => void) => () => void;
+  registerAbort: (cleanup: () => void) => () => void;
+  isAborted?: () => Error | null;
+}
+
+/** Command GoToAbsolutePosition on steering and wait until centered/settled or fallback settle elapses. */
+export async function moveSteerAndWait(
+  ctx: MoveSteerWaitContext,
+  targetPos: number,
+  speed: number,
+  maxPower: number,
+): Promise<void> {
+  const preAbort = ctx.isAborted?.();
+  if (preAbort) {
+    throw preAbort;
+  }
+
+  const moveStartAt = Date.now();
+  const initial = ctx.getPortTelemetry(ctx.steerPort);
+
+  await ctx.send(
+    encodeGoToAbsolutePosition(
+      ctx.steerPort,
+      targetPos,
+      speed,
+      maxPower,
+      STEER_END_STATE,
+      0,
+    ),
+  );
+
+  const postSendAbort = ctx.isAborted?.();
+  if (postSendAbort) {
+    throw postSendAbort;
+  }
+
+  if (
+    initial !== null &&
+    Math.abs(initial.angleDeg - targetPos) <= STEER_CENTER_TOLERANCE_DEG &&
+    (moveStartAt - initial.updatedAt >= STALL_HOLD_MS ||
+      Math.abs(initial.speedDegPerSec) < STEER_SETTLED_SPEED_DEG_S)
+  ) {
+    return;
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let sawFresh = false;
+    const stallTracker = new StallTracker(moveStartAt);
+    let unregisterAbort: (() => void) | null = null;
+    let noTelemetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let unsubscribeTelemetry: (() => void) | null = null;
+
+    const cleanup = () => {
+      if (noTelemetryTimer !== null) {
+        clearTimeout(noTelemetryTimer);
+        noTelemetryTimer = null;
+      }
+      if (hardTimeoutTimer !== null) {
+        clearTimeout(hardTimeoutTimer);
+        hardTimeoutTimer = null;
+      }
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      unsubscribeTelemetry?.();
+      unsubscribeTelemetry = null;
+      unregisterAbort?.();
+      unregisterAbort = null;
+    };
+
+    const finish = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const abortWait = (err: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const evaluateSample = (tel: MotorTelemetry, now: number) => {
+      if (settled) {
+        return;
+      }
+      if (
+        Math.abs(tel.angleDeg - targetPos) <= STEER_CENTER_TOLERANCE_DEG &&
+        Math.abs(tel.speedDegPerSec) < STEER_SETTLED_SPEED_DEG_S
+      ) {
+        finish();
+        return;
+      }
+      if (stallTracker.evaluate(tel, now)) {
+        finish();
+      }
+    };
+
+    unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
+      if (settled || portId !== ctx.steerPort || tel.updatedAt < moveStartAt) {
+        return;
+      }
+      if (!sawFresh) {
+        sawFresh = true;
+        if (noTelemetryTimer !== null) {
+          clearTimeout(noTelemetryTimer);
+          noTelemetryTimer = null;
+        }
+      }
+      evaluateSample(tel, Date.now());
+    });
+
+    pollTimer = setInterval(() => {
+      if (!sawFresh) {
+        return;
+      }
+      const current = ctx.getPortTelemetry(ctx.steerPort);
+      if (current && current.updatedAt >= moveStartAt) {
+        evaluateSample(current, Date.now());
+      }
+    }, STALL_POLL_INTERVAL_MS);
+
+    noTelemetryTimer = setTimeout(() => {
+      if (!sawFresh) {
+        finish();
+      }
+    }, STEER_ROLL_TRIM_SETTLE_MS);
+
+    hardTimeoutTimer = setTimeout(() => {
+      finish();
+    }, STEER_CENTER_TIMEOUT_MS);
+
+    unregisterAbort = ctx.registerAbort(() => {
+      abortWait(ctx.isAborted?.() ?? new Error('Steering centering aborted.'));
+    });
+  });
+}
+
+interface DriveStopWaitContext {
+  drivePort: number;
+  getPortTelemetry: (portId: number) => MotorTelemetry | null;
+  subscribeTelemetry: (listener: (portId: number, telemetry: MotorTelemetry) => void) => () => void;
+  registerAbort: (cleanup: () => void) => () => void;
+  isAborted?: () => Error | null;
+}
+
+/** Wait at least STEER_ROLL_TRIM_SETTLE_MS and until fresh drive coast telemetry settles or times out. */
+function waitDriveStopped(ctx: DriveStopWaitContext): Promise<void> {
+  const preAbort = ctx.isAborted?.();
+  if (preAbort) {
+    return Promise.reject(preAbort);
+  }
+
+  const stopStartAt = Date.now();
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let minElapsed = false;
+    let sawFresh = false;
+    let driveSettled = false;
+    const stallTracker = new StallTracker(stopStartAt);
+    let unregisterAbort: (() => void) | null = null;
+    let minTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let unsubscribeTelemetry: (() => void) | null = null;
+
+    const cleanup = () => {
+      if (minTimer !== null) {
+        clearTimeout(minTimer);
+        minTimer = null;
+      }
+      if (hardTimeoutTimer !== null) {
+        clearTimeout(hardTimeoutTimer);
+        hardTimeoutTimer = null;
+      }
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      unsubscribeTelemetry?.();
+      unsubscribeTelemetry = null;
+      unregisterAbort?.();
+      unregisterAbort = null;
+    };
+
+    const finish = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const abortWait = (err: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const evaluateSample = (tel: MotorTelemetry, now: number) => {
+      if (settled || driveSettled) {
+        return;
+      }
+      if (stallTracker.evaluate(tel, now)) {
+        driveSettled = true;
+        if (minElapsed) {
+          finish();
+        }
+      }
+    };
+
+    unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
+      if (settled || portId !== ctx.drivePort || tel.updatedAt < stopStartAt) {
+        return;
+      }
+      sawFresh = true;
+      evaluateSample(tel, Date.now());
+    });
+
+    pollTimer = setInterval(() => {
+      if (!sawFresh || driveSettled) {
+        return;
+      }
+      const current = ctx.getPortTelemetry(ctx.drivePort);
+      if (current && current.updatedAt >= stopStartAt) {
+        evaluateSample(current, Date.now());
+      }
+    }, STALL_POLL_INTERVAL_MS);
+
+    minTimer = setTimeout(() => {
+      minElapsed = true;
+      if (!sawFresh || driveSettled) {
+        finish();
+      }
+    }, STEER_ROLL_TRIM_SETTLE_MS);
+
+    hardTimeoutTimer = setTimeout(() => {
+      finish();
+    }, DRIVE_STOP_TIMEOUT_MS);
+
+    unregisterAbort = ctx.registerAbort(() => {
+      abortWait(ctx.isAborted?.() ?? new Error('Drive stop wait aborted.'));
+    });
+  });
 }
 
 export interface SteeringCalibrationContext {
@@ -211,43 +479,33 @@ export async function runSteeringCalibrationFlow(
     });
   };
 
-  const waitSettle = (ms: number): Promise<void> => {
-    if (abortReason) {
-      return Promise.reject(abortReason);
-    }
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const abortWait = (err: Error) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(timer);
-        if (activePassAbort === abortWait) {
-          activePassAbort = null;
-        }
-        reject(err);
-      };
-      activePassAbort = abortWait;
+  const registerPassAbort = (cleanupFn: () => void) => {
+    const handler = () => cleanupFn();
+    activePassAbort = handler;
+    return () => {
+      if (activePassAbort === handler) {
+        activePassAbort = null;
+      }
+    };
+  };
 
-      const timer = setTimeout(() => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        if (activePassAbort === abortWait) {
-          activePassAbort = null;
-        }
-        resolve();
-      }, ms);
-    });
+  const driveStopCtx: DriveStopWaitContext = {
+    drivePort: ctx.drivePort,
+    getPortTelemetry: ctx.getPortTelemetry,
+    subscribeTelemetry: ctx.subscribeTelemetry,
+    registerAbort: registerPassAbort,
+    isAborted: () => abortReason,
   };
 
   const executeRoll = async (
     signedSpeed: number,
     targetDeg: number,
     options?: { headingStart?: number; allowStall?: boolean },
-  ): Promise<{ outcome: 'completed' | 'early-yaw' | 'stalled'; actualDeg: number }> => {
+  ): Promise<{
+    outcome: 'completed' | 'early-yaw' | 'stalled';
+    actualDeg: number;
+    startAngleDeg: number;
+  }> => {
     if (abortReason) {
       throw abortReason;
     }
@@ -259,102 +517,118 @@ export async function runSteeringCalibrationFlow(
       throw abortReason;
     }
 
-    return new Promise<{ outcome: 'completed' | 'early-yaw' | 'stalled'; actualDeg: number }>(
-      (resolve, reject) => {
-        let settled = false;
-        const stallTracker = new StallTracker(rollStartAt);
+    return new Promise<{
+      outcome: 'completed' | 'early-yaw' | 'stalled';
+      actualDeg: number;
+      startAngleDeg: number;
+    }>((resolve, reject) => {
+      let settled = false;
+      const stallTracker = new StallTracker(rollStartAt);
 
-        const cleanup = () => {
-          clearInterval(pollTimer);
-          clearTimeout(timeoutTimer);
-          unsubscribeTelemetry();
-          if (activePassAbort === abortRoll) {
-            activePassAbort = null;
-          }
-        };
+      const cleanup = () => {
+        clearInterval(pollTimer);
+        clearTimeout(timeoutTimer);
+        unsubscribeTelemetry();
+        if (activePassAbort === abortRoll) {
+          activePassAbort = null;
+        }
+      };
 
-        const abortRoll = (err: Error) => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          cleanup();
-          reject(err);
-        };
-        activePassAbort = abortRoll;
+      const abortRoll = (err: Error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      activePassAbort = abortRoll;
 
-        const finishRoll = (
-          outcome: 'completed' | 'early-yaw' | 'stalled',
-          actualDeg: number,
-        ) => {
-          settled = true;
-          cleanup();
-          void ctx
-            .send(encodeStartPower(ctx.drivePort, 127))
-            .catch(() => undefined)
-            .finally(() => {
-              if (abortReason) {
-                reject(abortReason);
-              } else {
-                resolve({ outcome, actualDeg });
-              }
-            });
-        };
+      const brakeAndAbort = (err: Error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        void ctx
+          .send(encodeStartPower(ctx.drivePort, 127))
+          .catch(() => undefined)
+          .then(() => ctx.send(encodeStartPower(ctx.drivePort, 0)))
+          .catch(() => undefined)
+          .finally(() => {
+            reject(err);
+          });
+      };
 
-        const evaluateSample = (tel: MotorTelemetry, now: number) => {
-          if (settled || tel.updatedAt < rollStartAt) {
-            return;
-          }
-
-          const actualDeg = Math.abs(tel.angleDeg - startAngleDeg);
-
-          if (actualDeg >= targetDeg) {
-            finishRoll('completed', actualDeg);
-            return;
-          }
-
-          if (options?.headingStart !== undefined) {
-            const liveHeading = ctx.getHeadingDeg();
-            if (
-              liveHeading !== null &&
-              Math.abs(liveHeading - options.headingStart) >= STEER_ROLL_TRIM_EARLY_YAW_DEG
-            ) {
-              finishRoll('early-yaw', actualDeg);
-              return;
-            }
-          }
-
-          if (stallTracker.evaluate(tel, now)) {
-            if (options?.allowStall) {
-              finishRoll('stalled', actualDeg);
+      const finishRoll = (
+        outcome: 'completed' | 'early-yaw' | 'stalled',
+        actualDeg: number,
+      ) => {
+        settled = true;
+        cleanup();
+        void ctx
+          .send(encodeStartPower(ctx.drivePort, 127))
+          .catch(() => undefined)
+          .finally(() => {
+            if (abortReason) {
+              reject(abortReason);
             } else {
-              void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
-              abortRoll(new Error('Steering roll-trim aborted due to drive motor stall.'));
+              resolve({ outcome, actualDeg, startAngleDeg });
             }
-          }
-        };
+          });
+      };
 
-        const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
-          if (portId === ctx.drivePort) {
-            evaluateSample(tel, Date.now());
-          }
-        });
+      const evaluateSample = (tel: MotorTelemetry, now: number) => {
+        if (settled || tel.updatedAt < rollStartAt) {
+          return;
+        }
 
-        const pollTimer = setInterval(() => {
-          const current = ctx.getPortTelemetry(ctx.drivePort);
-          if (current) {
-            evaluateSample(current, Date.now());
-          }
-        }, STALL_POLL_INTERVAL_MS);
+        const actualDeg = Math.abs(tel.angleDeg - startAngleDeg);
 
-        const timeoutTimer = setTimeout(() => {
-          void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
-          abortRoll(
-            new Error(`Steering roll-trim timed out after ${STEER_ROLL_TRIM_TIMEOUT_MS} ms.`),
-          );
-        }, STEER_ROLL_TRIM_TIMEOUT_MS);
-      },
-    );
+        if (actualDeg >= targetDeg) {
+          finishRoll('completed', actualDeg);
+          return;
+        }
+
+        if (options?.headingStart !== undefined) {
+          const liveHeading = ctx.getHeadingDeg();
+          if (
+            liveHeading !== null &&
+            Math.abs(liveHeading - options.headingStart) >= STEER_ROLL_TRIM_EARLY_YAW_DEG
+          ) {
+            finishRoll('early-yaw', actualDeg);
+            return;
+          }
+        }
+
+        if (stallTracker.evaluate(tel, now)) {
+          if (options?.allowStall) {
+            finishRoll('stalled', actualDeg);
+          } else {
+            brakeAndAbort(new Error('Steering roll-trim aborted due to drive motor stall.'));
+          }
+        }
+      };
+
+      const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
+        if (portId === ctx.drivePort) {
+          evaluateSample(tel, Date.now());
+        }
+      });
+
+      const pollTimer = setInterval(() => {
+        const current = ctx.getPortTelemetry(ctx.drivePort);
+        if (current) {
+          evaluateSample(current, Date.now());
+        }
+      }, STALL_POLL_INTERVAL_MS);
+
+      const timeoutTimer = setTimeout(() => {
+        brakeAndAbort(
+          new Error(`Steering roll-trim timed out after ${STEER_ROLL_TRIM_TIMEOUT_MS} ms.`),
+        );
+      }, STEER_ROLL_TRIM_TIMEOUT_MS);
+    });
   };
 
   try {
@@ -453,31 +727,37 @@ export async function runSteeringCalibrationFlow(
         throw abortReason;
       }
 
-      await ctx.send(
-        encodeGoToAbsolutePosition(
-          ctx.steerPort,
-          currentCenter,
-          STEER_CAL_SPEED,
-          STEER_CAL_MAX_POWER,
-          STEER_END_STATE,
-          0,
-        ),
+      await moveSteerAndWait(
+        {
+          steerPort: ctx.steerPort,
+          send: ctx.send,
+          getPortTelemetry: ctx.getPortTelemetry,
+          subscribeTelemetry: ctx.subscribeTelemetry,
+          registerAbort: registerPassAbort,
+          isAborted: () => abortReason,
+        },
+        currentCenter,
+        STEER_CAL_SPEED,
+        STEER_CAL_MAX_POWER,
       );
-
-      if (lastForwardDeg >= 1) {
-        await executeRoll(-STEER_ROLL_TRIM_SPEED * ctx.drivePolarity, lastForwardDeg);
-        lastForwardDeg = 0;
-        await waitSettle(STEER_ROLL_TRIM_SETTLE_MS);
-      } else {
-        await waitSettle(STEER_ROLL_TRIM_SETTLE_MS);
-      }
-
       if (abortReason) {
         throw abortReason;
       }
 
+      if (lastForwardDeg >= 1) {
+        await executeRoll(-STEER_ROLL_TRIM_SPEED * ctx.drivePolarity, lastForwardDeg);
+        lastForwardDeg = 0;
+        await waitDriveStopped(driveStopCtx);
+        if (abortReason) {
+          throw abortReason;
+        }
+      }
+
       const headingStart = ctx.getHeadingDeg();
       if (headingStart === null) {
+        if (attempt > 1 || stallRetries > 0) {
+          await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
+        }
         throw new Error('IMU heading became unavailable during steering roll-trim.');
       }
 
@@ -494,23 +774,35 @@ export async function runSteeringCalibrationFlow(
       if (rollResult.outcome === 'stalled') {
         const nextTargetDeg = Math.floor(rollResult.actualDeg * STEER_ROLL_TRIM_SHRINK_RATIO);
         if (stallRetries >= STEER_ROLL_TRIM_MAX_STALL_RETRIES || nextTargetDeg < minRollTargetDeg) {
+          await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
           throw new Error(
             'Steering roll-trim aborted due to drive motor stall: not enough clear space.',
           );
         }
         stallRetries += 1;
         currentRollTargetDeg = nextTargetDeg;
-        lastForwardDeg = rollResult.actualDeg;
-        await waitSettle(STEER_ROLL_TRIM_SETTLE_MS);
+        await waitDriveStopped(driveStopCtx);
+        if (abortReason) {
+          throw abortReason;
+        }
+        const stoppedAngle = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg;
+        lastForwardDeg =
+          stoppedAngle !== undefined
+            ? Math.abs(stoppedAngle - rollResult.startAngleDeg)
+            : rollResult.actualDeg;
         continue;
       }
 
-      lastForwardDeg = rollResult.actualDeg;
-      await waitSettle(STEER_ROLL_TRIM_SETTLE_MS);
-
+      await waitDriveStopped(driveStopCtx);
       if (abortReason) {
         throw abortReason;
       }
+
+      const stoppedAngle = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg;
+      lastForwardDeg =
+        stoppedAngle !== undefined
+          ? Math.abs(stoppedAngle - rollResult.startAngleDeg)
+          : rollResult.actualDeg;
 
       const headingEnd = ctx.getHeadingDeg() ?? headingStart;
       const rawDeltaYaw = headingEnd - headingStart;
@@ -542,6 +834,11 @@ export async function runSteeringCalibrationFlow(
 
     const finalCenterPos = best?.centerPos ?? rawCenterPos;
     const measuredYawDeltaDeg = best?.deltaYaw ?? null;
+
+    await ctx.send(encodeStartPower(ctx.drivePort, 0));
+    if (abortReason) {
+      throw abortReason;
+    }
 
     await ctx.send(
       encodeGoToAbsolutePosition(
@@ -636,6 +933,13 @@ export class SpeedCalibrationSession {
     this.pending = runState;
 
     let aborted = false;
+    let activeDriveAbort: ((err: Error) => void) | null = null;
+    let activeStopAbort: (() => void) | null = null;
+    this.activeAbort = (err: Error) => {
+      activeDriveAbort?.(err);
+      activeStopAbort?.();
+    };
+
     const unregisterAbort = ctx.registerAbort(() => {
       aborted = true;
       this.activeAbort?.(new Error('Speed calibration aborted.'));
@@ -647,7 +951,7 @@ export class SpeedCalibrationSession {
         throw new Error('Speed calibration aborted.');
       }
 
-      await new Promise<void>((resolve, reject) => {
+      const outcome = await new Promise<'reached' | 'stalled' | 'timeout'>((resolve, reject) => {
         let settled = false;
         const stallTracker = new StallTracker(runStartAt);
 
@@ -655,8 +959,8 @@ export class SpeedCalibrationSession {
           clearInterval(pollTimer);
           clearTimeout(timeoutTimer);
           unsubscribeTelemetry();
-          if (this.activeAbort === abortRun) {
-            this.activeAbort = null;
+          if (activeDriveAbort === abortRun) {
+            activeDriveAbort = null;
           }
         };
 
@@ -666,12 +970,18 @@ export class SpeedCalibrationSession {
           }
           settled = true;
           cleanup();
-          if (this.pending === runState) {
-            this.pending = null;
-          }
           reject(err);
         };
-        this.activeAbort = abortRun;
+        activeDriveAbort = abortRun;
+
+        const finishDrive = (result: 'reached' | 'stalled' | 'timeout') => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve(result);
+        };
 
         const evaluateSample = (tel: MotorTelemetry, now: number) => {
           if (settled || tel.updatedAt < runStartAt) {
@@ -679,25 +989,12 @@ export class SpeedCalibrationSession {
           }
 
           if (Math.abs(tel.angleDeg - startAngleDeg) >= targetDeg) {
-            settled = true;
-            cleanup();
-            void ctx
-              .send(encodeStartPower(ctx.drivePort, 127))
-              .catch(() => undefined)
-              .finally(() => {
-                if (this.pending === runState && !aborted) {
-                  runState.completed = true;
-                  resolve();
-                } else {
-                  reject(new Error('Speed calibration aborted before stop completed.'));
-                }
-              });
+            finishDrive('reached');
             return;
           }
 
           if (stallTracker.evaluate(tel, now)) {
-            void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
-            abortRun(new Error('Speed calibration aborted due to drive motor stall.'));
+            finishDrive('stalled');
           }
         };
 
@@ -715,11 +1012,61 @@ export class SpeedCalibrationSession {
         }, STALL_POLL_INTERVAL_MS);
 
         const timeoutTimer = setTimeout(() => {
-          void ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
-          abortRun(new Error(`Speed calibration timed out after ${SPEED_CAL_TIMEOUT_MS} ms.`));
+          finishDrive('timeout');
         }, SPEED_CAL_TIMEOUT_MS);
       });
+
+      if (outcome !== 'reached') {
+        await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+        await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
+        throw new Error(
+          outcome === 'stalled'
+            ? 'Speed calibration aborted due to drive motor stall.'
+            : `Speed calibration timed out after ${SPEED_CAL_TIMEOUT_MS} ms.`,
+        );
+      }
+
+      await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+      if (aborted || this.pending !== runState) {
+        throw new Error('Speed calibration aborted before stop completed.');
+      }
+
+      await waitDriveStopped({
+        drivePort: ctx.drivePort,
+        getPortTelemetry: ctx.getPortTelemetry,
+        subscribeTelemetry: ctx.subscribeTelemetry,
+        registerAbort: (cb) => {
+          const handler = () => cb();
+          activeStopAbort = handler;
+          return () => {
+            if (activeStopAbort === handler) {
+              activeStopAbort = null;
+            }
+          };
+        },
+        isAborted: () =>
+          aborted || this.pending !== runState
+            ? new Error('Speed calibration aborted before stop completed.')
+            : null,
+      });
+
+      if (aborted || this.pending !== runState) {
+        throw new Error('Speed calibration aborted before stop completed.');
+      }
+
+      await ctx.send(encodeStartPower(ctx.drivePort, 0));
+      if (this.pending === runState && !aborted) {
+        runState.completed = true;
+      } else {
+        throw new Error('Speed calibration aborted before stop completed.');
+      }
+    } catch (error) {
+      if (this.pending === runState) {
+        this.pending = null;
+      }
+      throw error;
     } finally {
+      this.activeAbort = null;
       unregisterAbort();
     }
   }
