@@ -656,4 +656,95 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       cleanup();
     }
   });
+
+  it('replays captured 42124 blocked-drive trace, ignores cruise/creep lurches, applies protective stop, and clears on setSpeed', async () => {
+    const adapter = new MockHubAdapter('42124-drive-stall-replay', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 100);
+    session.debugLog.setEnabled(true);
+
+    vi.setSystemTime(1796745228698);
+    await session.drive.setSpeed(0.12050251821269421);
+    expect(session.getState()).toBe('DRIVING');
+    expect(session.drive.isBlocked()).toBe(false);
+
+    // Advance from setSpeed(+0ms) to first captured port-0 frame(+228ms)
+    await vi.advanceTimersByTimeAsync(228);
+
+    const cruiseAndCreepTrace: DebugTrace = {
+      version: 1,
+      createdAt: '2026-12-08T15:53:56.303Z',
+      entries: [
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 b1 f1 ff ff', t: 1796745228926 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 ad f1 ff ff', t: 1796745229029 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 a4 f1 ff ff', t: 1796745229119 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 92 f1 ff ff', t: 1796745229224 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 5b f1 ff ff', t: 1796745229375 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 0e f1 ff ff', t: 1796745229524 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 b4 f0 ff ff', t: 1796745229674 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 83 f0 ff ff', t: 1796745229824 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 4e f0 ff ff', t: 1796745229976 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 ff ef ff ff', t: 1796745230124 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 ac ef ff ff', t: 1796745230275 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 53 ef ff ff', t: 1796745230469 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 ff ee ff ff', t: 1796745230664 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 9c ee ff ff', t: 1796745230861 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 4e ee ff ff', t: 1796745231069 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 01 ee ff ff', t: 1796745231265 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 a1 ed ff ff', t: 1796745231459 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 5f ed ff ff', t: 1796745231656 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 1b ed ff ff', t: 1796745231864 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 ea ec ff ff', t: 1796745232060 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 b0 ec ff ff', t: 1796745232254 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 7f ec ff ff', t: 1796745232450 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 71 ec ff ff', t: 1796745232554 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 6c ec ff ff', t: 1796745232601 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 69 ec ff ff', t: 1796745232660 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 66 ec ff ff', t: 1796745232704 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 66 ec ff ff', t: 1796745232929 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 65 ec ff ff', t: 1796745233139 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 64 ec ff ff', t: 1796745233154 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 61 ec ff ff', t: 1796745233199 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 5c ec ff ff', t: 1796745233244 },
+        { dir: 'rx', tag: 'rx', hex: '08 00 45 00 5b ec ff ff', t: 1796745233304 },
+      ],
+    };
+
+    await replayRxTrace(cruiseAndCreepTrace, adapter, async (ms) => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+    expect(session.getState()).toBe('DRIVING');
+    expect(session.drive.isBlocked()).toBe(false);
+
+    // Final blocked poll frame (+226 ms -> +601 ms total stall elapsed) triggers protective stop
+    adapter.clearSentPackets();
+    adapter.sentCalls.length = 0;
+    await vi.advanceTimersByTimeAsync(1796745233530 - 1796745233304);
+    adapter.emitMessage(encodePosPacket(0x00, -5029));
+    await flushMicrotasks();
+
+    expect(session.getState()).toBe('READY');
+    expect(session.drive.isBlocked()).toBe(true);
+    expect(adapter.isConnected()).toBe(true);
+
+    const holdCall = adapter.sentCalls.find(
+      (c) =>
+        c.packet[2] === 0x81 &&
+        c.packet[3] === 0x00 &&
+        c.packet[5] === 0x51 &&
+        c.packet[7] === 127,
+    );
+    expect(holdCall).toBeDefined();
+    expect(holdCall?.options?.priority).toBe('ordinary');
+    expect(adapter.sentCalls.some((c) => c.options?.priority === 'emergency')).toBe(false);
+    expect(adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x01)).toBe(false);
+    expect(
+      session.debugLog.getEntries().some((e) => e.dir === 'state' && e.tag === 'drive:stall'),
+    ).toBe(true);
+
+    // Next speed command clears blocked flag
+    await session.drive.setSpeed(-session.drive.getMaxSpeedMps() * 0.3);
+    expect(session.drive.isBlocked()).toBe(false);
+    expect(session.getState()).toBe('DRIVING');
+  });
 });

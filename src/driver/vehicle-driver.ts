@@ -45,6 +45,7 @@ import {
 } from '../lwp/codec.ts';
 import { BrakeController } from './braking.ts';
 import { SpeedCalibrationSession, runSteeringCalibrationFlow } from './calibration.ts';
+import { DriveStallMonitor } from './drive-stall.ts';
 import { assertActionAllowed, type DriverAction } from './state-machine.ts';
 import {
   TelemetryStore,
@@ -57,7 +58,7 @@ import { AbortRegistry, HeartbeatPoller, WatchdogTimer } from './watchdog.ts';
 
 const HANDSHAKE_BATTERY_TIMEOUT_MS = 3000;
 const DISCONNECT_HOLD_POLL_MS = 25;
-const WATCHDOG_POLL_SKIP_WINDOW_MS = 180;
+const WATCHDOG_POLL_SKIP_WINDOW_MS = 120;
 
 /** Runtime coordinator owning the BLE Hub connection, safety interlocks, calibration, and teleop. */
 export class VehicleDriver {
@@ -69,6 +70,7 @@ export class VehicleDriver {
   private readonly abortRegistry = new AbortRegistry();
   private readonly brakeController = new BrakeController();
   private readonly speedCal = new SpeedCalibrationSession();
+  private readonly driveStall = new DriveStallMonitor();
 
   private readonly stateListeners = new Set<() => void>();
   private readonly telemetryListeners = new Set<(portId: number, tel: MotorTelemetry) => void>();
@@ -79,6 +81,7 @@ export class VehicleDriver {
   private steeringReady = false;
   private unexpectedDisconnect = false;
   private lowBatteryCutoff = false;
+  private blocked = false;
   private emergencyStopPending = false;
   private disconnecting = false;
   private commandEpoch = 0;
@@ -113,6 +116,10 @@ export class VehicleDriver {
 
   isSteeringReady(): boolean {
     return this.steeringReady;
+  }
+
+  isBlocked(): boolean {
+    return this.blocked;
   }
 
   isSpeedCalibrationCompleted(): boolean {
@@ -229,9 +236,11 @@ export class VehicleDriver {
     this.transitionState('CONNECTING');
     this.unexpectedDisconnect = false;
     this.lowBatteryCutoff = false;
+    this.blocked = false;
     this.steeringReady = false;
     this.emergencyStopPending = false;
     this.commandedSpeedMps = 0;
+    this.driveStall.reset();
     this.telemetry.reset();
     this.notify();
 
@@ -291,10 +300,12 @@ export class VehicleDriver {
     } catch (error) {
       this.rejectBatteryWaiter(error instanceof Error ? error : new Error(String(error)));
       this.detachAllListeners();
+      this.driveStall.reset();
       this.telemetry.reset();
       this.hubProfile = null;
       this.steeringReady = false;
       this.lowBatteryCutoff = false;
+      this.blocked = false;
       await this.adapter.disconnect().catch(() => undefined);
       this.transitionState('DISCONNECTED');
       this.notify();
@@ -314,6 +325,8 @@ export class VehicleDriver {
     this.abortRegistry.abortAll();
     this.stopWatchdog();
     this.commandedSpeedMps = 0;
+    this.blocked = false;
+    this.driveStall.reset();
     this.rejectBatteryWaiter(new Error('Disconnected during handshake.'));
     this.notify();
 
@@ -336,10 +349,12 @@ export class VehicleDriver {
       }
     } finally {
       this.detachAllListeners();
+      this.driveStall.reset();
       this.telemetry.reset();
       this.hubProfile = null;
       this.steeringReady = false;
       this.lowBatteryCutoff = false;
+      this.blocked = false;
       this.emergencyStopPending = false;
       this.unexpectedDisconnect = false;
       this.disconnecting = false;
@@ -354,10 +369,17 @@ export class VehicleDriver {
       throw new Error('targetMps must be a finite number.');
     }
 
+    const wasBlocked = this.blocked;
+    this.blocked = false;
     this.brakeController.cancel();
     const epoch = ++this.commandEpoch;
     const speedPct = this.mapMpsToSpeedPct(targetMps);
-    this.commandedSpeedMps = targetMps;
+    const effectiveCommanded = speedPct === 0 ? 0 : targetMps;
+    this.commandedSpeedMps = effectiveCommanded;
+    this.driveStall.onCommandedSpeed(effectiveCommanded, Date.now());
+    if (wasBlocked) {
+      this.notify();
+    }
 
     if (speedPct !== 0 && !this.watchdog.isArmed()) {
       this.startWatchdog(this.vehicleProfile.drivePort);
@@ -378,6 +400,7 @@ export class VehicleDriver {
 
     if (speedPct === 0) {
       this.commandedSpeedMps = 0;
+      this.driveStall.reset();
       this.stopWatchdog();
       this.transitionState('READY');
     } else {
@@ -434,10 +457,18 @@ export class VehicleDriver {
       defaultBrakeIntensity: defaultIntensity,
       getLiveSpeedMps: () => this.getCurrentSpeedMps(),
       getCommandedSpeedMps: () => this.commandedSpeedMps,
+      onAccepted: () => {
+        if (this.blocked) {
+          this.blocked = false;
+          this.notify();
+        }
+      },
       sendDriveSpeed: async (mps) => {
         const epoch = this.commandEpoch;
         const speedPct = this.mapMpsToSpeedPct(mps);
-        this.commandedSpeedMps = mps;
+        const effectiveCommanded = speedPct === 0 ? 0 : mps;
+        this.commandedSpeedMps = effectiveCommanded;
+        this.driveStall.onCommandedSpeed(effectiveCommanded, Date.now());
         if (speedPct !== lastSentSpeedPct) {
           await this.sendOrdinary(
             encodeStartSpeed(this.vehicleProfile.drivePort, speedPct, 100, 0),
@@ -454,6 +485,7 @@ export class VehicleDriver {
       },
       onStopped: () => {
         this.commandedSpeedMps = 0;
+        this.driveStall.reset();
         this.stopWatchdog();
         if (this.state === 'DRIVING' || this.state === 'READY') {
           this.transitionState('READY');
@@ -476,6 +508,7 @@ export class VehicleDriver {
     }
 
     const activeHub = this.hubProfile;
+    this.driveStall.reset();
     this.transitionState('CALIBRATING');
     this.steeringReady = false;
     this.notify();
@@ -532,6 +565,7 @@ export class VehicleDriver {
       throw new Error(`Invalid speed calibration target displacement: ${targetDeg}°.`);
     }
 
+    this.driveStall.reset();
     this.transitionState('CALIBRATING');
     this.notify();
     this.startWatchdog(this.vehicleProfile.drivePort);
@@ -605,9 +639,11 @@ export class VehicleDriver {
     this.commandEpoch += 1;
     this.brakeController.cancel();
     this.speedCal.cancel();
+    this.driveStall.reset();
     this.abortRegistry.abortAll();
     this.stopWatchdog();
     this.commandedSpeedMps = 0;
+    this.blocked = false;
 
     if (this.state === 'DISCONNECTED' || !this.adapter.isConnected()) {
       this.transitionState('DISCONNECTED');
@@ -694,6 +730,7 @@ export class VehicleDriver {
       if (!this.adapter.isConnected() || this.state === 'DISCONNECTED' || this.disconnecting) {
         return;
       }
+      this.driveStall.expireStale(Date.now());
       if (
         this.lastMonitoredTelemetryAt > 0 &&
         Date.now() - this.lastMonitoredTelemetryAt < WATCHDOG_POLL_SKIP_WINDOW_MS
@@ -786,10 +823,49 @@ export class VehicleDriver {
         for (const listener of Array.from(this.telemetryListeners)) {
           listener(decoded.port, tel);
         }
+        if (
+          decoded.port === this.vehicleProfile.drivePort &&
+          this.state === 'DRIVING' &&
+          !this.disconnecting &&
+          !this.lowBatteryCutoff
+        ) {
+          const measuredSpeedMps = this.getCurrentSpeedMps();
+          if (
+            this.driveStall.evaluate({
+              state: this.state,
+              commandedSpeedMps: this.commandedSpeedMps,
+              measuredSpeedMps,
+              frameAtMs: tel.updatedAt,
+            })
+          ) {
+            this.handleDriveStall(measuredSpeedMps);
+          }
+        }
       }
     }
 
     this.notify();
+  }
+
+  private handleDriveStall(measuredSpeedMps: number): void {
+    const prevCommanded = this.commandedSpeedMps;
+    this.commandEpoch += 1;
+    this.brakeController.cancel();
+    this.driveStall.reset();
+    this.commandedSpeedMps = 0;
+    this.blocked = true;
+    this.stopWatchdog();
+    this.logger?.record({
+      dir: 'state',
+      tag: 'drive:stall',
+      detail: `Blocked: drive stalled (cmd=${prevCommanded.toFixed(2)} m/s, measured=${measuredSpeedMps.toFixed(3)} m/s)`,
+    });
+    this.transitionState('READY');
+    if (this.adapter.isConnected() && !this.disconnecting) {
+      void this.sendOrdinary(encodeStartPower(this.vehicleProfile.drivePort, 127)).catch(
+        () => undefined,
+      );
+    }
   }
 
   private handleUnexpectedDisconnect(): void {
@@ -800,6 +876,7 @@ export class VehicleDriver {
     this.commandEpoch += 1;
     this.brakeController.cancel();
     this.speedCal.cancel();
+    this.driveStall.reset();
     this.abortRegistry.abortAll();
     this.stopWatchdog();
     this.rejectBatteryWaiter(new Error('BLE disconnected during handshake.'));
@@ -808,6 +885,7 @@ export class VehicleDriver {
     this.hubProfile = null;
     this.steeringReady = false;
     this.lowBatteryCutoff = false;
+    this.blocked = false;
     this.emergencyStopPending = false;
     this.commandedSpeedMps = 0;
     this.unexpectedDisconnect = wasActive;

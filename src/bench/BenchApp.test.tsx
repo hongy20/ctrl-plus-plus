@@ -292,4 +292,67 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       }
     }
   });
+
+  it('displays Blocked: drive stalled banner when drive stalls and clears it on next command', async () => {
+    const adapter = new MockHubAdapter('hub-bench-stall', 'Buggy');
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(85));
+      await flushMicrotasks();
+    });
+
+    expect(container.querySelector('[data-testid="drive-blocked-banner"]')).toBeNull();
+
+    await act(async () => {
+      findButton('Speed +30%').click();
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('DRIVING');
+
+    // Cruise past grace period -> banner stays absent
+    let angle = 0;
+    await act(async () => {
+      for (let i = 0; i < 45; i += 1) {
+        await vi.advanceTimersByTimeAsync(50);
+        angle -= 25;
+        adapter.emitMessage(encodePosPacket(0x00, angle));
+      }
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="drive-blocked-banner"]')).toBeNull();
+
+    // Stall -> returns to READY and shows Blocked: drive stalled banner
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(160);
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+      await vi.advanceTimersByTimeAsync(200);
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+      await vi.advanceTimersByTimeAsync(210);
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+      await flushMicrotasks();
+    });
+
+    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
+    const driveSection = Array.from(container.querySelectorAll('section')).find(
+      (sec) => sec.querySelector('h2')?.textContent?.trim() === '4. Drive & Safety',
+    );
+    expect(driveSection).toBeDefined();
+    expect(
+      driveSection?.querySelector('[data-testid="drive-blocked-banner"]')?.textContent,
+    ).toBe('Blocked: drive stalled');
+
+    // Subsequent speed command clears banner
+    await act(async () => {
+      findButton('Speed -50%').click();
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="drive-blocked-banner"]')).toBeNull();
+  });
 });

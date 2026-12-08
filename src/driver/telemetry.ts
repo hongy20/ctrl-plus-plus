@@ -10,7 +10,7 @@ import { decodeLwpMessage, type DecodedLwpMessage } from '../lwp/codec.ts';
 
 const VELOCITY_EMA_ALPHA = 0.35;
 const ZERO_DELTA_SNAP_MS = 150;
-const IDLE_ZERO_TIMEOUT_MS = 300;
+export const IDLE_ZERO_TIMEOUT_MS = 300;
 
 export interface AttachedIoInfo {
   attached: boolean;
