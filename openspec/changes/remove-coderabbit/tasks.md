@@ -2,11 +2,11 @@
 
 ## 1. Detach External GitHub App
 
-- [ ] 1.1 In GitHub Settings (account Integrations / repo GitHub Apps), uninstall CodeRabbit or remove `hongy20/ctrl-plus-plus` from its selected repositories, and confirm no CodeRabbit webhook or branch-protection status check remains.
+- [x] 1.1 In GitHub Settings (account Integrations / repo GitHub Apps), uninstall CodeRabbit or remove `hongy20/ctrl-plus-plus` from its selected repositories, and confirm no CodeRabbit webhook or branch-protection status check remains.
 
 ## 2. Remove Repository Configuration
 
-- [ ] 2.1 Delete `.coderabbit.yaml` from the repository root and run `rg -in --hidden --glob '!.git' --glob '!openspec/changes/remove-coderabbit/**' "coderabbit|code-rabbit" .` to confirm zero remaining repository references.
+- [x] 2.1 Delete `.coderabbit.yaml` from the repository root and run `rg -in --hidden --glob '!.git' --glob '!openspec/changes/remove-coderabbit/**' "coderabbit|code-rabbit" .` to confirm zero remaining repository references.
 
 ## 3. Verification
 
