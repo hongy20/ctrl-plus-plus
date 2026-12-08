@@ -1,0 +1,1 @@
+if('serviceWorker' in navigator) {window.addEventListener('load', () => {navigator.serviceWorker.register('/ctrl-plus-plus/sw.js', { scope: '/ctrl-plus-plus/' })})}
