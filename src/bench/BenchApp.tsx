@@ -133,16 +133,6 @@ export function BenchApp({ session }: BenchAppProps) {
         </div>
       )}
 
-      {session.drive.isBlocked() && (
-        <div
-          role="alert"
-          data-testid="drive-blocked-banner"
-          className="rounded border border-amber-500 bg-amber-950/60 p-2 text-xs text-amber-200"
-        >
-          Blocked: drive stalled
-        </div>
-      )}
-
       {statusMessage && (
         <div role="status" className="rounded border border-slate-600 bg-slate-800 p-2 text-xs text-sky-200">
           {statusMessage}
@@ -266,7 +256,18 @@ export function BenchApp({ session }: BenchAppProps) {
       </section>
 
       <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
-        <h2 className="text-sm font-semibold">4. Drive & Safety</h2>
+        <div className="flex min-h-6 items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">4. Drive & Safety</h2>
+          {session.drive.isBlocked() && (
+            <span
+              role="alert"
+              data-testid="drive-blocked-banner"
+              className="whitespace-nowrap rounded border border-amber-500 bg-amber-950/80 px-2 py-0.5 text-xs font-medium leading-tight text-amber-200"
+            >
+              Blocked: drive stalled
+            </span>
+          )}
+        </div>
         <div className="flex flex-wrap gap-1.5">
           {SPEED_PRESETS.map((preset) => (
             <button

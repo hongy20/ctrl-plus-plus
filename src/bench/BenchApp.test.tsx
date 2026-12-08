@@ -340,8 +340,12 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
 
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
+    const driveSection = Array.from(container.querySelectorAll('section')).find(
+      (sec) => sec.querySelector('h2')?.textContent?.trim() === '4. Drive & Safety',
+    );
+    expect(driveSection).toBeDefined();
     expect(
-      container.querySelector('[data-testid="drive-blocked-banner"]')?.textContent,
+      driveSection?.querySelector('[data-testid="drive-blocked-banner"]')?.textContent,
     ).toBe('Blocked: drive stalled');
 
     // Subsequent speed command clears banner
