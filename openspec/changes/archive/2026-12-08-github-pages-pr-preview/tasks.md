@@ -16,4 +16,4 @@
 ## 4. Verification
 
 - [x] 4.1 Run `openspec validate --all --strict && npm run lint && npm test && npm run build`, confirming zero OpenSpec errors/warnings, clean ESLint/TSC pass, `>= 80%` test coverage, and clean Vite production build.
-- [ ] 4.2 Verify end-to-end on a live PR targeting `main`: confirm `CI/CD Pipeline` comments `https://hongy20.github.io/ctrl-plus-plus/pr-preview/pr-<N>/`, verify the preview loads cleanly over HTTPS with Web Bluetooth available while `https://hongy20.github.io/ctrl-plus-plus/` stays unchanged, and confirm closing/merging deletes `pr-preview/pr-<N>/` cleanly from `gh-pages`.
+- [x] 4.2 Verify end-to-end on a live PR targeting `main`: confirm `CI/CD Pipeline` comments `https://hongy20.github.io/ctrl-plus-plus/pr-preview/pr-<N>/`, verify the preview loads cleanly over HTTPS with Web Bluetooth available while `https://hongy20.github.io/ctrl-plus-plus/` stays unchanged, and confirm closing/merging deletes `pr-preview/pr-<N>/` cleanly from `gh-pages`.
