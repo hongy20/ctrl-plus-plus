@@ -62,6 +62,11 @@
    - *Rationale*: The 2026-12-12 floor trace shows the power-40 hold stopped short (`11` vs `7`) and was pushed `10 → 1` while rolling. The trimmed `centerPos` was therefore measured under different steering stiffness than runtime (`75`). Matching the hold makes the trim result valid for driving, and gives heading hold a better starting point.
    - *Alternative*: Raise `STEER_CAL_MAX_POWER` for everything. Rejected: homing would then push the stops harder for no benefit, and the homing traces (same limits lifted and on the floor) show the stop seek already works.
 
+8. **Session API, debug logging, and Bench UI integration.**
+   - *Session API (`VehicleSession`)*: `session.drive` exposes `setHeadingHoldEnabled(enabled)`, `isHeadingHoldEnabled()`, and `getHeadingHoldStatus()`, returning `{ active, referenceHeadingDeg, errorDeg, correctionNorm }` while active and `null` otherwise. Heading hold is enabled by default per session (volatile, never persisted to the Hub) and notifies subscribers when its state changes.
+   - *Debug logging (`DebugLogger`)*: Records a `state` entry tagged `HeadingHold` on each engage (with reference heading and direction) and each disengage (with reason such as `'disabled'`, `'user_steer'`, `'stopped'`, `'stale_imu'`, `'diverging'`, `'emergency_stop'`).
+   - *Bench UI (`BenchApp`)*: Renders a `Heading Hold` toggle bound to `session.drive.setHeadingHoldEnabled(...)` and a reserved readout showing reference heading, error (°), and correction (%) when active without shifting layout.
+
 ## Risks / Trade-offs
 
 - **[Wrong `imuYawPolarity` or steering sign makes the loop push the drift further]** → Bench verification of the sign comes first (task 5.x). An integration test covers the sign convention. A runaway guard disengages with reason `diverging` if `|error|` keeps growing past `3 × HEADING_HOLD_MAX_CORRECTION_NORM / HEADING_HOLD_KP` degrees while the correction is saturated.

@@ -65,6 +65,26 @@ See `proposal.md` for motivation and scope.
    - *Decision*: On `'target_reached'`, `'trapped'`, or `'max_legs'`, stop watchdog, send electrical brake (`StartPower(drivePort, 127)`), command `GoToAbsolutePosition` back to `centerPos` (`0` normalized), transition to `READY`, and resolve `UTurnResult` (`{ completed, reason, direction, legsUsed, turnedDeg, durationMs }`). On teleop or safety `'aborted'`, resolve `{ completed: false, reason: 'aborted', ... }` cleanly without rejecting a user preemption as an unhandled exception, reserving rejected promises for invalid start preconditions.
    - *Rationale*: Human teleop preemption (`setSpeed` / `brake`) is intentional control handoff, not a crash.
 
+## Constants & Integration Contract
+
+- **Tuning constants (`src/core/constants.ts`):**
+  - `UTURN_TARGET_YAW_DEG = 180`
+  - `UTURN_YAW_TOLERANCE_DEG = 8`
+  - `UTURN_SPEED_MPS = 0.25`
+  - `UTURN_MAX_LEG_METERS = 0.6`
+  - `UTURN_MAX_LEGS = 7`
+  - `UTURN_LEG_TIMEOUT_MS = 6000`
+  - `UTURN_STEER_SETTLE_MS = 250`
+  - `UTURN_STALL_GRACE_MS = 350`
+  - `UTURN_STALL_WINDOW_MS = 250`
+  - `UTURN_TRAPPED_MIN_YAW_DEG = 5`
+  - `UTURN_TRAPPED_MIN_METERS = 0.05`
+- **Session & Bench APIs:**
+  - `VehicleDriver.runUTurn(direction = 'left')` returns `Promise<UTurnResult>` (`completed`, `reason: 'target_reached' | 'trapped' | 'max_legs' | 'aborted'`, `direction`, `legsUsed`, `turnedDeg`, `durationMs`).
+  - `session.drive` exposes `runUTurn(direction?)` (recorded by `DebugLogger` under `drive.runUTurn`) and `isManeuverActive()`.
+  - `SessionCapabilities` exposes `canRunUTurn` (`true` only in `READY` with `isSteeringReady()`, live IMU heading `!== null`, healthy battery, and no active maneuver).
+  - `BenchApp` provides `U-Turn Left` and `U-Turn Right` triggers and renders the `UTurnResult` status summary.
+
 ## Risks / Trade-offs
 
 - **[Slippery tile / loose gravel may yield lower heading turn per leg]** → Multi-point K-turn accommodates up to `7` legs automatically; leg timeout (`6000 ms`) guarantees bounded completion time.

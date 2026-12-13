@@ -2,171 +2,164 @@
 
 ## Purpose
 
-Defines the declarative `DRIVER_STATES` state machine, connection handshake, closed-loop speed and steering mappings, progressive braking, telemetry watchdog, emergency stop, and low-battery protection.
+Defines vehicle operating states, hub session initialization, calibrated steering and driving control, smooth progressive braking, motion monitoring, emergency stop, low-battery protection, and safe disconnection.
 
 ## Requirements
 
-### Requirement: Declarative driver state machine
-`src/driver/state-machine.ts` SHALL define exhaustive `DRIVER_ACTIONS` (`as const`), `ALLOWED_ACTIONS: Record<DriverState, ReadonlySet<DriverAction>>`, `VALID_TRANSITIONS: Record<DriverState, readonly DriverState[]>`, `canPerformAction(state, action)`, `canTransition(from, to)`, and `assertActionAllowed(state, action)` as the single source of truth gating driver and session actions.
+### Requirement: Vehicle operating states and allowed actions
+The system SHALL enforce distinct vehicle operating states (Disconnected, Connecting, Ready, Calibrating, Driving, and Emergency Stop) and permit only safe actions for each state as the single gating authority across control and UI layers.
 
-#### Scenario: State machine permits and rejects actions per DRIVER_STATES
-- **WHEN** `canPerformAction(state, action)` is queried across all `DRIVER_STATES`
-- **THEN** `CALIBRATING` forbids `setSpeed`/`setSteering`/`brake`, `DRIVING` forbids calibration, `DISCONNECTED` allows only `connect` and `emergencyStop`, and `EMERGENCY_STOP` allows `resetEmergencyStop` and `disconnect`
+#### Scenario: Operating states permit and reject actions consistently
+- **WHEN** actions are requested across vehicle operating states
+- **THEN** Calibrating blocks driving, steering, and braking; Driving blocks calibration; Disconnected allows only connecting and safe local emergency stop; and Emergency Stop allows only resuming (when safe) or disconnecting
 
-### Requirement: Control and safety tuning constants
-The driver SHALL export canonical braking, watchdog, low-battery, speed deadband (`SPEED_ZERO_DEADBAND_MPS`), Hub telemetry (`HUB_TEMP_PORT`, `HUB_VOLTAGE_PORT`), drive ramp (`DRIVE_ACC_TIME_MS`, `DRIVE_DEC_TIME_MS`), and steering tuning constants (`STEER_SPEED`, `STEER_MAX_POWER`, `STEER_END_STATE`, `LWP_USE_PROFILE_BOTH`).
-
-#### Scenario: Control and safety constants are exported by name
-- **WHEN** consumer modules or unit tests import driver control and safety constants
-- **THEN** `src/core/constants.ts` exports `BRAKE_TICK_HZ = 20`, `BRAKE_MAX_DECEL_MPS2 = 0.8`, `HOLD_BRAKE_SPEED_MPS = 0.05`, `SPEED_ZERO_DEADBAND_MPS = 0.01`, `WATCHDOG_TIMEOUT_MS = 1000`, `WATCHDOG_POLL_HZ = 5`, `LOW_BATTERY_CUTOFF_PCT = 10`, `LOW_BATTERY_WARNING_PCT = 20`, `HUB_TEMP_PORT = 0x60`, `HUB_TEMP_DELTA_DECI_C = 10`, `HUB_VOLTAGE_PORT = 0x3c`, `HUB_VOLTAGE_DELTA_RAW = 40`, `HUB_VOLTAGE_RAW_MAX = 3893`, `HUB_VOLTAGE_SCALE_MV = 9600`, `DRIVE_ACC_TIME_MS = 2000`, `DRIVE_DEC_TIME_MS = 2000`, `STEER_SPEED = 12`, `STEER_MAX_POWER = 75`, `STEER_END_STATE = 127`, and `LWP_USE_PROFILE_BOTH = 0x03`
-
-### Requirement: Connection handshake and volatile session initialization
-Upon `connect()`, `VehicleDriver` SHALL query Hub Properties `0x01..0x0D`, enable Battery (`0x06`) updates, load `HubProfile`, set Hub LED (`0x32`), configure drive `SetAccTime`/`SetDecTime`, subscribe encoders (`0x02`), Hub Temp (`0x60`), and Hub Voltage (`0x3c`) with initial reads, reset `isSteeringReady()` false, and await fresh Battery before `READY`.
+### Requirement: Connecting and initializing a hub session
+Upon connecting to a hub, the system SHALL query hub identity and status, load the hub's profile, apply its LED color, configure smooth drive ramping, subscribe to live telemetry, require fresh session steering calibration, wait for a healthy battery reading (`>= 10%`) before entering Ready, and disconnect cleanly on setup errors.
 
 #### Scenario: Successful connection initializes profile and telemetry subscriptions
-- **WHEN** `driver.connect()` completes on a connected `HubAdapter` and receives a fresh Battery (`0x06`) reading `>= LOW_BATTERY_CUTOFF_PCT`
-- **THEN** `driver.getState()` becomes `READY`, `driver.getHubProfile()` returns the active `HubProfile`, Hub LED is set, and property/port subscriptions have been sent
+- **WHEN** connection completes with a hub and a fresh battery reading of `10%` or higher arrives
+- **THEN** the vehicle enters Ready with the active hub profile loaded, the hub LED set, and live telemetry subscriptions active
 
-#### Scenario: Reconnect waits for fresh battery reading before READY
-- **WHEN** a hub with prior low-battery history disconnects and reconnects before a new Battery (`0x06`) reading arrives
-- **THEN** `connect()` resets any stale battery latch and does not enter `READY` or accept drive commands until a fresh Battery reading for that session arrives
+#### Scenario: Reconnect waits for fresh battery reading before Ready
+- **WHEN** a hub with prior low-battery history disconnects and reconnects before a new battery reading arrives
+- **THEN** any stale low-battery latch resets, and the vehicle waits for a fresh battery reading for the new session before becoming Ready or accepting drive commands
 
 #### Scenario: Failed handshake disconnects cleanly
-- **WHEN** an error occurs during the initialization handshake after GATT connection
-- **THEN** the driver disconnects the adapter and returns to `DISCONNECTED`
+- **WHEN** an error occurs during initialization after Bluetooth pairing succeeds
+- **THEN** the connection closes cleanly and the vehicle returns to Disconnected
 
-### Requirement: Runtime calibrated steering control
-In `READY` or `DRIVING`, `setSteering(angleNorm)` SHALL reject unless `isSteeringReady()` is `true` and `leftLimit`, `rightLimit`, and `centerPos` are non-null; otherwise it SHALL apply `signedNorm = clamp(angleNorm, -1.0, +1.0) * steerPolarity` around `centerPos` within `[leftLimit, rightLimit]` scaled by `steeringClampRatio`, and send `GoToAbsolutePosition` with `STEER_SPEED`, `STEER_MAX_POWER`, `STEER_END_STATE`, and `useProfile = 0`.
+### Requirement: Calibrated steering control
+In Ready or Driving, steering SHALL reject unless calibrated in the current session; otherwise it SHALL map normalized left-to-right input within calibrated physical stops scaled by the active steering limit ratio and steer in the right physical direction regardless of motor wiring orientation.
 
-#### Scenario: Uncalibrated steering rejects teleop steering
-- **WHEN** `setSteering(0.5)` is called while `calibration.centerPos === null`
-- **THEN** the call rejects and sends no steering command
+#### Scenario: Uncalibrated steering rejects manual steering
+- **WHEN** steering is commanded before any steering calibration exists
+- **THEN** the command rejects and no steering motion is sent
 
 #### Scenario: Reconnected hub rejects steering until calibrated in current session
-- **WHEN** a hub reconnects with previously persisted `leftLimit`, `rightLimit`, and `centerPos` and `setSteering(0.5)` is called before `runSteeringCalibration()` runs in the new session
-- **THEN** the call rejects (`isSteeringReady() === false`) and sends no steering command until session steering calibration completes
+- **WHEN** a hub reconnects with previously saved steering limits and steering is commanded before calibrating in the new session
+- **THEN** the command rejects without moving steering until session steering calibration completes
 
-#### Scenario: Calibrated steering maps normalized input with clamp ratio
-- **WHEN** `leftLimit = -100`, `rightLimit = 100`, `centerPos = 0`, `steeringClampRatio = 0.9`, `steerPolarity = 1`, and `setSteering(1.0)` is called
-- **THEN** the driver sends `GoToAbsolutePosition` for position `90` on `steerPort`
+#### Scenario: Calibrated steering maps input with steering limit ratio
+- **WHEN** steering stops are `[-100, +100]` centered at `0` with a `90%` steering limit ratio and full right (`+1.0`) is commanded
+- **THEN** steering targets `+90` within the allowed span
 
-#### Scenario: Negative steerPolarity homes ordered bounds and maps steering direction
-- **WHEN** `steerPolarity = -1`, homing stops at encoder `90` (left) and `-110` (right), and `setSteering(1.0)` is called with `steeringClampRatio = 1.0`
-- **THEN** calibration persists ordered bounds `{ leftLimit: -110, rightLimit: 90, centerPos: -10 }` and `setSteering(1.0)` commands `GoToAbsolutePosition` toward `-110` (physical right)
+#### Scenario: Reversed motor orientation maps steering direction correctly
+- **WHEN** steering wiring is reversed, homing detects stops at `90` (left) and `-110` (right), and full right (`+1.0`) is commanded at `100%` limit
+- **THEN** ordered bounds `[-110, 90]` centered at `-10` are stored and steering commands `-110` (physical right)
 
-### Requirement: Runtime speed control
-In `READY` or `DRIVING`, `setSpeed(targetMps)` SHALL cancel any active brake ramp, compute `maxSpeedMps = ((motorMaxRpm / 60) / driveGearRatio) * Math.PI * (tireDiameterMm / 1000) * kCal`, map `targetMps` to integer `[-100, +100]` respecting `drivePolarity`, send `StartSpeed` with `useProfile = LWP_USE_PROFILE_BOTH`, and—if still the current command epoch—set `DRIVING` (non-zero) or `READY` (`0`).
+### Requirement: Driving speed control
+In Ready or Driving, setting a target speed SHALL cancel any active braking ramp, convert target speed in meters per second using calibrated speed scaling and motor wiring direction, transition to Driving for non-zero speeds, and stop to Ready for zero speed.
 
-#### Scenario: Non-zero speed enters DRIVING with polarity applied
-- **WHEN** `setSpeed(maxSpeedMps)` is called on a `42124` vehicle (`drivePolarity: -1`)
-- **THEN** the driver sends `StartSpeed(0x00, -100)` and transitions to `DRIVING`
+#### Scenario: Non-zero speed enters Driving with motor direction applied
+- **WHEN** maximum forward speed is commanded on a `42124` vehicle
+- **THEN** the drive motor runs at full speed in the vehicle's forward orientation and state enters Driving
 
-#### Scenario: Setting speed to zero supersedes brake ramp and enters READY
-- **WHEN** `setSpeed(0)` is called while driving or braking
-- **THEN** any active brake interval is canceled, `StartSpeed(drivePort, 0)` is sent, and state becomes `READY`
+#### Scenario: Setting speed to zero supersedes brake ramp and enters Ready
+- **WHEN** zero speed is commanded while driving or actively braking
+- **THEN** any active braking ramp cancels, the drive motor stops, and state becomes Ready
 
-### Requirement: Progressive braking for full stop and partial slowdown
-`brake(intensity?, targetSpeedMps = 0)` SHALL reject targets opposing motion or exceeding `max(|current|, |commanded|)`, supersede active ramps (`{ completed: false }`), and resolve `{ completed: true }`. Targets `< HOLD_BRAKE_SPEED_MPS` SHALL stop (`StartPower(drivePort, 127)`, `READY`), immediately if `|current| < HOLD_BRAKE_SPEED_MPS`; else clamp to `current` or ramp (`BRAKE_TICK_HZ`, `intensity * BRAKE_MAX_DECEL_MPS2`) omitting duplicate speed packets.
+### Requirement: Smooth progressive braking
+Braking SHALL support full stop and partial slowdown at configurable intensity, ramp smoothly while skipping duplicate steps, hold wheels stopped near standstill (`< 0.05 m/s`), clamp safely while accelerating, reject speeding up or reversing, and report interruption if superseded.
 
-#### Scenario: Full progressive brake engages electrical brake near zero
-- **WHEN** `brake()` is called while driving at `1.0` m/s
-- **THEN** speed ramps down at `BRAKE_TICK_HZ` along `intensity * BRAKE_MAX_DECEL_MPS2`, sends electrical brake `StartPower(drivePort, 127)` once below `HOLD_BRAKE_SPEED_MPS`, transitions to `READY`, and resolves `{ completed: true }`
+#### Scenario: Full progressive brake engages standstill hold near zero
+- **WHEN** a full brake is triggered while driving at `1.0 m/s`
+- **THEN** speed ramps down smoothly, engages active motor hold once below `0.05 m/s`, returns to Ready, and completes normally
 
 #### Scenario: Partial target brake slows smoothly without locking wheels
-- **WHEN** `brake(0.6, 0.4)` is called while driving at `1.0` m/s
-- **THEN** speed ramps down to `0.4` m/s, remains in `DRIVING` without sending electrical brake `StartPower(127)`, and resolves `{ completed: true }`
+- **WHEN** a partial brake to `0.4 m/s` at `60%` intensity is triggered while driving at `1.0 m/s`
+- **THEN** speed ramps smoothly down to `0.4 m/s`, stays in Driving without locking the wheels, and completes normally
 
 #### Scenario: Partial brake while accelerating clamps safely without accelerating
-- **WHEN** active commanded speed is `1.0` m/s while live `currentSpeedMps` is `0.2` m/s and `brake(0.6, 0.8)` is called
-- **THEN** the call is accepted (not rejected), clamps commanded speed to `0.2` m/s without accelerating (or engages electrical brake / `READY` if `|current| < HOLD_BRAKE_SPEED_MPS`), and resolves `{ completed: true }`
+- **WHEN** target speed is `1.0 m/s` while actual speed is still accelerating through `0.2 m/s` and a brake to `0.8 m/s` is triggered
+- **THEN** the brake succeeds without rejecting, clamps target speed down to `0.2 m/s` without speeding up, and completes normally
 
-#### Scenario: Partial brake target below HOLD_BRAKE_SPEED_MPS snaps cleanly to full stop
-- **WHEN** cruising at `0.065` m/s and `brake(undefined, 0.032)` is called (`|targetSpeedMps| < HOLD_BRAKE_SPEED_MPS`)
-- **THEN** the ramp proceeds to a full stop, sends `StartPower(drivePort, 127)`, transitions to `READY`, and resolves `{ completed: true }` without leaving the motor at a sub-threshold crawl speed
+#### Scenario: Partial brake target below standstill threshold snaps to full stop
+- **WHEN** cruising at `0.065 m/s` and a partial brake targets `0.032 m/s` (below `0.05 m/s`)
+- **THEN** braking proceeds cleanly to a full stop with electrical brake hold and enters Ready instead of leaving the motor crawling
 
-#### Scenario: Progressive brake deduplicates identical consecutive LWP speed commands
-- **WHEN** two consecutive brake ramp ticks map to the same integer LWP speed percentage
-- **THEN** only one `StartSpeed` packet is transmitted for that percentage while `commandedSpeedMps` still updates
+#### Scenario: Progressive brake avoids duplicate consecutive speed updates
+- **WHEN** consecutive braking ticks map to the same discrete motor speed step
+- **THEN** the redundant motor command is omitted while internal braking progress continues advancing
 
 #### Scenario: Brake rejects targets that accelerate or reverse direction
-- **WHEN** driving at `1.0` m/s and `brake(0.6, 2.0)` or `brake(0.6, -0.5)` is called
-- **THEN** `brake()` rejects without changing target speed or sending motor commands
+- **WHEN** driving forward at `1.0 m/s` and a brake target of `2.0 m/s` or `-0.5 m/s` is requested
+- **THEN** the brake rejects without changing target speed or sending motor commands
 
-#### Scenario: Superseded brake ramp resolves incomplete
-- **WHEN** an active `brake(0.6, 0.4)` ramp is superseded by a newer `brake()`, `setSpeed(0.8)`, or `emergencyStop()` before reaching `0.4` m/s
-- **THEN** the interrupted `brake()` promise resolves `{ completed: false }` rather than `{ completed: true }`
+#### Scenario: Superseded brake ramp reports incomplete
+- **WHEN** an active partial brake is interrupted by a new brake, drive speed command, or emergency stop before reaching its target
+- **THEN** the interrupted brake reports incomplete rather than completed
 
-### Requirement: Telemetry heartbeat polling and watchdog
-While `DRIVING` or `CALIBRATING`, `VehicleDriver` SHALL send `PortValueRequest` for the monitored port on `WATCHDOG_POLL_HZ` ticks when no recent monitored-port `0x45` notification has arrived, and bound regular outbound writes to the remaining `WATCHDOG_TIMEOUT_MS` budget. Only monitored-port telemetry resets `WATCHDOG_TIMEOUT_MS`; timeout triggers `emergencyStop()`.
+### Requirement: Connection safety monitor during motion
+While Driving or Calibrating, the system SHALL poll active motor feedback as needed and trigger an emergency stop automatically if monitored motor feedback stops arriving for `1000 ms`, regardless of telemetry from unrelated sensors.
 
 #### Scenario: Telemetry silence triggers emergency stop
-- **WHEN** the driver is `DRIVING` or `CALIBRATING` and no telemetry from the monitored port arrives for `WATCHDOG_TIMEOUT_MS`
-- **THEN** `emergencyStop()` is triggered automatically even if another port, such as steering during `DRIVING`, continues reporting telemetry
+- **WHEN** the vehicle is driving or calibrating and no feedback arrives from the monitored motor for `1000 ms`
+- **THEN** emergency stop triggers automatically even if another motor still reports updates
 
-#### Scenario: Regular poll responses keep watchdog armed
-- **WHEN** telemetry notifications from the monitored port arrive within `WATCHDOG_TIMEOUT_MS` while `DRIVING` or `CALIBRATING`
-- **THEN** the watchdog timer resets and no spurious emergency stop occurs
+#### Scenario: Regular feedback keeps motion monitor armed
+- **WHEN** feedback from the monitored motor continues arriving within `1000 ms` during motion
+- **THEN** the safety timer resets and no false emergency stop occurs
 
-### Requirement: Emergency stop
-In `DISCONNECTED`, `emergencyStop()` SHALL clear local state and stay `DISCONNECTED` without GATT writes. Otherwise, it SHALL synchronously latch `EMERGENCY_STOP`, advance the command epoch so any in-flight command completion cannot alter state, and abort routines BEFORE sending drive electrical brake (`127`) and steer coast (`0`) (rejecting motor/calibration calls while pending) using full `GATT_WRITE_TIMEOUT_MS`.
+### Requirement: Immediate emergency stop
+When disconnected, emergency stop SHALL clear local state without hub commands; when connected, it SHALL synchronously latch Emergency Stop, cancel in-flight driving or calibration so stale responses cannot revert state, and send drive brake and steering release ahead of ordinary commands.
 
-#### Scenario: Emergency stop while disconnected preserves DISCONNECTED without GATT writes
-- **WHEN** `emergencyStop()` is called while `getState() === 'DISCONNECTED'`
-- **THEN** local speed/calibration state clears, no drive or steer GATT writes are attempted, and state remains `DISCONNECTED`
+#### Scenario: Emergency stop while disconnected stays Disconnected without hub writes
+- **WHEN** emergency stop is triggered while disconnected
+- **THEN** local speed and calibration tracking clear without sending Bluetooth commands and state stays Disconnected
 
 #### Scenario: Emergency stop halts motors immediately
-- **WHEN** `emergencyStop()` is invoked during driving or calibration
-- **THEN** active timers/routines abort, `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` are sent, and state becomes `EMERGENCY_STOP`
+- **WHEN** emergency stop is triggered during driving or calibration
+- **THEN** active timers and routines abort, active drive braking and steering release are sent, and state enters Emergency Stop
 
-#### Scenario: Emergency stop latches EMERGENCY_STOP synchronously before awaiting writes
-- **WHEN** `emergencyStop()` is invoked while driving and `setSpeed(0.5)` is called before the stop writes settle
-- **THEN** `getState()` is already `EMERGENCY_STOP` before the stop writes resolve, `setSpeed(0.5)` rejects immediately, and no post-brake drive command can execute
+#### Scenario: Emergency stop latches synchronously before writes finish
+- **WHEN** emergency stop is triggered while driving and a new speed command arrives before stop commands finish sending
+- **THEN** state is already Emergency Stop immediately, the new speed command rejects, and no post-stop drive command can run
 
-#### Scenario: In-flight setSpeed completion cannot overwrite EMERGENCY_STOP
-- **WHEN** `setSpeed(0.5)` has an in-flight write when `emergencyStop()` latches `EMERGENCY_STOP`, and that `setSpeed(0.5)` write subsequently settles
-- **THEN** the stale command completion does not transition state to `DRIVING` or restart the watchdog, and `getState()` remains `EMERGENCY_STOP` until an allowed `resetEmergencyStop()`
+#### Scenario: In-flight drive completion cannot overwrite Emergency Stop
+- **WHEN** a drive command is in flight when emergency stop triggers and that write settles afterward
+- **THEN** the stale completion does not return state to Driving or restart motion monitoring, and Emergency Stop persists until resumed
 
-#### Scenario: Watchdog-triggered emergency stop uses full write deadline when session is valid
-- **WHEN** `WATCHDOG_TIMEOUT_MS` expires (`0` ms remaining watchdog budget) while the GATT session is still valid/connected and triggers `emergencyStop()`
-- **THEN** drive electrical brake and steer coast writes each execute with the full `GATT_WRITE_TIMEOUT_MS` per-write deadline (whereas a simultaneous ordinary-write timeout invalidates GATT first and transitions to `DISCONNECTED` via link-loss cutoff without post-invalidation writes)
+#### Scenario: Watchdog emergency stop retains full send window on an open link
+- **WHEN** the motion monitor expires while the Bluetooth link is still open and triggers emergency stop
+- **THEN** emergency stop commands receive a full send deadline (whereas a simultaneously timed-out ordinary write closes Bluetooth immediately via link-loss safety)
 
-### Requirement: Emergency stop resume
-`resetEmergencyStop()` SHALL reject while `emergencyStop()` writes are pending, if BLE is disconnected, or if battery < `LOW_BATTERY_CUTOFF_PCT`, returning to `READY` only once stop writes settle while connected with battery >= `LOW_BATTERY_CUTOFF_PCT`.
+### Requirement: Resuming from emergency stop
+Resuming from Emergency Stop SHALL transition back to Ready only after emergency-stop writes finish sending, while Bluetooth remains connected, and while battery is at or above the `10%` safety cutoff; otherwise resume SHALL reject.
 
 #### Scenario: Reset rejected while emergency-stop writes are pending
-- **WHEN** `emergencyStop()` is in progress with brake/coast writes still pending and `resetEmergencyStop()` is called
-- **THEN** `resetEmergencyStop()` rejects without transitioning to `READY`, preventing any subsequent `setSpeed()` from queuing before the stop completes
+- **WHEN** emergency-stop commands are still sending and resume is requested
+- **THEN** resume rejects without entering Ready so new driving commands cannot queue prematurely
 
-#### Scenario: Resume blocked when BLE is disconnected
-- **WHEN** `resetEmergencyStop()` is called while BLE is disconnected (`DISCONNECTED`)
-- **THEN** `resetEmergencyStop()` rejects and state remains `DISCONNECTED`
+#### Scenario: Resume blocked when Bluetooth is disconnected
+- **WHEN** resume is requested while disconnected
+- **THEN** resume rejects and state stays Disconnected
 
 #### Scenario: Resume blocked while connected below low-battery cutoff
-- **WHEN** `resetEmergencyStop()` is called while BLE is connected and battery is below `LOW_BATTERY_CUTOFF_PCT`
-- **THEN** `resetEmergencyStop()` rejects and state remains `EMERGENCY_STOP`
+- **WHEN** resume is requested while connected with hub battery below `10%`
+- **THEN** resume rejects and state stays Emergency Stop
 
 ### Requirement: Low-battery cutoff protection
-When reported Hub Battery Level drops below `LOW_BATTERY_CUTOFF_PCT` while connected, `VehicleDriver` SHALL immediately invoke `emergencyStop()`, latch the low-battery cutoff state, and reject drive, steering, calibration, and `resetEmergencyStop()` calls until battery recovers to at least `LOW_BATTERY_CUTOFF_PCT` or the hub disconnects.
+When reported hub battery drops below `10%` while connected, the system SHALL immediately trigger an emergency stop, latch low-battery protection, and reject driving, steering, calibration, and resume actions until battery recovers to `10%` or higher or the hub disconnects.
 
 #### Scenario: Battery below cutoff halts vehicle and locks controls
-- **WHEN** a Hub Property `0x06` notification reports battery `9` (`< LOW_BATTERY_CUTOFF_PCT`)
-- **THEN** `emergencyStop()` fires immediately and subsequent `setSpeed()`, `setSteering()`, `runSteeringCalibration()`, and `resetEmergencyStop()` calls reject
+- **WHEN** a connected hub reports battery at `9%` (below the `10%` cutoff)
+- **THEN** emergency stop fires immediately and subsequent driving, steering, calibration, and resume attempts reject
 
-### Requirement: Clean BLE disconnect handling
-On explicit `disconnect()` while connected, `VehicleDriver` SHALL latch a disconnecting interlock (rejecting motor/calibration calls), send emergency drive brake (`127`) and steer coast (`0`) (`GATT_WRITE_TIMEOUT_MS`), wait while moving until speed `< HOLD_BRAKE_SPEED_MPS` (capped at `WATCHDOG_TIMEOUT_MS` or link error), then close GATT (`DISCONNECTED`). Unexpected disconnect clears ops, enters `DISCONNECTED`, and sets `hasUnexpectedDisconnect()` if `DRIVING`/`CALIBRATING`.
+### Requirement: Safe hub disconnection
+Voluntary disconnection SHALL lock out new motor commands, brake the drive and release steering ahead of queued traffic, wait while moving until stopped (or link timeout), and close Bluetooth cleanly; unexpected Bluetooth loss during driving or calibration SHALL clear active routines, flag unexpected loss, and permit immediate reconnection.
 
-#### Scenario: Explicit disconnect supersedes queued commands to brake drive and coast steer
-- **WHEN** `disconnect()` is called while connected in `DRIVING` or `READY` with ordinary motor commands queued
-- **THEN** active operations abort, queued ordinary motor writes are superseded, `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` run before closing GATT, and state becomes `DISCONNECTED` with `hasUnexpectedDisconnect()` false
+#### Scenario: Voluntary disconnect supersedes queued commands to brake and release steering
+- **WHEN** disconnect is triggered while connected with ordinary motor commands queued
+- **THEN** active routines abort, queued motor commands cancel, drive brake and steering release run before Bluetooth closes, and unexpected-disconnect remains false
 
-#### Scenario: Explicit disconnect while moving holds electrical brake until stopped
-- **WHEN** `disconnect()` is called while the vehicle is moving (`|speed| >= HOLD_BRAKE_SPEED_MPS`) and the brake write succeeds
-- **THEN** `StartPower(drivePort, 127)` and `StartPower(steerPort, 0)` execute and GATT stays open under the disconnecting interlock until drive speed drops below `HOLD_BRAKE_SPEED_MPS` (or `WATCHDOG_TIMEOUT_MS` / link error occurs), then closes GATT and enters `DISCONNECTED`
+#### Scenario: Voluntary disconnect while moving holds brake until stopped
+- **WHEN** disconnect is triggered while moving (`>= 0.05 m/s`) and braking succeeds
+- **THEN** Bluetooth remains open under the disconnect lock until speed drops below `0.05 m/s` (or timeout/link error), then closes and enters Disconnected
 
-#### Scenario: Disconnect interlock rejects concurrent motor commands before GATT closes
-- **WHEN** `disconnect()` starts and `setSpeed(0.5)` or `runSteeringCalibration()` is called before GATT finishes closing
-- **THEN** the concurrent call rejects immediately without restarting the motor or bypassing the pending disconnect
+#### Scenario: Disconnect lock rejects concurrent motor commands before link closes
+- **WHEN** disconnect starts and a speed or calibration command arrives before Bluetooth finishes closing
+- **THEN** the concurrent command rejects immediately without restarting motors or bypassing disconnect
 
-#### Scenario: Unexpected BLE drop while driving allows direct reconnect
-- **WHEN** `gattserverdisconnected` fires while `DRIVING`
-- **THEN** active routines/timers clear, state becomes `DISCONNECTED`, `hasUnexpectedDisconnect()` is `true`, and `connect()` can be invoked immediately
+#### Scenario: Unexpected Bluetooth drop while driving allows direct reconnect
+- **WHEN** Bluetooth drops unexpectedly while driving
+- **THEN** active routines clear, state becomes Disconnected, unexpected disconnect is flagged, and a fresh connection can start immediately

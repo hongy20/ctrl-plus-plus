@@ -9,3 +9,9 @@ operations:
   apply:
     guidance:
       - "Before committing or opening a PR, isolate only the intended diff (so unrelated tracked unstaged edits are not included), stage only intended files (avoid indiscriminate staging), and inspect `git diff --cached` for secrets."
+
+rules:
+  specs:
+    - Describe externally observable behavior, error/rejection conditions, and user-meaningful thresholds in plain language accessible to non-technical readers.
+    - Never include source file paths, TypeScript/JavaScript class/function/method/constant identifiers, protocol hex bytes/opcodes, internal formulas, constant-export mandates, mock test doubles, or pure coding/tooling conventions (those belong in design.md, code, or linter config).
+    - Keep each requirement description concise (500 characters or fewer) and use normative SHALL/MUST wording with testable WHEN/THEN scenarios.

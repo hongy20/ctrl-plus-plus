@@ -2,54 +2,47 @@
 
 ## Purpose
 
-Defines a closed-loop multi-point 180° autonomous U-turn maneuver inside `DRIVING` using calibrated steering, calibrated encoder travel, short-grace drive stall leg reversals, trapped-corridor abort protection, continuous Hub IMU yaw heading, and instant human/safety preemption.
+Executes an autonomous `180°` U-turn in open or tight spaces using calibrated steering, wheel travel distance, live heading feedback, wall-contact reversals, trapped-corridor protection, and instant manual or safety override.
 
 ## ADDED Requirements
 
-### Requirement: Autonomous U-turn tuning constants
-`src/core/constants.ts` SHALL export `UTURN_TARGET_YAW_DEG = 180`, `UTURN_YAW_TOLERANCE_DEG = 8`, `UTURN_SPEED_MPS = 0.25`, `UTURN_MAX_LEG_METERS = 0.6`, `UTURN_MAX_LEGS = 7`, `UTURN_LEG_TIMEOUT_MS = 6000`, `UTURN_STEER_SETTLE_MS = 250`, `UTURN_STALL_GRACE_MS = 350`, `UTURN_STALL_WINDOW_MS = 250`, `UTURN_TRAPPED_MIN_YAW_DEG = 5`, and `UTURN_TRAPPED_MIN_METERS = 0.05`.
-
-#### Scenario: Autonomous U-turn constants match canonical values
-- **WHEN** consumer modules or unit tests import U-turn constants
-- **THEN** every constant matches its canonical name and specified numeric value
-
 ### Requirement: Closed-loop multi-point U-turn execution
-`VehicleDriver.runUTurn(direction = 'left')` SHALL require connected `READY`, `isSteeringReady()`, live IMU heading, and idle maneuver state; alternate full-lock forward and opposite-lock reverse legs in `DRIVING` (`useProfile = 0`) ending on yaw `>= 172°`, stall (`350 ms` grace + `250 ms` signed/`< 2°` chatter), `0.6 m`, or `6000 ms`; and brake/center to `READY` (aborting on 2 low-progress stalls or 7 legs).
+When started in Ready with calibrated steering, live heading telemetry, and no active maneuver, the system SHALL execute alternating full-lock forward and opposite-lock reverse legs until turning at least `172°`, stopping and centering steering cleanly; it SHALL switch legs on `0.6 m` travel, `6 s` timeout, or wall stall (`350 ms` grace, `250 ms` window), and abort after `2` consecutive low-progress stalls or `7` legs.
 
-#### Scenario: U-turn rejects without READY state, calibrated steering, or live IMU heading
-- **WHEN** `runUTurn()` is called while disconnected, `DRIVING`, `CALIBRATING`, `EMERGENCY_STOP`, with `isSteeringReady() === false`, or with `getHeadingDeg() === null`
-- **THEN** the call rejects before sending any motor command and leaves driver state unchanged
+#### Scenario: U-turn rejects without Ready state, calibrated steering, or live heading
+- **WHEN** a U-turn is requested while disconnected, driving, calibrating, in Emergency Stop, with uncalibrated steering, or with heading telemetry unavailable
+- **THEN** the request rejects before moving any motor and leaves vehicle state unchanged
 
 #### Scenario: Open-space U-turn completes in a single forward arc
-- **WHEN** `runUTurn('left')` starts in open space and IMU heading turns counter-clockwise across `172°` within the first forward full-left leg
-- **THEN** the driver brakes drive (`StartPower(drivePort, 127)`), centers steering (`setSteering(0)` / `centerPos`), transitions to `READY`, and resolves `{ completed: true, reason: 'target_reached', legsUsed: 1, ... }`
+- **WHEN** a left U-turn starts in open space and heading turns counter-clockwise across `172°` during the first forward full-left leg
+- **THEN** the drive motor brakes to a stop, steering centers, vehicle state returns to Ready, and the maneuver reports completed in `1` leg
 
 #### Scenario: Narrow-space U-turn reverses on wall stall to finish K-turn
-- **WHEN** leg 1 (`left`, forward) stalls against a wall after `95°` of yaw (`< 172°`), causing `runUTurn('left')` to brake, steer opposite lock (`right`), reverse leg 2 until cumulative signed yaw reaches `172°`, and stop
-- **THEN** cumulative signed yaw advances monotonically across both legs, the driver ends stopped and centered in `READY`, and `runUTurn('left')` resolves `{ completed: true, reason: 'target_reached', legsUsed: 2, ... }`
+- **WHEN** forward full-left leg 1 stalls against a wall after turning `95°`, causing the vehicle to brake, steer opposite lock, and reverse until total turn reaches `172°`
+- **THEN** cumulative turn advances smoothly across both legs, the vehicle finishes stopped and centered in Ready, and the maneuver reports completed in `2` legs
 
 #### Scenario: Trapped corridor aborts safely after two consecutive low-progress stalls
-- **WHEN** two consecutive U-turn legs both terminate via stall with `< UTURN_TRAPPED_MIN_YAW_DEG` (`5°`) yaw gain and `< UTURN_TRAPPED_MIN_METERS` (`0.05 m`) travel
-- **THEN** the maneuver stops without running further legs, centers steering, returns to `READY`, and resolves `{ completed: false, reason: 'trapped', ... }`
+- **WHEN** two consecutive legs end in stalls with less than `5°` turn progress and less than `0.05 m` travel
+- **THEN** the maneuver stops without attempting more legs, centers steering, returns to Ready, and reports a trapped abort
 
-#### Scenario: Exceeding maximum legs stops cleanly in READY
-- **WHEN** `UTURN_MAX_LEGS` (`7`) legs complete without cumulative signed yaw reaching `172°`
-- **THEN** the driver brakes, centers steering, transitions to `READY`, and resolves `{ completed: false, reason: 'max_legs', legsUsed: 7, ... }`
+#### Scenario: Exceeding maximum legs stops cleanly in Ready
+- **WHEN** `7` legs complete without total turn reaching `172°`
+- **THEN** the drive motor brakes, steering centers, vehicle state returns to Ready, and the maneuver reports reaching the leg limit
 
 ### Requirement: Instant human and safety override for active maneuvers
-`setSpeed()`, `setSteering()`, `brake()`, `emergencyStop()`, `disconnect()`, low-battery cutoff, watchdog silence, and hub epoch rotation SHALL abort an active `runUTurn()` synchronously without emitting stale maneuver packets, allowing teleop takeover or safety latch while interrupted `runUTurn()` resolves `{ completed: false, reason: 'aborted', ... }`.
+Manual speed, steering, or braking commands, emergency stop, disconnect, low-battery cutoff, motion-monitor silence, and calibration resets SHALL immediately cancel an active U-turn without sending stale maneuver commands, allowing immediate manual takeover or preserving fault state while reporting the maneuver as aborted.
 
 #### Scenario: Manual teleop preempts an active U-turn immediately
-- **WHEN** `setSpeed(0.5)`, `setSteering(0)`, or `brake()` is called mid-U-turn
-- **THEN** pending U-turn timers and steps abort synchronously via command epoch, no stale maneuver steering/drive packet transmits after preemption, teleop executes normally, and `runUTurn()` resolves `{ completed: false, reason: 'aborted', ... }`
+- **WHEN** a manual speed, steering, or brake command is issued mid-U-turn
+- **THEN** pending maneuver steps and timers cancel immediately, no stale maneuver motor command sends afterward, manual control takes over normally, and the interrupted U-turn reports aborted
 
 #### Scenario: Safety or disconnect event aborts active U-turn and preserves fault state
-- **WHEN** `emergencyStop()`, BLE disconnect, low-battery cutoff, or watchdog timeout occurs during an active U-turn
-- **THEN** `UTurnController` aborts immediately without post-fault packets, `EMERGENCY_STOP` or `DISCONNECTED` remains active, and `runUTurn()` resolves `{ completed: false, reason: 'aborted', ... }`
+- **WHEN** emergency stop, Bluetooth disconnect, low-battery cutoff, or motion-monitor silence occurs during an active U-turn
+- **THEN** the maneuver aborts immediately without post-fault commands, Emergency Stop or Disconnected state stays active, and the interrupted U-turn reports aborted
 
-### Requirement: Session and Bench U-turn integration
-`session.drive` SHALL expose `runUTurn(direction?)` (logged via `DebugLogger`) and `isManeuverActive()`, `SessionCapabilities` SHALL expose `canRunUTurn`, and `BenchApp` SHALL provide `U-Turn Left` / `U-Turn Right` triggers with result status.
+### Requirement: Session and bench U-turn integration
+The session SHALL expose U-turn execution, active-maneuver state, and U-turn control availability (enabled when Ready with calibrated steering, live heading, healthy battery, and no active maneuver), record runs in diagnostic logs when active, and provide U-Turn Left and U-Turn Right triggers with outcome feedback in the bench workspace.
 
-#### Scenario: Capabilities and Bench UI reflect U-turn readiness and execution
-- **WHEN** the hub is in `READY` with calibrated steering, live IMU heading, OK battery, and no active maneuver
-- **THEN** `caps.canRunUTurn` is `true`, clicking `U-Turn Left` or `U-Turn Right` on `BenchApp` invokes `session.drive.runUTurn(...)` with `DebugLogger` recording `drive.runUTurn`, `isManeuverActive()` is `true` while turning and `false` afterwards, and status renders the `UTurnResult` summary
+#### Scenario: Capabilities and bench UI reflect U-turn readiness and execution
+- **WHEN** the hub is in Ready with calibrated steering, live heading, healthy battery, and no active maneuver
+- **THEN** U-turn availability is enabled, triggering U-Turn Left or U-Turn Right in the bench workspace starts the maneuver (recording a diagnostic entry when enabled), active-maneuver status reads true while turning and false afterward, and the workspace displays the outcome summary

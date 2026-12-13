@@ -1,0 +1,118 @@
+name: Publish OpenSpec OPDS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'openspec/**'
+      - 'scripts/opds/**'
+      - '.github/workflows/publish-opds.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish-opds:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: opds-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository with full OpenSpec history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js Engine
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: 'package.json'
+
+      - name: Install Pandoc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pandoc
+
+      - name: Build OpenSpec EPUB3 and OPDS Catalog
+        id: build
+        run: node scripts/opds/build.ts --repo "${GITHUB_REPOSITORY}" --github-output "${GITHUB_OUTPUT}"
+
+      - name: Publish Versioned GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.build.outputs.release_tag }}
+          BUILD_DATE: ${{ steps.build.outputs.build_date }}
+          COMMIT_SHA: ${{ steps.build.outputs.commit_sha }}
+          SPEC_COUNT: ${{ steps.build.outputs.spec_count }}
+          CHANGE_COUNT: ${{ steps.build.outputs.change_count }}
+        run: |
+          set -euo pipefail
+          TITLE="Ctrl++ Specifications (${BUILD_DATE} · ${COMMIT_SHA})"
+          NOTES="OpenSpec e-book compiled from commit \`${COMMIT_SHA}\` (Part I: ${SPEC_COUNT} specifications; Part II: ${CHANGE_COUNT} active proposals)."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-opds/ctrl-plus-plus-specs.epub --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" dist-opds/ctrl-plus-plus-specs.epub --target "${GITHUB_SHA}" --title "$TITLE" --notes "$NOTES"
+          fi
+
+      - name: Publish OPDS Catalog to gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          WORK_DIR=""
+          cleanup() {
+            if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+              rm -rf -- "$WORK_DIR"
+            fi
+          }
+          trap cleanup EXIT
+
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          REMOTE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+
+          for attempt in 1 2 3; do
+            if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+              rm -rf -- "$WORK_DIR"
+            fi
+            WORK_DIR="$(mktemp -d)"
+
+            git -C "$WORK_DIR" init -q
+            git -C "$WORK_DIR" config user.name "github-actions[bot]"
+            git -C "$WORK_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git -C "$WORK_DIR" config "http.https://github.com/.extraheader" "$AUTH_HEADER"
+            git -C "$WORK_DIR" remote add origin "$REMOTE_URL"
+
+            if git -C "$WORK_DIR" ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+              git -C "$WORK_DIR" fetch --depth=1 origin gh-pages
+              git -C "$WORK_DIR" checkout -q -B gh-pages FETCH_HEAD
+            else
+              git -C "$WORK_DIR" checkout -q --orphan gh-pages
+            fi
+
+            rm -rf -- "${WORK_DIR}/opds"
+            mkdir -p "${WORK_DIR}/opds"
+            cp "${GITHUB_WORKSPACE}/dist-opds/catalog.xml" "${WORK_DIR}/opds/catalog.xml"
+            touch "${WORK_DIR}/.nojekyll"
+
+            git -C "$WORK_DIR" add -A opds .nojekyll
+            if git -C "$WORK_DIR" diff --cached --quiet; then
+              echo "No OPDS catalog changes to publish."
+              exit 0
+            fi
+
+            git -C "$WORK_DIR" commit -q -m "docs(opds): publish catalog (${GITHUB_SHA:0:7})"
+            if git -C "$WORK_DIR" push origin HEAD:gh-pages; then
+              exit 0
+            fi
+
+            echo "Push attempt ${attempt} failed; retrying..."
+            sleep 2
+          done
+
+          echo "Failed to push OPDS catalog after 3 attempts." >&2
+          exit 1

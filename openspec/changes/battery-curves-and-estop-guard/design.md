@@ -65,6 +65,12 @@ See `proposal.md` for motivation. Key constraints from the current codebase and 
   - Render the selected chemistry curve boldly, the alternate chemistry curve faintly for comparison, a dashed `10%` cutoff line, and—when `voltageMv !== null`—a highlighted dot at `(voltageV, curvedPct)` so the user immediately sees where the pack sits on the curve.
   - Before connecting, the selector toggles a local preview state so the user can still inspect both curves; once connected, clicking a chemistry calls `session.hub.updateParameters(profile.hubId, { batteryType })` so the profile persists and `BenchApp` updates live.
 
+### 6. Exported constants & session API summary
+- **`src/core/constants.ts`:** `HUB_BATTERY_CELL_COUNT = 6`, `HUB_VOLTAGE_DELTA_RAW = 10`, `HUB_VOLTAGE_RAW_MAX = 3893`, `HUB_VOLTAGE_SCALE_MV = 9600`, `LOW_BATTERY_CUTOFF_PCT = 10`, `LOW_BATTERY_WARNING_PCT = 20` (preserving existing driver/brake/watchdog/steer constants).
+- **`src/core/battery-curves.ts`:** Exports `BATTERY_CURVES` (per-cell `(mv, pct)` LUTs for `'alkaline'` and `'nimh'`) and `estimateBatteryPctFromVoltage(voltageMv, batteryType, cellCount = HUB_BATTERY_CELL_COUNT)` returning clamped integer `0..100`.
+- **`VehicleSession` (`src/session/*`):** `session.hub` exposes `getBatteryPct()`, `getHubBatteryPct()`, and `getVoltageMv()`. `session.getCapabilities().canEmergencyStop` requires `canPerformAction(state, 'emergencyStop') && connected`, while `session.drive.emergencyStop()` stays safe as a local no-op when disconnected.
+- **`BenchApp`:** Renders `E-STOP` disabled (`disabled === true`) while `DISCONNECTED`, and exposes the `Alkaline` / `NiMH` selector with inline SVG discharge-curve preview and triple battery readout (`curved%`, `V`, `hub X%`).
+
 ## Risks / Trade-offs
 
 - **[NiMH flat mid-charge plateau]** Between ~45% and ~80%, a 6× AA NiMH pack spans only ~70 mV (~12 mV/cell), which is comparable to ADC quantization (~25 mV at `HUB_VOLTAGE_DELTA_RAW = 10`), temperature drift, and brand variance. → *Mitigation:* Display pack voltage alongside curved `%` and raw `0x06` in Bench, and render the curve visually so the flat plateau is obvious to the operator; full (>85%) and low (<20%) zones remain well-resolved.

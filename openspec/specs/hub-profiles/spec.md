@@ -2,108 +2,108 @@
 
 ## Purpose
 
-Manages per-hub persistent configuration in browser `localStorage`, combining official vehicle preset defaults, empirical steering and speed calibration values, and user parameter overrides across sessions.
+Manages remembered per-hub settings across sessions, combining official LEGO vehicle defaults, steering and speed calibration results, custom nicknames, LED colors, and tuning overrides.
 
 ## Requirements
 
 ### Requirement: Per-hub profile creation and retrieval
-`getOrCreateHubProfile(hubId, hubName, legoSetId?)` SHALL serialize under the per-hub lock (`navigator.locks` across tabs; single-context mutex otherwise) and return an existing `HubProfile` (updating `lastConnectedAt`, preserving `name`, tuning, calibration) or create one from `getVehicleProfile(legoSetId)`, `hubName`, a random named `ledColor` from `HUB_LED_COLORS`, and uncalibrated defaults. Steering requires fresh session homing rather than reusing prior-power-cycle `POS` limits.
+When connecting to a hub, the system SHALL safely return its remembered profile (updating last-connected time while keeping custom nickname, tuning, and calibration) or seed a new profile using the chosen vehicle preset, hub name, a random named preset LED color, and uncalibrated defaults; fresh session steering homing is still required on every reconnect.
 
 #### Scenario: Unknown hub is seeded from default vehicle profile
-- **WHEN** `getOrCreateHubProfile("hub-1", "Buggy Hub")` is called for an unstored `hubId`
-- **THEN** a new `HubProfile` is created and persisted with `legoSetId: "42124"`, `name: "Buggy Hub"`, a `ledColor` that is one of `pink`, `purple`, `blue`, `light-blue`, `cyan`, `green`, `yellow`, `orange`, `red`, `white`, stock `42124` tuning defaults, and `calibration` `{ leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 }`
+- **WHEN** a previously unseen hub named `Buggy Hub` connects without an explicit vehicle preset
+- **THEN** a new profile is created with the `42124` Off-Road Buggy preset, name `Buggy Hub`, one of the 10 named preset LED colors (`pink`, `purple`, `blue`, `light-blue`, `cyan`, `green`, `yellow`, `orange`, `red`, or `white`), stock `42124` tuning defaults, uncalibrated steering, and default speed correction `1.0`
 
 #### Scenario: Reconnecting hub preserves custom nickname and tuning
-- **WHEN** `getOrCreateHubProfile("hub-1", "Technic Hub")` is called for a hub whose stored `name` is `"My Buggy"`
-- **THEN** the returned profile preserves `name: "My Buggy"`, tuning, `kCal`, and stored calibration metadata while updating `lastConnectedAt` (requiring fresh session steering homing before steering commands apply)
+- **WHEN** a hub whose stored nickname is `My Buggy` reconnects reporting its factory Bluetooth name `Technic Hub`
+- **THEN** the profile retains `My Buggy`, its saved tuning, and its stored calibration metadata while updating last-connected time (and still requires fresh session steering calibration before steering applies)
 
 #### Scenario: Storage unavailable or corrupt falls back gracefully
-- **WHEN** `localStorage` throws or contains malformed JSON for a `hubId`
-- **THEN** malformed entries re-seed a valid profile without crashing; when `localStorage` is unavailable, profiles are strictly tab-local in-memory only (no cross-tab persistence or cross-tab atomic epoch enforcement), while `BroadcastChannel` (when supported) still provides best-effort invalidation of active calibrations across open tabs (or strictly single-tab epoch tracking if unavailable)
+- **WHEN** browser storage is unavailable or contains malformed data for a hub
+- **THEN** malformed entries re-seed cleanly without crashing, and when persistent storage is unavailable profiles stay safely in memory for the current tab while still invalidating active calibrations on reset or deletion
 
-### Requirement: Calibration persistence
-When `saveHubCalibration(hubId, patch, expectedEpoch?)` runs, it SHALL serialize under the per-hub lock (`navigator.locks` across tabs; single-context mutex otherwise), reject if `expectedEpoch` differs from current epoch, merge `patch`, and validate finite `kCal > 0` plus steering fields being either all `null` or all finite with `leftLimit < rightLimit` and `leftLimit <= centerPos <= rightLimit`; invalid/missing hubs throw without persisting.
+### Requirement: Persisting hub calibration
+The system SHALL safely serialize and merge steering calibration limits and speed correction factors per hub, validate that speed correction is a valid positive number and steering limits are either unset or properly ordered, reject stale or invalid updates without modifying stored data, and reject unknown hubs.
 
 #### Scenario: Saving steering and speed calibration merges fields
-- **WHEN** `saveHubCalibration("hub-1", { leftLimit: -90, rightLimit: 90, centerPos: 0 })` is followed by `saveHubCalibration("hub-1", { kCal: 1.08 })`
-- **THEN** the persisted profile retains both the steering limits/center and `kCal: 1.08`
+- **WHEN** steering limits and center are saved for a hub and followed by saving a speed correction factor of `1.08`
+- **THEN** the hub's stored profile retains both the steering limits/center and the `1.08` speed correction
 
-#### Scenario: Speed calibration saves on a fresh profile with null steering limits
-- **WHEN** `saveHubCalibration("hub-1", { kCal: 1.05 })` is called on a fresh profile whose `leftLimit`, `rightLimit`, and `centerPos` are all `null`
-- **THEN** validation succeeds, `kCal: 1.05` is persisted, and the steering limits remain `null`
+#### Scenario: Speed calibration saves on a fresh profile before steering calibration
+- **WHEN** a `1.05` speed correction factor is saved on a fresh hub profile that has no stored steering limits yet
+- **THEN** validation succeeds, `1.05` is saved, and steering limits remain unset
 
-#### Scenario: Non-finite kCal is rejected
-- **WHEN** `saveHubCalibration("hub-1", { kCal: Infinity })` or `{ kCal: NaN }` is called
-- **THEN** the system throws a validation error and leaves the stored profile unchanged
+#### Scenario: Invalid speed correction is rejected
+- **WHEN** an invalid or non-positive speed correction value is submitted for saving
+- **THEN** the system rejects the update and leaves the stored profile unchanged
 
 #### Scenario: Invalid steering calibration range is rejected
-- **WHEN** `saveHubCalibration("hub-1", { leftLimit: -90, rightLimit: 90, centerPos: 500 })` or a partial patch `{ leftLimit: 100 }` against stored `(-90, 90, 0)` is called
-- **THEN** the system throws a validation error and leaves the stored calibration unchanged
+- **WHEN** inconsistent or out-of-range steering limits are submitted (such as a center outside left and right bounds, or incomplete limits)
+- **THEN** the system rejects the update and leaves the stored calibration unchanged
 
 #### Scenario: Saving calibration for unknown hub rejects
-- **WHEN** `saveHubCalibration("missing-hub", { kCal: 1.0 })` is called
-- **THEN** the system throws an error indicating the hub was not found
+- **WHEN** calibration is saved for a hub that does not exist in stored profiles
+- **THEN** the system rejects the update with a hub-not-found error
 
 ### Requirement: User parameter overrides and preset switching
-When `updateHubParameters(hubId, patch)` is called, the system SHALL validate and persist changes to `name` (non-empty trimmed), `ledColor` (one of the named `HUB_LED_COLORS`), `legoSetId`, `tireDiameterMm` (a finite number greater than zero), `steeringClampRatio` (`(0, 1]`), and `defaultBrakeIntensity` (`[0, 1]`); if `legoSetId` changes to a different vehicle profile, it SHALL reset stock tuning defaults (unless specified in the same patch) and clear calibration.
+The system SHALL validate and save updates to a hub's nickname (non-empty after trimming), LED preset color, vehicle preset, tire diameter (positive number), steering limit ratio (greater than `0%` up to `100%`), and default braking intensity (`0%` to `100%`). Switching to a different vehicle preset SHALL reset stock defaults and clear calibration.
 
 #### Scenario: Valid parameter overrides are persisted
-- **WHEN** `updateHubParameters("hub-1", { name: "Desert Racer", tireDiameterMm: 81.6, defaultBrakeIntensity: 0.8 })` is called
-- **THEN** the updated values are persisted in storage and returned on subsequent reads
+- **WHEN** valid overrides such as nickname `Desert Racer`, tire diameter `81.6` mm, and default braking intensity `80%` are saved for a remembered hub
+- **THEN** the updated values are saved and returned on subsequent profile reads
 
 #### Scenario: Invalid parameters are rejected without partial write
-- **WHEN** `updateHubParameters("hub-1", { name: "   ", tireDiameterMm: -10 })` or a patch containing `tireDiameterMm: Infinity`, `steeringClampRatio: 1.5`, or an unknown `ledColor` such as `"magenta"` or `5` is applied
-- **THEN** the system throws a validation error and leaves the stored profile unchanged
+- **WHEN** an update contains invalid values such as a blank nickname, negative or non-finite tire diameter, steering limit above `100%`, or an unrecognized LED color
+- **THEN** the system rejects the entire update without making partial changes to the stored profile
 
 #### Scenario: Changing vehicle preset resets stock tuning and calibration
-- **WHEN** `updateHubParameters("hub-1", { legoSetId: "other-set" })` is called with a `legoSetId` differing from the stored `legoSetId`
-- **THEN** `tireDiameterMm`, `steeringClampRatio`, and `defaultBrakeIntensity` reset to the selected vehicle's stock defaults and `calibration` resets to `{ leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 }`
+- **WHEN** a hub's vehicle preset is switched to a different LEGO set
+- **THEN** tire diameter, steering limit ratio, and default braking intensity reset to the selected vehicle's stock defaults and steering/speed calibration clears
 
 ### Requirement: Tire diameter changes reset speed correction
-When the effective tire diameter changes without a preset switch, the system SHALL reset `kCal` to `1.0` in the same update, preserve steering calibration, and invalidate any active or completed speed calibration run started for the prior diameter so saving that run is rejected until a new run completes for the updated diameter.
+When a hub's tire diameter changes without switching vehicle presets, the system SHALL reset the speed correction factor to `1.0` in the same update, preserve existing steering calibration, and invalidate any active or completed speed calibration run started for the previous tire size.
 
 #### Scenario: Changing tire diameter clears the previous speed correction
-- **WHEN** a hub with a saved non-default `kCal` receives a different `tireDiameterMm` without switching presets
-- **THEN** the new diameter and `kCal: 1.0` are persisted together, and the existing steering limits and center are preserved
+- **WHEN** a hub with a saved non-default speed correction receives a different tire diameter without switching vehicle presets
+- **THEN** the new diameter and default `1.0` speed correction are saved together while steering calibration stays intact
 
 #### Scenario: Diameter change during speed calibration prevents saving stale correction
-- **WHEN** a hub's `tireDiameterMm` is updated after a speed calibration run was started for the previous diameter and a save is attempted for that run
-- **THEN** the new diameter and `kCal: 1.0` remain persisted and saving the stale calibration run is rejected
+- **WHEN** a hub's tire diameter changes after a speed calibration run starts for the previous diameter and saving that run is attempted
+- **THEN** the new diameter and `1.0` speed correction remain saved and saving the stale run is rejected
 
 ### Requirement: Remembered hubs registry management
-The system SHALL provide `listRememberedHubs()` (newest `lastConnectedAt` first), `resetHubCalibration(hubId)` (stock defaults, clear calibration, keep `name`/`ledColor`), and `forgetHub(hubId)`. Reset, forget, and preset/diameter updates SHALL rotate a `crypto.randomUUID()` epoch under the per-hub lock and broadcast it via `BroadcastChannel` (best-effort across tabs without `localStorage`, or single-tab if both are unavailable).
+The system SHALL list remembered hubs sorted from most recently connected to oldest, reset calibration and tuning back to stock vehicle defaults while keeping hub name and LED color, and forget stored hubs; resets, deletions, and preset or tire changes SHALL invalidate active or pending calibrations across the session and open tabs.
 
 #### Scenario: Remembered hubs list is sorted most-recent first
-- **WHEN** multiple hubs exist in storage with distinct `lastConnectedAt` timestamps alongside a corrupt entry
-- **THEN** `listRememberedHubs()` returns only valid `HubProfile` objects ordered from newest to oldest `lastConnectedAt`
+- **WHEN** storage holds multiple valid hubs with different last-connected times alongside a corrupt entry
+- **THEN** the remembered hubs list omits the corrupt entry and orders valid profiles from newest to oldest connection
 
 #### Scenario: Reset calibration preserves identity and clears tuning
-- **WHEN** `resetHubCalibration("hub-1")` is called
-- **THEN** `tireDiameterMm`, `steeringClampRatio`, and `defaultBrakeIntensity` revert to stock defaults and `calibration` clears, while `name` and `ledColor` remain unchanged
+- **WHEN** calibration reset is triggered for a remembered hub
+- **THEN** tire diameter, steering limit ratio, and braking intensity revert to stock defaults and calibration clears, while hub nickname and LED color remain unchanged
 
 #### Scenario: Reset calibration invalidates pending speed run even when diameter is unchanged
-- **WHEN** a speed calibration run completes on stock `tireDiameterMm`, `resetHubCalibration("hub-1")` runs (keeping the same `tireDiameterMm`), and `saveSpeedCalibration()` is attempted
-- **THEN** saving the stale run's `kCal` is rejected until a new speed calibration run completes
+- **WHEN** a speed calibration run completes on stock tire diameter, calibration reset runs (leaving diameter unchanged), and saving that speed run is attempted
+- **THEN** saving the stale run is rejected until a new speed calibration run completes
 
 #### Scenario: Forgetting a hub prevents a prior speed run from saving to a recreated profile
-- **WHEN** a speed calibration run starts or completes for `"hub-1"`, `forgetHub("hub-1")` deletes the profile (even from another tab), a new profile is created under `"hub-1"`, and `saveSpeedCalibration()` is attempted for that old run
-- **THEN** saving the stale run's `kCal` is rejected because the persisted calibration epoch advanced on deletion
+- **WHEN** a speed calibration run starts or completes for a hub, the hub is forgotten (even from another tab), a fresh profile is created for that hub, and saving the old run is attempted
+- **THEN** saving the stale run is rejected so the recreated profile is not overwritten
 
 #### Scenario: Profile reset or forget invalidates an active steering calibration run
-- **WHEN** `resetHubCalibration("hub-1")`, `forgetHub("hub-1")`, or a preset change occurs while steering calibration is running
-- **THEN** the calibration epoch advances so the stale steering run cannot persist old limits or mark steering as ready (`isSteeringReady()`)
+- **WHEN** calibration reset, hub deletion, or a vehicle preset change occurs while steering calibration is running
+- **THEN** the stale steering calibration run cannot save old limits or mark steering ready
 
 #### Scenario: Forget hub removes stored profile
-- **WHEN** `forgetHub("hub-1")` is called
-- **THEN** the hub no longer appears in `listRememberedHubs()`
+- **WHEN** a hub is forgotten
+- **THEN** it no longer appears in the remembered hubs list
 
 ### Requirement: Legacy numeric LED color migration
-When a stored profile is read, a legacy integer `ledColor` in `1..10` SHALL be mapped to its LEGO preset name in LWP order (`1` pink, `2` purple, `3` blue, `4` light-blue, `5` cyan, `6` green, `7` yellow, `8` orange, `9` red, `10` white). A color name in `HUB_LED_COLORS` SHALL be accepted as a valid stored `ledColor` without conversion. For both forms, the rest of the profile, including calibration, is preserved. Any `ledColor` outside these two forms makes the profile invalid.
+When reading a stored hub profile, a legacy numeric LED value from `1` to `10` SHALL convert to its matching LEGO color name (`pink`, `purple`, `blue`, `light-blue`, `cyan`, `green`, `yellow`, `orange`, `red`, `white`) while keeping calibration and other fields; any value outside `1..10` or the 10 named colors SHALL make the profile invalid.
 
 #### Scenario: Legacy numeric profile keeps its calibration
-- **WHEN** storage holds a profile for `"hub-1"` with `ledColor: 9`, `kCal: 1.08`, and valid steering limits, and `getOrCreateHubProfile("hub-1", "Technic Hub")` is called
-- **THEN** the returned and persisted profile has `ledColor: "red"`, `kCal: 1.08`, and the original steering limits
+- **WHEN** stored data holds a profile with legacy LED value `9`, speed correction `1.08`, and valid steering limits
+- **THEN** reading the profile migrates the LED color to `red` while preserving `1.08` and all steering limits
 
 #### Scenario: Out-of-range legacy value is treated as corrupt
-- **WHEN** storage holds a profile with `ledColor: 0` or `ledColor: 11`
-- **THEN** the profile is treated as malformed and excluded from `listRememberedHubs()`
+- **WHEN** stored data holds a profile with LED value `0` or `11`
+- **THEN** the profile is treated as malformed and excluded from the remembered hubs list

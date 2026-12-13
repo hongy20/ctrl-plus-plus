@@ -6,6 +6,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export const DEFAULT_BASE_PATH = '/ctrl-plus-plus/';
 export const PR_PREVIEW_NAVIGATE_FALLBACK_DENYLIST = [/^\/ctrl-plus-plus\/pr-preview\//];
+export const OPDS_NAVIGATE_FALLBACK_DENYLIST = [/^\/ctrl-plus-plus\/opds\//];
 
 export interface ViteConfigEnv {
   readonly VITE_BASE_PATH?: string;
@@ -31,7 +32,10 @@ export function createViteConfig(env: ViteConfigEnv = process.env): UserConfig {
             VitePWA({
               registerType: 'autoUpdate',
               workbox: {
-                navigateFallbackDenylist: [...PR_PREVIEW_NAVIGATE_FALLBACK_DENYLIST],
+                navigateFallbackDenylist: [
+                  ...PR_PREVIEW_NAVIGATE_FALLBACK_DENYLIST,
+                  ...OPDS_NAVIGATE_FALLBACK_DENYLIST,
+                ],
               },
               manifest: {
                 name: 'Ctrl++',

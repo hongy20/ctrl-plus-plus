@@ -91,7 +91,7 @@ jobs:
               git -C "$WORK_DIR" checkout -q --orphan gh-pages
             fi
 
-            find "$WORK_DIR" -mindepth 1 -maxdepth 1 ! -name '.git' ! -name 'pr-preview' -exec rm -rf -- {} +
+            find "$WORK_DIR" -mindepth 1 -maxdepth 1 ! -name '.git' ! -name 'pr-preview' ! -name 'opds' -exec rm -rf -- {} +
             cp -R "${GITHUB_WORKSPACE}/dist/." "$WORK_DIR/"
             touch "${WORK_DIR}/.nojekyll"
 

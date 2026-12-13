@@ -2,27 +2,27 @@
 
 ## Purpose
 
-Provides an immutable, read-only catalog of official LEGO Technic and Powered Up vehicle hardware profiles with port assignments, motor polarities, wheel dimensions, RPM ratings, and default driving tuning.
+Provides a built-in, read-only catalog of official LEGO vehicle presets with motor layouts, wheel dimensions, gear ratios, speed ratings, and default steering and braking limits.
 
 ## Requirements
 
-### Requirement: Static official vehicle catalog lookup
-The system SHALL expose read-only lookup functions `listVehicleProfiles()` and `getVehicleProfile(legoSetId?)` returning vehicle entries containing `legoSetId`, `displayName`, `hubType`, `drivePort`, `drivePolarity` (`1` or `-1`), `steerPort`, `steerPolarity` (`1` or `-1`), `stockTireDiameterMm`, `driveGearRatio`, `motorMaxRpm`, `defaultSteeringClampRatio`, and `defaultBrakeIntensity`.
+### Requirement: Built-in LEGO vehicle presets
+The system SHALL provide a read-only catalog of official LEGO vehicle presets, each specifying display name, hub type, drive and steering motor port and direction assignments, stock tire diameter, drive gear ratio, motor maximum RPM, default steering limit, and default braking intensity.
 
-#### Scenario: Catalog returns immutable official entries
-- **WHEN** `listVehicleProfiles()` is called
-- **THEN** it returns a non-empty read-only array of official LEGO vehicle profiles with every required hardware and tuning field populated
+#### Scenario: Catalog provides complete official vehicle presets
+- **WHEN** the vehicle catalog is queried
+- **THEN** it returns a non-empty read-only list of official LEGO vehicle presets with all hardware layout and default driving parameters populated
 
-### Requirement: Baseline 42124 Off-Road Buggy profile
-The catalog SHALL include set `"42124"` (`"Off-Road Buggy"`) configured for `TechnicHub 88012` with `drivePort: 0x00`, `drivePolarity: -1`, `steerPort: 0x01`, `steerPolarity: 1`, `imuYawAxis: 0`, `imuYawPolarity: -1`, `stockTireDiameterMm: 75.1`, `driveGearRatio: 28 / 36`, `motorMaxRpm: 250`, `defaultSteeringClampRatio: 0.75`, and `defaultBrakeIntensity: 0.6`.
+### Requirement: Default 42124 Off-Road Buggy preset
+The catalog SHALL include the stock LEGO Technic `42124` Off-Road Buggy preset configured for the 4-port Technic Hub with its Port A drive motor, Port B steering motor, orientation sensor alignment, `75.1 mm` stock tire diameter, `28:36` gear ratio, `250 RPM` motor rating, `75%` default steering limit, and `60%` default braking intensity.
 
-#### Scenario: Explicit lookup for 42124 returns exact hardware baseline
-- **WHEN** `getVehicleProfile("42124")` is called
-- **THEN** it returns the `"42124"` Off-Road Buggy profile with Port A CCW drive (`0x00`, `-1`), Port B steer (`0x01`, `1`), `imuYawAxis: 0`, `imuYawPolarity: -1`, `75.1` mm tire diameter (`69909`), `28 / 36` drive gear ratio (`32498` -> `65413`), `250` max RPM, `0.75` steering clamp, and `0.6` brake intensity
+#### Scenario: Looking up 42124 returns stock hardware baseline
+- **WHEN** the `42124` Off-Road Buggy preset is selected
+- **THEN** it supplies the Port A drive and Port B steering layout, `75.1 mm` tire diameter, `28:36` gear ratio, `250 RPM` max motor speed, `75%` steering limit, and `60%` braking intensity
 
-### Requirement: Default vehicle profile fallback
-When `getVehicleProfile()` is called with no `legoSetId` or an unknown `legoSetId`, the system SHALL return the `"42124"` Off-Road Buggy profile.
+### Requirement: Fallback to default vehicle preset
+When no LEGO vehicle preset is specified or an unrecognized set number is requested, the system SHALL default to the `42124` Off-Road Buggy preset.
 
-#### Scenario: Unknown or omitted legoSetId falls back to 42124
-- **WHEN** `getVehicleProfile()` or `getVehicleProfile("99999")` is called
-- **THEN** the system returns the `"42124"` Off-Road Buggy profile
+#### Scenario: Unknown or omitted set falls back to 42124
+- **WHEN** a hub connects with no vehicle preset selected or with an unknown set identifier
+- **THEN** the system selects the `42124` Off-Road Buggy preset

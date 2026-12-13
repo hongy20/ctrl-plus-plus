@@ -56,6 +56,26 @@ src/
 5. **Throttled Telemetry Display Updates**
    - *Decision*: Throttle UI re-renders for fast-changing numeric displays (speed `m/s` at 200 ms, Hub temperature at 2000 ms, always flushing `0` immediately on stop) while passing state changes immediately.
 
+## Constants & Platform API Details
+
+- **Cockpit & Lifecycle Constants (`src/core/constants.ts` / `src/lifecycle/mobile-guards.ts`):**
+  - `BRAKE_TAP_MAX_MS = 250`
+  - `BRAKE_TAP_STEP_RATIO = 0.2`
+  - `TILT_DEADZONE_DEG = 5`
+  - `TILT_MAX_DEG = 30`
+  - `LIFECYCLE_STOP_TIMEOUT_MS = 1500` (`3 * GATT_WRITE_TIMEOUT_MS`)
+- **Browser & Lifecycle Fail-Safe Contracts (`src/lifecycle/mobile-guards.ts`, `src/App.tsx`):**
+  - Screen Wake Lock requests `navigator.wakeLock.request('screen')` while `document.visibilityState === 'visible'`, re-acquires on returning to `'visible'`, releases on unmount, and ignores unsupported/denied requests.
+  - `visibilitychange` (`'hidden'`) calls `session.drive.emergencyStop()` when in `READY`, `DRIVING`, or `CALIBRATING` without `disconnect()`, skipping `DISCONNECTED`, `CONNECTING`, and `EMERGENCY_STOP`.
+  - `pagehide` shares one single in-flight stop operation and `LIFECYCLE_STOP_TIMEOUT_MS` deadline (reusing any in-flight `visibilitychange` stop and deduplicating repeated `pagehide` events) before calling `session.hub.disconnect()`.
+  - Global banners check `navigator.bluetooth` availability (disabling Connect when absent), `LOW_BATTERY_CUTOFF_PCT` (`10`), and `driver.hasUnexpectedDisconnect()`.
+- **Session & Component Integration Contracts:**
+  - `TopBar`: displays active hub nickname (or app title), `ledColor` swatch, driver state badge, Battery `%` (warning below `LOW_BATTERY_WARNING_PCT = 20`), Hub Temp in `°C` (`raw / 10`), and `E-STOP` / `Resume` (`Resume` disabled unless connected and `>= LOW_BATTERY_CUTOFF_PCT`).
+  - `DriveTab`: multi-touch `TouchPad` (`pointerId` capture), `Cruise Hold`, `Tilt` mode (`DeviceOrientationEvent.requestPermission()`, `screen.orientation.angle`, Re-Center Tilt), and latest-token Tap-vs-Hold Brake gate (`brake(undefined, nextTargetMps)` on tap; full `brake()` on hold; Touch requires fresh pointer interaction and Tilt requires fresh post-completion/post-recovery deadzone sample before regaining throttle; `EMERGENCY_STOP` recovery clears canceled gate once Brake is released). Leaving `DriveTab` cancels queued steering and calls `setSteering(0)` if non-zero (even with Cruise Hold ON), and cancels queued throttle + calls `brake()` when Touch throttle is active with Cruise Hold OFF or Tilt mode is active.
+  - `ConnectTab`: BLE pairing, inline nickname edit, 10-color `HUB_LED_COLORS` picker calling `session.hub.setLed(color)` (persisting `ledColor` + volatile command), "Tweak / Calibrate" CTA to `CalibrateTab`, Remembered Hubs (`Reset Calibration`, `Forget`).
+  - `CalibrateTab`: vehicle preset selector, `Auto-Calibrate Steering`, 1m Speed Calibration (`Start Run`, `Save Measured` / `SpeedCalRuler`, `Cancel Run` while calibrating), validated `tireDiameterMm`, `steeringClampRatio`, and `defaultBrakeIntensity`.
+  - `DebugTab`: Forward/Reverse presets, `canSteer`-gated steering slider, Brake, live encoder telemetry, Hub Properties (`0x01..0x0D`) & Attached I/O (`0x04`) tables, `session.debugLog` toggle/JSON trace export; leaving `DebugTab` cancels pending commands and calls `brake()` + `setSteering(0)` (when steering is ready) keeping BLE connected.
+
 ## Risks / Trade-offs
 
 - **iOS/Safari `DeviceOrientationEvent.requestPermission()`** → Triggered synchronously inside the Tilt button click handler before enabling the listener; non-iOS browsers skip cleanly.
