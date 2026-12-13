@@ -1,0 +1,106 @@
+/* Monochrome e-ink friendly styles for 6-inch screens (KOReader / EPUB3) */
+
+body {
+  color: #000;
+  font-family: serif;
+  line-height: 1.45;
+  margin: 0.5em 0.6em;
+  overflow-wrap: break-word;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  color: #000;
+  font-family: sans-serif;
+  line-height: 1.25;
+  page-break-after: avoid;
+  break-after: avoid;
+}
+
+h1 {
+  font-size: 1.55em;
+  margin: 1.2em 0 0.7em;
+  padding: 0.45em 0;
+  border-top: 2px solid #000;
+  border-bottom: 2px solid #000;
+}
+
+h2 {
+  font-size: 1.28em;
+  margin: 1.1em 0 0.5em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid #000;
+}
+
+h3 {
+  font-size: 1.08em;
+  margin: 0.95em 0 0.35em;
+}
+
+h4 {
+  font-size: 1em;
+  margin: 0.7em 0 0.25em;
+}
+
+p {
+  margin: 0.45em 0;
+}
+
+ul,
+ol {
+  margin: 0.4em 0 0.6em;
+  padding-left: 1.25em;
+}
+
+li {
+  margin: 0.25em 0;
+}
+
+code,
+pre {
+  font-family: monospace;
+  font-size: 0.9em;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+pre {
+  white-space: pre-wrap;
+  border: 1px solid #000;
+  padding: 0.5em 0.65em;
+  margin: 0.6em 0;
+}
+
+a {
+  color: #000;
+  text-decoration: underline;
+}
+
+.proposed-notice {
+  border: 1px solid #000;
+  border-left: 4px solid #000;
+  padding: 0.55em 0.75em;
+  margin: 0.6em 0 0.9em;
+  font-family: sans-serif;
+  font-size: 0.92em;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+.delta-badge {
+  display: inline-block;
+  border: 1px solid #000;
+  padding: 0.05em 0.35em;
+  font-family: sans-serif;
+  font-size: 0.85em;
+  font-weight: bold;
+  letter-spacing: 0.02em;
+}
+
+blockquote {
+  border-left: 3px solid #000;
+  margin: 0.6em 0;
+  padding: 0.2em 0 0.2em 0.75em;
+}

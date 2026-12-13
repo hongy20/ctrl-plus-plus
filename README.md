@@ -24,3 +24,20 @@ The official **LEGO Control+** and **Powered Up** apps for remote-controlled veh
 This project adopts **AI-Native Spec-Driven Development (SDD)**. Instead of writing code manually or relying on unstructured "vibe coding" prompts, **specifications are treated as the primary artifact and single source of truth**. Every feature begins by defining clear system boundaries, state machines, and behavioral requirements in plain language; autonomous AI agents then take over to plan, write tests, implement, review, and verify the code against those specs.
 
 *In short, the goal is to build and evolve this entire project through specifications alone—without writing or editing a single line of source code by hand.*
+
+## 📖 Reading Specifications on Kindle (KOReader OPDS)
+
+Every documentation update on `main` automatically compiles the repository's OpenSpec files into a reflowable EPUB3 and publishes it via a static OPDS catalog on GitHub Pages—no Kindle scripts or third-party cloud storage needed:
+
+- **OPDS Catalog URL:** `https://hongy20.github.io/ctrl-plus-plus/opds/catalog.xml`
+- **Structure:**
+  - **Part I — Current Behavior:** Shipped behavior and system rules currently active on `main`.
+  - **Part II — Proposed Changes (Not Yet Built):** Active unarchived proposals clearly marked `[PROPOSED]` with task progress and links back to Part I.
+
+### Adding the Catalog in KOReader
+1. Connect your Kindle to Wi-Fi and open **KOReader**.
+2. Open the top menu → **Search** (magnifying glass) → **OPDS catalog**.
+3. Tap **+** to add a catalog, name it **Ctrl++ Specs**, and enter:
+   `https://hongy20.github.io/ctrl-plus-plus/opds/catalog.xml`
+4. Open **Ctrl++ Specs** and download **Ctrl++ Specifications** (`EPUB`). Re-open the catalog anytime to check the latest commit date/SHA and pull an updated copy.
+

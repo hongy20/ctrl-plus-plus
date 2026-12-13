@@ -1,0 +1,13 @@
+[
+  { "id": "lwp-transport", "title": "Bluetooth Hub Connection" },
+  { "id": "vehicle-catalog", "title": "Vehicle Presets" },
+  { "id": "hub-profiles", "title": "Remembered Hub Profiles" },
+  { "id": "hub-imu-telemetry", "title": "Heading Telemetry" },
+  { "id": "vehicle-calibration", "title": "Steering & Speed Calibration" },
+  { "id": "vehicle-driver", "title": "Driving, Braking & Safety" },
+  { "id": "drive-stall-detection", "title": "Drive Stall Protection" },
+  { "id": "vehicle-session", "title": "Session Controls & Logging" },
+  { "id": "bench-test-ui", "title": "Hardware Bench Workspace" },
+  { "id": "calibration-ui-controls", "title": "Calibration Distance Ruler" },
+  { "id": "quality-gates", "title": "Quality Gates & Delivery" }
+]

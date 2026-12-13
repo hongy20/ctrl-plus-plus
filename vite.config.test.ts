@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createViteConfig,
   DEFAULT_BASE_PATH,
+  OPDS_NAVIGATE_FALLBACK_DENYLIST,
   PR_PREVIEW_NAVIGATE_FALLBACK_DENYLIST,
 } from './vite.config.ts';
 
@@ -37,6 +38,16 @@ describe('createViteConfig', () => {
 
     expect(pattern.test('/ctrl-plus-plus/pr-preview/pr-34/')).toBe(true);
     expect(pattern.test('/ctrl-plus-plus/pr-preview/pr-34/index.html')).toBe(true);
+    expect(pattern.test('/ctrl-plus-plus/')).toBe(false);
+    expect(pattern.test('/ctrl-plus-plus/index.html')).toBe(false);
+  });
+
+  it('excludes opds paths from production service worker navigateFallbackDenylist', () => {
+    const [pattern] = OPDS_NAVIGATE_FALLBACK_DENYLIST;
+
+    expect(pattern.test('/ctrl-plus-plus/opds/')).toBe(true);
+    expect(pattern.test('/ctrl-plus-plus/opds/catalog.xml')).toBe(true);
+    expect(pattern.test('/ctrl-plus-plus/opds/ctrl-plus-plus-specs.epub')).toBe(true);
     expect(pattern.test('/ctrl-plus-plus/')).toBe(false);
     expect(pattern.test('/ctrl-plus-plus/index.html')).toBe(false);
   });
