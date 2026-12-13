@@ -259,6 +259,32 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
     expect(onDisconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps Bluetooth connected and continues draining queue when an ordinary write fails without timing out', async () => {
+    let callIdx = 0;
+    const { gatt } = createFakeBluetooth({
+      writeImpl: async () => {
+        callIdx += 1;
+        if (callIdx === 1) {
+          throw new Error('Transient ordinary GATT write error');
+        }
+      },
+    });
+
+    const adapter = new WebBleHubAdapter();
+    await adapter.connect();
+    const onDisconnect = vi.fn();
+    adapter.onDisconnect(onDisconnect);
+
+    const first = adapter.send(encodeStartSpeed(0x00, 30));
+    const second = adapter.send(encodeSetHubLed('green'));
+
+    await expect(first).rejects.toThrow('Transient ordinary GATT write error');
+    await expect(second).resolves.toBeUndefined();
+    expect(gatt.disconnect).not.toHaveBeenCalled();
+    expect(adapter.isConnected()).toBe(true);
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
   it('handles unexpected gattserverdisconnected events', async () => {
     const { device } = createFakeBluetooth();
     const adapter = new WebBleHubAdapter();

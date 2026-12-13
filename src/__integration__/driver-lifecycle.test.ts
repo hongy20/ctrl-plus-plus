@@ -132,10 +132,13 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
 
     adapter.emitMessage(encodePosPacket(0x01, 100));
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
-    await steerCal;
+    const steerResult = await steerCal;
 
     expect(session.drive.isSteeringReady()).toBe(true);
-    expect(session.hub.getProfile()?.calibration.centerPos).toBe(0);
+    expect(steerResult.leftLimit).toBe(-100);
+    expect(steerResult.rightLimit).toBe(100);
+    expect(steerResult.finalCenterPos).toBe(0);
+    expect(session.hub.getProfile()?.calibration).toEqual({ kCal: 1.0 });
 
     // Drive & steer, then partial brake, then full brake
     await session.drive.setSpeed(1.0);
@@ -462,17 +465,16 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await connectWithBattery(session, adapter, 85);
 
     expect(session.getState()).toBe('READY');
+    expect(session.drive.isSteeringReady()).toBe(false);
     const loadedProfile = session.hub.getProfile();
     expect(loadedProfile?.name).toBe('Legacy Fox');
     expect(loadedProfile?.ledColor).toBe('red');
     expect('steeringClampRatio' in (loadedProfile ?? {})).toBe(false);
     expect('defaultBrakeIntensity' in (loadedProfile ?? {})).toBe(false);
-    expect(loadedProfile?.calibration).toEqual({
-      leftLimit: -85,
-      rightLimit: 85,
-      centerPos: 0,
-      kCal: 1.08,
-    });
+    expect(loadedProfile?.calibration).toEqual({ kCal: 1.08 });
+    expect('leftLimit' in (loadedProfile?.calibration ?? {})).toBe(false);
+    expect('rightLimit' in (loadedProfile?.calibration ?? {})).toBe(false);
+    expect('centerPos' in (loadedProfile?.calibration ?? {})).toBe(false);
 
     const ledPacket = adapter.sentPackets.find(
       (p) => p[2] === 0x81 && p[3] === 0x32 && p[5] === 0x51,
@@ -549,12 +551,9 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(calResult.mode).toBe('homing-fallback');
     expect(calResult.rawCenterPos).toBe(4);
     expect(calResult.finalCenterPos).toBe(4);
-    expect(calResult.profile.calibration).toEqual({
-      leftLimit: -33,
-      rightLimit: 40,
-      centerPos: 4,
-      kCal: 1.0,
-    });
+    expect(calResult.leftLimit).toBe(-33);
+    expect(calResult.rightLimit).toBe(40);
+    expect(session.hub.getProfile()?.calibration).toEqual({ kCal: 1.0 });
 
     // Runtime steering uses 100% of calibrated stops [-33, 40] and endState = 127 (BRAKE)
     adapter.clearSentPackets();
@@ -1063,5 +1062,91 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51,
     );
     expect(speedPowerPkts.map((p) => p[7])).toEqual([127, 0]);
+  });
+
+  it('keeps completed session steering across tire diameter changes, aborts in-flight steering trim, and strips legacy steering fields', async () => {
+    globalThis.localStorage.setItem(
+      'ctrlpp:hub:hub-e2e-scope',
+      JSON.stringify({
+        hubId: 'hub-e2e-scope',
+        name: 'Scope Buggy',
+        legoSetId: '42124',
+        ledColor: 'green',
+        tireDiameterMm: 75.1,
+        steeringClampRatio: 0.75,
+        defaultBrakeIntensity: 0.6,
+        calibration: { leftLimit: 200, rightLimit: -50, centerPos: 999, kCal: 1.12 },
+        lastConnectedAt: 5000,
+      }),
+    );
+
+    const adapter = new MockHubAdapter('hub-e2e-scope', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 90);
+
+    // Legacy malformed steering & tuning fields stripped while kCal preserved; steering still unready
+    expect(session.hub.getProfile()?.calibration).toEqual({ kCal: 1.12 });
+    expect(session.drive.isSteeringReady()).toBe(false);
+    const persistedRaw = JSON.parse(
+      globalThis.localStorage.getItem('ctrlpp:hub:hub-e2e-scope') ?? '{}',
+    ) as { calibration?: Record<string, unknown> };
+    expect(persistedRaw.calibration).toEqual({ kCal: 1.12 });
+
+    // Complete steering calibration (session-only) and speed run
+    const steerCal = session.calibration.runSteering();
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, -90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await steerCal;
+    expect(session.drive.isSteeringReady()).toBe(true);
+
+    const targetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
+    const speedRun = session.calibration.startSpeed();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, -targetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await speedRun;
+    expect(session.calibration.isSpeedRunCompleted()).toBe(true);
+
+    // Changing tireDiameterMm resets kCal and invalidates pending speed run, while keeping session steering ready
+    await session.hub.updateParameters('hub-e2e-scope', { tireDiameterMm: 81.6 });
+    expect(session.hub.getProfile()?.calibration).toEqual({ kCal: 1.0 });
+    expect(session.drive.isSteeringReady()).toBe(true);
+    expect(session.calibration.isSpeedRunCompleted()).toBe(false);
+    await expect(session.calibration.saveSpeed(1.0)).rejects.toThrow(/READY/);
+    await expect(session.drive.setSteering(0.5)).resolves.toBeUndefined();
+
+    // Changing tireDiameterMm during an in-flight steering calibration aborts the stale trim run
+    const inFlightSteer = session.calibration.runSteering();
+    const abortAssert = expect(inFlightSteer).rejects.toThrow(/invalidated|aborted/i);
+    await flushMicrotasks();
+    expect(session.getState()).toBe('CALIBRATING');
+    await session.hub.updateParameters('hub-e2e-scope', { tireDiameterMm: 75.1 });
+    await abortAssert;
+    expect(session.getState()).toBe('READY');
+    expect(session.drive.isSteeringReady()).toBe(false);
+
+    // Re-calibrate, disconnect, and reconnect: session starts uncalibrated without persisted steering limits
+    const recal = session.calibration.runSteering();
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, -90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await recal;
+    expect(session.drive.isSteeringReady()).toBe(true);
+
+    await session.hub.disconnect();
+    await connectWithBattery(session, adapter, 90);
+    expect(session.drive.isSteeringReady()).toBe(false);
+    expect(session.calibration.getLastSteeringCalibrationResult()).toBeNull();
+    await expect(session.drive.setSteering(0.2)).rejects.toThrow(/not calibrated/i);
   });
 });

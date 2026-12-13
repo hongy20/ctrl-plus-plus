@@ -52,13 +52,16 @@ export interface VehicleProfile {
 }
 
 export interface HubCalibration {
-  leftLimit: number | null;
-  rightLimit: number | null;
-  centerPos: number | null;
   kCal: number;
 }
 
 export type HubCalibrationPatch = Partial<HubCalibration>;
+
+export interface SteeringCalibrationLimits {
+  leftLimit: number;
+  rightLimit: number;
+  centerPos: number;
+}
 
 export interface HubProfile {
   hubId: string;
@@ -90,7 +93,8 @@ export interface ImuOrientationTelemetry {
 }
 
 export interface SteeringCalibrationResult {
-  profile: HubProfile;
+  leftLimit: number;
+  rightLimit: number;
   mode: SteeringCalibrationMode;
   rawCenterPos: number;
   finalCenterPos: number;

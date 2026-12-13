@@ -67,7 +67,7 @@ Each outbound command SHALL have up to `500 ms` to finish sending. While Driving
 - **THEN** each emergency stop command still gets the full `500 ms` to finish sending instead of being cut down to zero remaining watchdog time
 
 ### Requirement: Link-loss disconnect and hub motor cutoff
-If any command times out—or if an emergency stop command fails to send—the system SHALL cancel queued commands and disconnect Bluetooth immediately. Compatible LEGO hubs have a built-in safety feature that automatically stops all motors when the Bluetooth connection is lost—immediately if the disconnect reaches the hub, or after the Bluetooth link-loss timeout expires (a duration set by the device and hub, not configurable by the app) if the wireless link drops unexpectedly.
+If any command times out or an emergency stop command fails to send, the system SHALL cancel queued commands and disconnect Bluetooth immediately; non-timeout failures on ordinary commands SHALL reject only that command while keeping Bluetooth connected. Compatible LEGO hubs automatically stop all motors when Bluetooth disconnects—immediately if the disconnect reaches the hub, or after the hub's non-configurable link-loss timeout if the wireless link drops unexpectedly.
 
 #### Scenario: Command exceeding the 500 ms send timeout disconnects immediately
 - **WHEN** any outbound command (ordinary or emergency stop) fails to finish sending within its `500 ms` send timeout while connected

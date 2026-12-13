@@ -29,6 +29,7 @@ import {
   type HubProfile,
   type ImuOrientationTelemetry,
   type MotorTelemetry,
+  type SteeringCalibrationLimits,
   type SteeringCalibrationResult,
   type VehicleProfile,
 } from '../core/contracts.ts';
@@ -88,7 +89,7 @@ export class VehicleDriver {
   private state: DriverState = 'DISCONNECTED';
   private hubProfile: HubProfile | null = null;
   private vehicleProfile: VehicleProfile = getVehicleProfile(DEFAULT_LEGO_SET_ID);
-  private steeringReady = false;
+  private sessionSteering: SteeringCalibrationLimits | null = null;
   private lastSteeringCalResult: SteeringCalibrationResult | null = null;
   private activeCalibrationRunId = 0;
   private subscribedImuPort: number | null = null;
@@ -128,20 +129,11 @@ export class VehicleDriver {
   }
 
   isSteeringReady(): boolean {
-    return this.steeringReady;
+    return this.sessionSteering !== null;
   }
 
   getLastSteeringCalibrationResult(): SteeringCalibrationResult | null {
-    if (!this.lastSteeringCalResult) {
-      return null;
-    }
-    return {
-      ...this.lastSteeringCalResult,
-      profile: {
-        ...this.lastSteeringCalResult.profile,
-        calibration: { ...this.lastSteeringCalResult.profile.calibration },
-      },
-    };
+    return this.lastSteeringCalResult ? { ...this.lastSteeringCalResult } : null;
   }
 
   isBlocked(): boolean {
@@ -261,24 +253,25 @@ export class VehicleDriver {
     if (!this.hubProfile) {
       return;
     }
+    const prevLegoSetId = this.hubProfile.legoSetId;
     const found = listRememberedHubs().find((h) => h.hubId === this.hubProfile?.hubId);
-    if (found) {
-      this.hubProfile = found;
-      this.vehicleProfile = getVehicleProfile(found.legoSetId);
-      this.telemetry.setImuConfig(
-        this.vehicleProfile.imuYawAxis,
-        this.vehicleProfile.imuYawPolarity,
-      );
-      if (
-        found.calibration.leftLimit === null ||
-        found.calibration.rightLimit === null ||
-        found.calibration.centerPos === null
-      ) {
-        this.steeringReady = false;
-        this.lastSteeringCalResult = null;
-      }
+    if (!found) {
+      this.sessionSteering = null;
+      this.lastSteeringCalResult = null;
       this.notify();
+      return;
     }
+    this.hubProfile = found;
+    this.vehicleProfile = getVehicleProfile(found.legoSetId);
+    this.telemetry.setImuConfig(
+      this.vehicleProfile.imuYawAxis,
+      this.vehicleProfile.imuYawPolarity,
+    );
+    if (found.legoSetId !== prevLegoSetId) {
+      this.sessionSteering = null;
+      this.lastSteeringCalResult = null;
+    }
+    this.notify();
   }
 
   async connect(): Promise<void> {
@@ -292,7 +285,7 @@ export class VehicleDriver {
     this.unexpectedDisconnect = false;
     this.lowBatteryCutoff = false;
     this.blocked = false;
-    this.steeringReady = false;
+    this.sessionSteering = null;
     this.lastSteeringCalResult = null;
     this.subscribedImuPort = null;
     this.emergencyStopPending = false;
@@ -373,7 +366,7 @@ export class VehicleDriver {
       this.driveStall.reset();
       this.telemetry.reset();
       this.hubProfile = null;
-      this.steeringReady = false;
+      this.sessionSteering = null;
       this.lastSteeringCalResult = null;
       this.subscribedImuPort = null;
       this.lowBatteryCutoff = false;
@@ -425,7 +418,7 @@ export class VehicleDriver {
       this.driveStall.reset();
       this.telemetry.reset();
       this.hubProfile = null;
-      this.steeringReady = false;
+      this.sessionSteering = null;
       this.lastSteeringCalResult = null;
       this.subscribedImuPort = null;
       this.lowBatteryCutoff = false;
@@ -490,14 +483,8 @@ export class VehicleDriver {
       throw new Error('angleNorm must be a finite number.');
     }
 
-    const cal = this.hubProfile?.calibration;
-    if (
-      !this.steeringReady ||
-      !cal ||
-      cal.leftLimit === null ||
-      cal.rightLimit === null ||
-      cal.centerPos === null
-    ) {
+    const cal = this.sessionSteering;
+    if (!cal) {
       throw new Error('Steering is not calibrated and ready for this session.');
     }
 
@@ -582,7 +569,7 @@ export class VehicleDriver {
     const runId = ++this.activeCalibrationRunId;
     this.driveStall.reset();
     this.transitionState('CALIBRATING');
-    this.steeringReady = false;
+    this.sessionSteering = null;
     this.lastSteeringCalResult = null;
     this.notify();
     this.startWatchdog(this.vehicleProfile.steerPort);
@@ -628,9 +615,8 @@ export class VehicleDriver {
             throw new Error('Steering calibration aborted before save completed.');
           }
         },
-        onCommitted: (profile) => {
-          this.hubProfile = profile;
-          this.steeringReady = true;
+        onCommitted: (limits) => {
+          this.sessionSteering = limits;
         },
       });
       if (this.activeCalibrationRunId !== runId) {
@@ -672,8 +658,8 @@ export class VehicleDriver {
     }
 
     const activeHub = this.hubProfile;
-    const centerPos = activeHub.calibration.centerPos;
-    if (!this.steeringReady || centerPos === null) {
+    const centerPos = this.sessionSteering?.centerPos ?? null;
+    if (centerPos === null) {
       throw new Error('Run steering calibration before starting 1m speed calibration.');
     }
 
@@ -910,14 +896,16 @@ export class VehicleDriver {
 
   private attachEpochListener(hubId: string): void {
     this.unsubEpoch?.();
-    this.unsubEpoch = onHubCalibrationEpochChange((changedHubId) => {
+    this.unsubEpoch = onHubCalibrationEpochChange((changedHubId, _epoch, scope) => {
       if (changedHubId !== hubId) {
         return;
       }
       const wasCalibrating = this.state === 'CALIBRATING';
       this.activeCalibrationRunId += 1;
-      this.steeringReady = false;
-      this.lastSteeringCalResult = null;
+      if (scope === 'full') {
+        this.sessionSteering = null;
+        this.lastSteeringCalResult = null;
+      }
       this.speedCal.abort('Calibration invalidated by profile reset or change.');
       this.abortRegistry.abortAll();
 
@@ -1079,7 +1067,7 @@ export class VehicleDriver {
     this.detachAllListeners();
     this.telemetry.reset();
     this.hubProfile = null;
-    this.steeringReady = false;
+    this.sessionSteering = null;
     this.lastSteeringCalResult = null;
     this.subscribedImuPort = null;
     this.lowBatteryCutoff = false;

@@ -27,12 +27,14 @@ import type {
   HubProfile,
   MotorPolarity,
   MotorTelemetry,
+  SteeringCalibrationLimits,
   SteeringCalibrationResult,
 } from '../core/contracts.ts';
 import {
   commitHubCalibration,
   getHubCalibrationEpoch,
   onHubCalibrationEpochChange,
+  verifyHubCalibrationCommit,
 } from '../core/storage.ts';
 import {
   encodeGoToAbsolutePosition,
@@ -360,7 +362,7 @@ export interface SteeringCalibrationContext {
   registerAbort: (cleanup: () => void) => () => void;
   onPhaseChange?: (phase: 'homing' | 'roll-trim') => void;
   beforeCommit?: () => void;
-  onCommitted: (profile: HubProfile) => void;
+  onCommitted: (limits: SteeringCalibrationLimits) => void;
 }
 
 export interface SpeedCalibrationContext {
@@ -667,15 +669,18 @@ export async function runSteeringCalibrationFlow(
         throw abortReason;
       }
 
-      const profile = await commitHubCalibration(
-        ctx.hubId,
-        expectedEpoch,
-        { leftLimit, rightLimit, centerPos: rawCenterPos },
-        ctx.onCommitted,
-        ctx.beforeCommit,
-      );
+      const limits: SteeringCalibrationLimits = {
+        leftLimit,
+        rightLimit,
+        centerPos: rawCenterPos,
+      };
+      await verifyHubCalibrationCommit(ctx.hubId, expectedEpoch, () => {
+        ctx.beforeCommit?.();
+        ctx.onCommitted(limits);
+      });
       return {
-        profile,
+        leftLimit,
+        rightLimit,
         mode: 'homing-fallback',
         rawCenterPos,
         finalCenterPos: rawCenterPos,
@@ -854,15 +859,18 @@ export async function runSteeringCalibrationFlow(
       throw abortReason;
     }
 
-    const profile = await commitHubCalibration(
-      ctx.hubId,
-      expectedEpoch,
-      { leftLimit, rightLimit, centerPos: finalCenterPos },
-      ctx.onCommitted,
-      ctx.beforeCommit,
-    );
+    const limits: SteeringCalibrationLimits = {
+      leftLimit,
+      rightLimit,
+      centerPos: finalCenterPos,
+    };
+    await verifyHubCalibrationCommit(ctx.hubId, expectedEpoch, () => {
+      ctx.beforeCommit?.();
+      ctx.onCommitted(limits);
+    });
     return {
-      profile,
+      leftLimit,
+      rightLimit,
       mode: 'imu-roll',
       rawCenterPos,
       finalCenterPos,

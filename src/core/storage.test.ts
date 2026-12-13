@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { HUB_LED_COLORS, type HubLedColor } from './contracts.ts';
 import {
+  type CalibrationEpochScope,
   commitHubCalibration,
   forgetHub,
   getHubCalibrationEpoch,
@@ -10,6 +11,7 @@ import {
   resetHubCalibration,
   saveHubCalibration,
   updateHubParameters,
+  verifyHubCalibrationCommit,
   withHubLock,
 } from './storage.ts';
 
@@ -58,31 +60,21 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(seeded.name).toBe('Buggy Hub');
     expect(HUB_LED_COLORS).toContain(seeded.ledColor);
     expect(seeded.tireDiameterMm).toBe(75.1);
-    expect(seeded.calibration).toEqual({
-      leftLimit: null,
-      rightLimit: null,
-      centerPos: null,
-      kCal: 1.0,
-    });
+    expect(seeded.calibration).toEqual({ kCal: 1.0 });
 
     await updateHubParameters('hub-1', {
       name: 'My Buggy',
       ledColor: 'light-blue',
       tireDiameterMm: 80,
     });
-    await saveHubCalibration('hub-1', { leftLimit: -90, rightLimit: 90, centerPos: 0, kCal: 1.05 });
+    await saveHubCalibration('hub-1', { kCal: 1.05 });
 
     vi.spyOn(Date, 'now').mockReturnValue(seeded.lastConnectedAt + 5000);
     const reconnected = await getOrCreateHubProfile('hub-1', 'Technic Hub');
     expect(reconnected.name).toBe('My Buggy');
     expect(reconnected.ledColor).toBe('light-blue');
     expect(reconnected.tireDiameterMm).toBe(80);
-    expect(reconnected.calibration).toEqual({
-      leftLimit: -90,
-      rightLimit: 90,
-      centerPos: 0,
-      kCal: 1.05,
-    });
+    expect(reconnected.calibration).toEqual({ kCal: 1.05 });
     expect(reconnected.lastConnectedAt).toBe(seeded.lastConnectedAt + 5000);
   });
 
@@ -123,42 +115,33 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(listRememberedHubs().some((h) => h.hubId === 'hub-mem')).toBe(false);
   });
 
-  it('validates and merges calibration patches and enforces epoch checks', async () => {
+  it('validates speed calibration patches and enforces epoch checks and atomic steering verification', async () => {
     await getOrCreateHubProfile('hub-1', 'Hub 1');
 
     const withSpeed = await saveHubCalibration('hub-1', { kCal: 1.05 });
-    expect(withSpeed.calibration).toEqual({
-      leftLimit: null,
-      rightLimit: null,
-      centerPos: null,
-      kCal: 1.05,
-    });
+    expect(withSpeed.calibration).toEqual({ kCal: 1.05 });
 
-    const withSteer = await saveHubCalibration('hub-1', {
-      leftLimit: -90,
-      rightLimit: 90,
-      centerPos: 0,
-    });
-    const merged = await saveHubCalibration('hub-1', { kCal: 1.08 });
-    expect(withSteer.calibration.leftLimit).toBe(-90);
-    expect(merged.calibration).toEqual({
-      leftLimit: -90,
-      rightLimit: 90,
-      centerPos: 0,
-      kCal: 1.08,
-    });
+    const updatedSpeed = await saveHubCalibration('hub-1', { kCal: 1.08 });
+    expect(updatedSpeed.calibration).toEqual({ kCal: 1.08 });
 
     await expect(saveHubCalibration('hub-1', { kCal: Infinity })).rejects.toThrow();
     await expect(saveHubCalibration('hub-1', { kCal: NaN })).rejects.toThrow();
     await expect(saveHubCalibration('hub-1', { kCal: 0 })).rejects.toThrow();
-    await expect(
-      saveHubCalibration('hub-1', { leftLimit: -90, rightLimit: 90, centerPos: 500 }),
-    ).rejects.toThrow();
-    await expect(saveHubCalibration('hub-1', { leftLimit: 100 })).rejects.toThrow();
     await expect(saveHubCalibration('missing-hub', { kCal: 1.0 })).rejects.toThrow(/not found/i);
 
     const currentEpoch = getHubCalibrationEpoch('hub-1');
     await expect(saveHubCalibration('hub-1', { kCal: 1.2 }, 'stale-epoch')).rejects.toThrow(/epoch/i);
+
+    const verifiedSpy = vi.fn();
+    await verifyHubCalibrationCommit('hub-1', currentEpoch, verifiedSpy);
+    expect(verifiedSpy).toHaveBeenCalledTimes(1);
+    await expect(verifyHubCalibrationCommit('hub-1', 'stale-epoch', verifiedSpy)).rejects.toThrow(
+      /epoch/i,
+    );
+    await expect(verifyHubCalibrationCommit('missing-hub', currentEpoch, verifiedSpy)).rejects.toThrow(
+      /not found/i,
+    );
+    expect(verifiedSpy).toHaveBeenCalledTimes(1);
 
     let committedName = '';
     const committed = await commitHubCalibration('hub-1', currentEpoch, { kCal: 1.12 }, (p) => {
@@ -207,9 +190,14 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(committedAfterGuard.calibration.kCal).toBe(1.15);
   });
 
-  it('validates parameter overrides and resets calibration on preset or tire diameter change', async () => {
+  it('validates parameter overrides and rotates scoped epochs on diameter vs preset changes', async () => {
     await getOrCreateHubProfile('hub-1', 'Hub 1');
-    await saveHubCalibration('hub-1', { leftLimit: -80, rightLimit: 80, centerPos: 0, kCal: 1.15 });
+    await saveHubCalibration('hub-1', { kCal: 1.15 });
+
+    const observed: Array<{ hubId: string; scope: CalibrationEpochScope }> = [];
+    const unsubscribe = onHubCalibrationEpochChange((hubId, _epoch, scope) => {
+      observed.push({ hubId, scope });
+    });
 
     const overridden = await updateHubParameters('hub-1', {
       name: 'Desert Racer',
@@ -219,12 +207,8 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(overridden.name).toBe('Desert Racer');
     expect(overridden.ledColor).toBe('cyan');
     expect(overridden.tireDiameterMm).toBe(81.6);
-    expect(overridden.calibration).toEqual({
-      leftLimit: -80,
-      rightLimit: 80,
-      centerPos: 0,
-      kCal: 1.0,
-    });
+    expect(overridden.calibration).toEqual({ kCal: 1.0 });
+    expect(observed).toEqual([{ hubId: 'hub-1', scope: 'speed' }]);
 
     await expect(
       saveHubCalibration('hub-1', { kCal: 1.3 }, 'prior-epoch'),
@@ -250,15 +234,15 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     const switched = await updateHubParameters('hub-1', { legoSetId: 'other-set' });
     expect(switched.legoSetId).toBe('other-set');
     expect(switched.tireDiameterMm).toBe(75.1);
-    expect(switched.calibration).toEqual({
-      leftLimit: null,
-      rightLimit: null,
-      centerPos: null,
-      kCal: 1.0,
-    });
+    expect(switched.calibration).toEqual({ kCal: 1.0 });
+    expect(observed).toEqual([
+      { hubId: 'hub-1', scope: 'speed' },
+      { hubId: 'hub-1', scope: 'full' },
+    ]);
+    unsubscribe();
   });
 
-  it('lists hubs newest first, resets calibration keeping identity, and broadcasts epoch rotations', async () => {
+  it('lists hubs newest first, resets calibration keeping identity, and broadcasts scoped epoch rotations', async () => {
     const nowSpy = vi.spyOn(Date, 'now');
     nowSpy.mockReturnValue(1000);
     await getOrCreateHubProfile('hub-old', 'Old Hub');
@@ -271,7 +255,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(hubs.map((h) => h.hubId)).toEqual(['hub-new', 'hub-old']);
 
     await updateHubParameters('hub-new', { name: 'Custom New', ledColor: 'yellow', tireDiameterMm: 90 });
-    await saveHubCalibration('hub-new', { leftLimit: -70, rightLimit: 70, centerPos: 0, kCal: 1.2 });
+    await saveHubCalibration('hub-new', { kCal: 1.2 });
 
     const posted: unknown[] = [];
     const bcHandlers = new Set<(event: MessageEvent) => void>();
@@ -302,9 +286,9 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
       storageListeners.delete(handler);
     });
 
-    const observedEvents: Array<{ hubId: string; epoch: string }> = [];
-    const unsubscribe = onHubCalibrationEpochChange((hubId, epoch) => {
-      observedEvents.push({ hubId, epoch });
+    const observedEvents: Array<{ hubId: string; epoch: string; scope: CalibrationEpochScope }> = [];
+    const unsubscribe = onHubCalibrationEpochChange((hubId, epoch, scope) => {
+      observedEvents.push({ hubId, epoch, scope });
     });
 
     const epochBeforeReset = getHubCalibrationEpoch('hub-new');
@@ -312,12 +296,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(resetProfile.name).toBe('Custom New');
     expect(resetProfile.ledColor).toBe('yellow');
     expect(resetProfile.tireDiameterMm).toBe(75.1);
-    expect(resetProfile.calibration).toEqual({
-      leftLimit: null,
-      rightLimit: null,
-      centerPos: null,
-      kCal: 1.0,
-    });
+    expect(resetProfile.calibration).toEqual({ kCal: 1.0 });
     expect(getHubCalibrationEpoch('hub-new')).not.toBe(epochBeforeReset);
     await expect(saveHubCalibration('hub-new', { kCal: 1.1 }, epochBeforeReset)).rejects.toThrow(
       /epoch/i,
@@ -326,6 +305,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
 
     for (const listener of storageListeners) {
       listener({ key: 'ctrlpp:epoch:hub-remote', newValue: 'epoch-remote' } as StorageEvent);
+      listener({ key: 'ctrlpp:epoch:hub-remote-speed', newValue: 'speed:remote-2' } as StorageEvent);
     }
 
     const epochBeforeForget = getHubCalibrationEpoch('hub-new');
@@ -338,13 +318,21 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     );
 
     expect(posted.length).toBeGreaterThanOrEqual(2);
-    expect(observedEvents.some((e) => e.hubId === 'hub-remote' && e.epoch === 'epoch-remote')).toBe(
-      true,
-    );
+    expect(observedEvents).toContainEqual({
+      hubId: 'hub-remote',
+      epoch: 'epoch-remote',
+      scope: 'full',
+    });
+    expect(observedEvents).toContainEqual({
+      hubId: 'hub-remote-speed',
+      epoch: 'speed:remote-2',
+      scope: 'speed',
+    });
+    expect(observedEvents.some((e) => e.hubId === 'hub-new' && e.scope === 'full')).toBe(true);
     unsubscribe();
   });
 
-  it('migrates legacy integer ledColor 1..10 on read while preserving calibration and rejects out-of-range values', async () => {
+  it('migrates legacy ledColor and strips obsolete tuning and steering calibration fields (even malformed)', async () => {
     mockStorage.setItem(
       'ctrlpp:hub:hub-legacy-red',
       JSON.stringify({
@@ -357,6 +345,18 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
         defaultBrakeIntensity: 0.6,
         calibration: { leftLimit: -85, rightLimit: 85, centerPos: 0, kCal: 1.08 },
         lastConnectedAt: 5000,
+      }),
+    );
+    mockStorage.setItem(
+      'ctrlpp:hub:hub-legacy-malformed-steer',
+      JSON.stringify({
+        hubId: 'hub-legacy-malformed-steer',
+        name: 'Legacy Malformed Steer',
+        legoSetId: '42124',
+        ledColor: 'blue',
+        tireDiameterMm: 75.1,
+        calibration: { leftLimit: 120, rightLimit: -10, centerPos: 500, kCal: 1.04 },
+        lastConnectedAt: 4500,
       }),
     );
     mockStorage.setItem(
@@ -433,6 +433,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     const remembered = listRememberedHubs();
     expect(remembered.map((h) => [h.hubId, h.ledColor])).toEqual([
       ['hub-legacy-red', 'red'],
+      ['hub-legacy-malformed-steer', 'blue'],
       ['hub-legacy-pink', 'pink'],
       ['hub-legacy-white', 'white'],
     ]);
@@ -443,12 +444,11 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(migrated.tireDiameterMm).toBe(75.1);
     expect('steeringClampRatio' in migrated).toBe(false);
     expect('defaultBrakeIntensity' in migrated).toBe(false);
-    expect(migrated.calibration).toEqual({
-      leftLimit: -85,
-      rightLimit: 85,
-      centerPos: 0,
-      kCal: 1.08,
-    });
+    expect(migrated.calibration).toEqual({ kCal: 1.08 });
+    expect('leftLimit' in migrated.calibration).toBe(false);
+    expect('rightLimit' in migrated.calibration).toBe(false);
+    expect('centerPos' in migrated.calibration).toBe(false);
+
     const persistedRaw = JSON.parse(mockStorage.getItem('ctrlpp:hub:hub-legacy-red') ?? '{}') as Record<
       string,
       unknown
@@ -456,6 +456,11 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(persistedRaw.ledColor).toBe('red');
     expect('steeringClampRatio' in persistedRaw).toBe(false);
     expect('defaultBrakeIntensity' in persistedRaw).toBe(false);
+    expect(persistedRaw.calibration).toEqual({ kCal: 1.08 });
+
+    const malformedSteer = await getOrCreateHubProfile('hub-legacy-malformed-steer', 'Technic Hub');
+    expect(malformedSteer.calibration).toEqual({ kCal: 1.04 });
+    expect('leftLimit' in malformedSteer.calibration).toBe(false);
   });
 
   it('serializes concurrent operations with in-process mutex and navigator.locks when present', async () => {
