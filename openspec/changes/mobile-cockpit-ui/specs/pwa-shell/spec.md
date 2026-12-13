@@ -48,7 +48,7 @@ When the app moves to the background while Ready, Driving, or Calibrating, it SH
 
 #### Scenario: Backgrounding tab latches emergency stop while keeping BLE connected
 - **WHEN** the vehicle is Ready, Driving, or Calibrating and the browser tab or app is backgrounded
-- **THEN** emergency stop executes drive brake and steering release without closing Bluetooth, preserving the session and steering calibration
+- **THEN** emergency stop brakes the drive motor and cuts steering power without closing Bluetooth, preserving the session and steering calibration
 
 #### Scenario: Backgrounding tab skips disconnected, connecting, and already-stopped states
 - **WHEN** the vehicle is Disconnected, Connecting, or already in Emergency Stop and the browser tab is backgrounded
@@ -56,7 +56,7 @@ When the app moves to the background while Ready, Driving, or Calibrating, it SH
 
 #### Scenario: Page exit flushes emergency stop within overall deadline before disconnecting
 - **WHEN** the vehicle is Ready, Driving, or Calibrating and the page closes or unloads
-- **THEN** emergency stop runs and flushes drive brake and steering release within the `1.5 s` deadline before Bluetooth disconnects
+- **THEN** emergency stop runs and flushes its stop commands (braking the drive motor and cutting steering power) within the `1.5 s` deadline before Bluetooth disconnects
 
 #### Scenario: Page exit stop failure or overall deadline expiration still disconnects
 - **WHEN** the page closes or unloads and emergency stop fails or exceeds `1.5 s`

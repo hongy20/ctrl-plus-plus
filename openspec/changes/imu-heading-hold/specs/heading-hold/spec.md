@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Keeps the vehicle driving straight, forward or backward, while the user's steering input stays centered by continuously trimming steering using the hub's heading sensor to compensate for steering-linkage play and floor scrub.
+It automatically adjusts the steering angle using real-time feedback to help your model hold a straighter course, forward or backward, while steering input stays centered.
 
 ## ADDED Requirements
 
@@ -70,7 +70,7 @@ Heading hold SHALL disengage immediately—preventing any further or stale in-fl
 
 #### Scenario: Emergency stop wins over heading hold
 - **WHEN** heading hold is active and emergency stop triggers
-- **THEN** heading hold disengages immediately without trailing hold writes, and emergency drive brake and steering release execute
+- **THEN** heading hold disengages immediately without trailing hold writes, and emergency stop brakes the drive motor and cuts steering power
 
 ### Requirement: Steering re-centre on heading hold exit
 When heading hold disengages because the vehicle stopped, heading updates stopped arriving, or the user disabled heading hold while steering remains centered, the system SHALL send one command returning steering to exact calibrated center; other exits SHALL NOT send this extra command.

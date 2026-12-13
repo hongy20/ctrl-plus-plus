@@ -58,8 +58,6 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(seeded.name).toBe('Buggy Hub');
     expect(HUB_LED_COLORS).toContain(seeded.ledColor);
     expect(seeded.tireDiameterMm).toBe(75.1);
-    expect(seeded.steeringClampRatio).toBe(0.75);
-    expect(seeded.defaultBrakeIntensity).toBe(0.6);
     expect(seeded.calibration).toEqual({
       leftLimit: null,
       rightLimit: null,
@@ -215,12 +213,12 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
 
     const overridden = await updateHubParameters('hub-1', {
       name: 'Desert Racer',
+      ledColor: 'cyan',
       tireDiameterMm: 81.6,
-      defaultBrakeIntensity: 0.8,
     });
     expect(overridden.name).toBe('Desert Racer');
+    expect(overridden.ledColor).toBe('cyan');
     expect(overridden.tireDiameterMm).toBe(81.6);
-    expect(overridden.defaultBrakeIntensity).toBe(0.8);
     expect(overridden.calibration).toEqual({
       leftLimit: -80,
       rightLimit: 80,
@@ -236,8 +234,6 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
       updateHubParameters('hub-1', { name: '   ', tireDiameterMm: -10 }),
     ).rejects.toThrow();
     await expect(updateHubParameters('hub-1', { tireDiameterMm: Infinity })).rejects.toThrow();
-    await expect(updateHubParameters('hub-1', { steeringClampRatio: 1.5 })).rejects.toThrow();
-    await expect(updateHubParameters('hub-1', { defaultBrakeIntensity: -0.1 })).rejects.toThrow();
     await expect(updateHubParameters('hub-1', { legoSetId: '   ' })).rejects.toThrow();
     await expect(updateHubParameters('hub-1', { ledColor: 'magenta' as HubLedColor })).rejects.toThrow(
       /must be one of/i,
@@ -254,8 +250,6 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     const switched = await updateHubParameters('hub-1', { legoSetId: 'other-set' });
     expect(switched.legoSetId).toBe('other-set');
     expect(switched.tireDiameterMm).toBe(75.1);
-    expect(switched.steeringClampRatio).toBe(0.75);
-    expect(switched.defaultBrakeIntensity).toBe(0.6);
     expect(switched.calibration).toEqual({
       leftLimit: null,
       rightLimit: null,
@@ -446,16 +440,22 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     const migrated = await getOrCreateHubProfile('hub-legacy-red', 'Technic Hub');
     expect(migrated.name).toBe('Legacy Buggy');
     expect(migrated.ledColor).toBe('red');
+    expect(migrated.tireDiameterMm).toBe(75.1);
+    expect('steeringClampRatio' in migrated).toBe(false);
+    expect('defaultBrakeIntensity' in migrated).toBe(false);
     expect(migrated.calibration).toEqual({
       leftLimit: -85,
       rightLimit: 85,
       centerPos: 0,
       kCal: 1.08,
     });
-    const persistedRaw = JSON.parse(mockStorage.getItem('ctrlpp:hub:hub-legacy-red') ?? '{}') as {
-      ledColor?: unknown;
-    };
+    const persistedRaw = JSON.parse(mockStorage.getItem('ctrlpp:hub:hub-legacy-red') ?? '{}') as Record<
+      string,
+      unknown
+    >;
     expect(persistedRaw.ledColor).toBe('red');
+    expect('steeringClampRatio' in persistedRaw).toBe(false);
+    expect('defaultBrakeIntensity' in persistedRaw).toBe(false);
   });
 
   it('serializes concurrent operations with in-process mutex and navigator.locks when present', async () => {

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  DEFAULT_BRAKE_INTENSITY,
   HUB_IMU_DELTA_DEG,
   HUB_IMU_ORIENTATION_IO_TYPE_ID,
   HUB_IMU_ORIENTATION_PORT,
@@ -43,7 +44,7 @@ describe('Vehicle Catalog (src/core/catalog.ts)', () => {
     }).toThrow();
   });
 
-  it('returns exact 42124 Off-Road Buggy hardware and tuning baseline including IMU config', () => {
+  it('returns exact 42124 Off-Road Buggy hardware baseline including IMU config', () => {
     const buggy = getVehicleProfile('42124');
     expect(buggy).toEqual({
       legoSetId: '42124',
@@ -58,14 +59,13 @@ describe('Vehicle Catalog (src/core/catalog.ts)', () => {
       stockTireDiameterMm: 75.1,
       driveGearRatio: 28 / 36,
       motorMaxRpm: 250,
-      defaultSteeringClampRatio: 0.75,
-      defaultBrakeIntensity: 0.6,
     });
     expect(IMU_AXES).toContain(buggy.imuYawAxis);
     expect(MOTOR_POLARITIES).toContain(buggy.imuYawPolarity);
   });
 
-  it('exports canonical IMU, steering roll-trim, and speed ruler constants', () => {
+  it('exports canonical driver brake default, IMU, steering roll-trim, and speed ruler constants', () => {
+    expect(DEFAULT_BRAKE_INTENSITY).toBe(0.6);
     expect(HUB_IMU_ORIENTATION_PORT).toBe(0x63);
     expect(HUB_IMU_ORIENTATION_IO_TYPE_ID).toBe(0x003b);
     expect(HUB_IMU_DELTA_DEG).toBe(1);

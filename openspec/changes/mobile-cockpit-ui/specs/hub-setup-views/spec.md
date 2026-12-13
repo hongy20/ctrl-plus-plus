@@ -18,14 +18,14 @@ While on the Connect view, the app SHALL provide Bluetooth connect and disconnec
 - **THEN** the active tab switches to Calibrate
 
 ### Requirement: Calibrate view vehicle presets, routines, and parameter tweaks
-While on the Calibrate view, the app SHALL provide an official LEGO vehicle preset selector, an Auto-Calibrate Steering button with status feedback, a two-step 1-meter speed calibration flow (Start Run, Cancel Run while calibrating, and Save Measured distance once the run completes), and validated numeric inputs for tire diameter, steering limit ratio, and default braking intensity.
+While on the Calibrate view, the app SHALL provide an official LEGO vehicle preset selector, an Auto-Calibrate Steering button with status feedback, a two-step 1-meter speed calibration flow (Start Run, Cancel Run while calibrating, and Save Measured distance once the run completes), and a validated numeric input for tire diameter.
 
 #### Scenario: Calibration actions disabled when disconnected, busy, or low battery
 - **WHEN** the hub is disconnected, calibration is already running, or battery is below the `10%` cutoff
 - **THEN** Auto-Calibrate Steering and Start 1m Run buttons are disabled (while Cancel Run remains enabled during an active speed calibration run)
 
 #### Scenario: Parameter tweaks validate and persist immediately
-- **WHEN** the user enters a valid tire diameter, steering limit ratio, or default braking intensity on Calibrate
+- **WHEN** the user enters a valid tire diameter on Calibrate
 - **THEN** the active hub profile saves immediately and reflects across all views
 
 ### Requirement: Debug view manual actuators and diagnostic inspector

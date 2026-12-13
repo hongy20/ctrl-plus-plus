@@ -49,8 +49,6 @@ export interface VehicleProfile {
   readonly stockTireDiameterMm: number;
   readonly driveGearRatio: number;
   readonly motorMaxRpm: number;
-  readonly defaultSteeringClampRatio: number;
-  readonly defaultBrakeIntensity: number;
 }
 
 export interface HubCalibration {
@@ -68,22 +66,12 @@ export interface HubProfile {
   legoSetId: string;
   ledColor: HubLedColor;
   tireDiameterMm: number;
-  steeringClampRatio: number;
-  defaultBrakeIntensity: number;
   calibration: HubCalibration;
   lastConnectedAt: number;
 }
 
 export type HubParametersPatch = Partial<
-  Pick<
-    HubProfile,
-    | 'name'
-    | 'ledColor'
-    | 'legoSetId'
-    | 'tireDiameterMm'
-    | 'steeringClampRatio'
-    | 'defaultBrakeIntensity'
-  >
+  Pick<HubProfile, 'name' | 'ledColor' | 'legoSetId' | 'tireDiameterMm'>
 >;
 
 export interface MotorTelemetry {
