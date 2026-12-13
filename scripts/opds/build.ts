@@ -230,7 +230,7 @@ if (isEntrypoint) {
   const cliOptions = parseCliArgs(process.argv.slice(2), repoRoot);
   const result = buildOpdsBundle(repoRoot, cliOptions);
   console.log(
-    `Built EPUB (${result.specCount} specs, ${result.changeCount} proposals @ ${result.commitSha}, release ${result.releaseTag}) -> ${result.epubPath}`,
+    `Built EPUB (${result.specCount} specs, ${result.changeCount} active changes @ ${result.commitSha}, release ${result.releaseTag}) -> ${result.epubPath}`,
   );
   console.log(`Built OPDS catalog (${result.updatedIso}, asset ${result.epubUrl}) -> ${result.catalogPath}`);
 }

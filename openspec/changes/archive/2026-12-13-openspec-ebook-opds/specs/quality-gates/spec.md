@@ -11,7 +11,7 @@ The delivery pipeline SHALL build the production web app on pushes to the main b
 
 #### Scenario: Main branch push preserves published OPDS documentation catalog
 - **WHEN** commits are pushed to the main branch and the production web app publishes to the site root while the `/opds/` catalog folder exists
-- **THEN** the pipeline preserves the `/opds/` EPUB and Atom catalog files alongside active pull request previews
+- **THEN** the pipeline preserves the `/opds/` catalog files alongside active pull request previews
 
 #### Scenario: Manual trigger rebuilds and publishes main site
 - **WHEN** an operator triggers the delivery pipeline manually on the main branch and quality checks pass

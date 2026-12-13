@@ -47,7 +47,7 @@ describe('buildOpdsFeed', () => {
       'rel="http://opds-spec.org/acquisition" href="https://github.com/hongy20/ctrl-plus-plus/releases/download/specs-2026-12-13-abc1234/ctrl-plus-plus-specs.epub" type="application/epub+zip" length="42000"',
     );
     expect(xml).toContain(
-      'Updated 2026-12-13 (commit abc1234) — Part I: 11 specifications; Part II: 4 active proposals.',
+      'Updated 2026-12-13 (commit abc1234) — Part I: 11 specifications; Active changes: 4 active changes.',
     );
   });
 

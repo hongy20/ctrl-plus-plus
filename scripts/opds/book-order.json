@@ -9,5 +9,6 @@
   { "id": "vehicle-session", "title": "Session Controls & Logging" },
   { "id": "bench-test-ui", "title": "Hardware Bench Workspace" },
   { "id": "calibration-ui-controls", "title": "Calibration Distance Ruler" },
-  { "id": "quality-gates", "title": "Quality Gates & Delivery" }
+  { "id": "quality-gates", "title": "Quality Gates & Delivery" },
+  { "id": "openspec-ebook-opds", "title": "Specification E-Book & OPDS Feed" }
 ]

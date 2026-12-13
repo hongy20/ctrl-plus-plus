@@ -6,7 +6,7 @@ Reading Ctrl++ OpenSpec documentation directly on GitHub is awkward on a 6-inch 
 
 ## What Changes
 
-- Add an automated documentation publishing pipeline that compiles all merged specifications (`Part I — Current Behavior` in curated reading order) and active proposed changes (`Part II — Proposed Changes (Not Yet Built)`) into a single reflowable EPUB3 with a navigable 2-level Table of Contents and e-ink-friendly styling.
+- Add an automated documentation publishing pipeline that compiles all merged specifications (`Part I — Current Behavior` in curated reading order) and active unarchived changes (separated into `Implemented`, `In-Progress`, and `Proposed` parts by task progress, omitting empty intermediate parts) into a single reflowable EPUB3 with a clean two-level Table of Contents (no duplicate numbering) and unindented monochrome e-ink styling.
 - Publish each generated EPUB as a versioned GitHub Release (`specs-YYYY-MM-DD-<sha>`) and expose a single-entry static OPDS 1.2 Atom catalog (`catalog.xml`) on GitHub Pages under `/opds/` pointing to the latest release asset, keeping `gh-pages` free of binary `.epub` files and deriving timestamps from the latest OpenSpec commit.
 - Update production site publishing and installable web app packaging (`quality-gates`) so main-branch deploys preserve `/opds/` alongside pull request previews and offline navigation fallback excludes `/opds/`.
 - Document KOReader OPDS catalog setup in `README.md`.

@@ -7,14 +7,14 @@ Compiles the repository's OpenSpec specifications and active change proposals in
 ## ADDED Requirements
 
 ### Requirement: Single reflowable e-book from OpenSpec documentation
-The system SHALL compile the repository's OpenSpec Markdown files as the single source of truth into one reflowable EPUB3 file with a two-level navigable Table of Contents, an introductory guide showing build date and short commit reference, chapter breaks, and monochrome e-ink styling with wrapped long lines.
+The system SHALL compile OpenSpec Markdown files as the single source of truth into one reflowable EPUB3 file with a clean two-level Table of Contents free of duplicate numbering, an introduction showing build date and short commit reference, chapter breaks, unindented paragraphs, and monochrome e-ink styling that wraps long lines.
 
 #### Scenario: E-book compiles cleanly for a 6-inch e-ink reader
 - **WHEN** the e-book build runs against the repository's OpenSpec documentation
-- **THEN** it produces one valid reflowable EPUB3 containing a two-level Table of Contents, an introduction noting build date and commit reference, and monochrome styles that wrap long lines without relying on color
+- **THEN** it produces one valid reflowable EPUB3 with a clean two-level Table of Contents without duplicate numbering, unindented paragraphs, an introduction noting build date and commit reference, and monochrome styles that wrap long lines without relying on color
 
 ### Requirement: Curated reading order for current specifications
-Part I of the e-book ("Current Behavior") SHALL present all merged specifications in a curated narrative order (hub connection, vehicle presets, hub profiles, heading telemetry, calibration, driving and safety, stall detection, session controls, bench workspace, calibration ruler, and quality gates) and append any unlisted specifications alphabetically so builds never fail.
+Part I ("Current Behavior") SHALL present all merged specifications in a curated narrative order (hub connection, vehicle presets, hub profiles, heading telemetry, calibration, driving and safety, stall detection, session controls, bench workspace, calibration ruler, quality gates, and specification e-book publishing) and append any unlisted specifications alphabetically so builds never fail.
 
 #### Scenario: Merged specifications follow curated reading progression
 - **WHEN** the e-book assembles Part I from merged specifications
@@ -25,19 +25,19 @@ Part I of the e-book ("Current Behavior") SHALL present all merged specification
 - **THEN** the build succeeds and appends the new specification alphabetically at the end of Part I
 
 ### Requirement: Clearly distinguished proposed changes section
-Part II ("Proposed Changes — Not Yet Built") SHALL include all active unarchived changes while omitting archived changes, technical design documents, and raw task checklists; each active chapter SHALL carry a `[PROPOSED]` title prefix, a boxed status notice with completed and total task counts, the proposal's summary, `[ADDS]` / `[MODIFIES]` / `[REMOVES]` delta labels, and links from modified items back to Part I.
+Active unarchived changes SHALL be separated by task progress into Implemented (`[IMPLEMENTED]`, awaiting archive), In-Progress (`[IN PROGRESS]`, partially built), and Proposed (`[PROPOSED]`, not yet built) parts while omitting archived changes, design docs, raw checklists, and empty intermediate parts; each chapter SHALL carry a status box, proposal summary, delta badges, and Part I links.
 
-#### Scenario: Active changes are clearly separated from shipped behavior
-- **WHEN** active unarchived changes exist alongside archived changes
-- **THEN** only active changes appear in Part II with `[PROPOSED]` chapter titles, boxed not-yet-built notices showing task progress, and `[ADDS]`, `[MODIFIES]`, or `[REMOVES]` markers, while archived changes, technical designs, and task lists are omitted
+#### Scenario: Active changes are separated by completion status
+- **WHEN** active changes include completed, partially built, and unstarted work alongside archived changes
+- **THEN** active changes appear in separate Implemented (`[IMPLEMENTED]`), In-Progress (`[IN PROGRESS]`), and Proposed (`[PROPOSED]`) parts with status boxes showing task progress and delta badges, while empty intermediate parts, archived changes, technical designs, and task checklists are omitted
 
 #### Scenario: Modified requirements link back to current Part I behavior
-- **WHEN** a proposed change modifies an existing Part I capability
+- **WHEN** an active change modifies an existing Part I capability
 - **THEN** the delta section provides a navigable link back to that capability's current chapter in Part I
 
 #### Scenario: No active changes still produces a valid book
 - **WHEN** zero active unarchived changes exist in the repository
-- **THEN** Part I compiles normally and Part II either notes that no changes are pending or omits active chapters cleanly
+- **THEN** Part I compiles normally and Part II notes that no active proposed changes are pending
 
 ### Requirement: KOReader-compatible static OPDS catalog
 The system SHALL host a single-entry static OPDS 1.2 Atom catalog on GitHub Pages whose acquisition link points directly to the latest versioned GitHub Release EPUB asset via an absolute HTTPS URL with the `application/epub+zip` media type, stable book title, readable build summary, and commit-derived updated timestamp.
