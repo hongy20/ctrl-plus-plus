@@ -2,29 +2,33 @@
 
 ## MODIFIED Requirements
 
-### Requirement: Hardware bench test interface
-`BenchApp` SHALL import only from `src/session/*` and `src/core/*` and expose Hub Connect/Disconnect, a dedicated Hub LED block with named LEGO preset colors, a Battery Type selector (`Alkaline` / `NiMH`) with an inline SVG discharge-curve preview, live state/battery (curved `%`, voltage, raw Hub `0x06` `%`)/temp/speed/encoder readouts, Steering and 1m Speed Calibration, Speed/Steer/Brake/`E-STOP`/`Resume`, and Debug Log toggle + Copy JSON Trace. `E-STOP` SHALL be disabled while disconnected.
-
-#### Scenario: Bench UI operates solely through VehicleSession
-- **WHEN** `BenchApp` connects, runs calibration, adjusts LED, changes battery type, drives, triggers E-STOP, or exports a debug trace
-- **THEN** every action invokes `VehicleSession` (`session.hub`, `session.calibration`, `session.drive`, `session.debugLog`) without importing `src/lwp/*` or `src/driver/*`
-
-#### Scenario: Debug log toggle and JSON trace copy work in Bench UI
-- **WHEN** the user enables debug logging on `BenchApp` and clicks Copy JSON Trace
-- **THEN** `session.debugLog.setEnabled(true)` activates capture, live entries render, and the JSON trace from `session.debugLog.exportTraceJson()` is copied (or displayed if clipboard is unavailable)
+### Requirement: Hardware bench test workspace
+The hardware bench workspace SHALL expose Hub Connect/Disconnect, a dedicated Hub LED section, an Alkaline/NiMH battery type selector with an inline discharge-curve preview, live state and triple battery readouts (curved %, pack voltage, raw hub %), steering and cancel-free 1-meter speed calibration with distance ruler, calibration reset, drive/brake/E-STOP/Resume controls (E-STOP disabled while disconnected), and diagnostic log controls.
 
 #### Scenario: LED controls live in their own block and are labeled by color name
-- **WHEN** `BenchApp` renders
-- **THEN** a dedicated Hub LED section, separate from the Hub Connect/Disconnect block, shows one button per named preset color (e.g. `Pink`, `Red`, `White`) with a matching swatch, highlights the active profile's `ledColor`, and clicking a button calls `session.hub.setLed(<name>)`
+- **WHEN** the bench workspace renders
+- **THEN** a dedicated Hub LED section separate from the connection block shows one button per named preset color (such as Pink, Red, and White) with a matching swatch, highlights the hub's active LED color, and clicking a button applies that color to the hub
 
-#### Scenario: Bench header displays curved percentage, voltage, and raw Hub 0x06 reading together
-- **WHEN** a connected Hub reports `0x06` = `100` and idle voltage `7626` mV under `alkaline`
-- **THEN** `BenchApp` displays the curved percentage (`50%`), pack voltage (`7.63V`), and raw Hub `0x06` percentage (`hub 100%`) side-by-side in the battery readout
+#### Scenario: Speed calibration stays disabled until session steering calibration completes
+- **WHEN** a hub connects with uncalibrated steering for the current session and the operator runs Steering Cal to completion
+- **THEN** Start 1m Speed Cal stays disabled until Steering Cal finishes, after which speed calibration becomes available and the steering trim summary displays the calibration result
 
-#### Scenario: Battery Type selector renders inline SVG discharge curve and persists selection
-- **WHEN** the user views or switches between `Alkaline` and `NiMH` in `BenchApp`
-- **THEN** an inline SVG chart displays the 6× AA Pack Voltage (V) vs. Battery (%) curve for the selected chemistry (plus a faint comparison curve and a live `(V, %)` marker dot when pack voltage is available), and when connected, selecting a battery type persists it via `session.hub.updateParameters(profile.hubId, { batteryType })` and immediately updates the curved percentage readout
+#### Scenario: Speed calibration adjusts distance via ruler and saves speed correction
+- **WHEN** the operator starts 1-meter speed calibration (initializing the ruler to 1.00 m), drags or nudges the ruler to the measured floor distance, and clicks Save Speed Cal
+- **THEN** the workspace displays a live speed-correction preview, offers no Cancel button, and saves the selected distance once the run completes
 
-#### Scenario: E-STOP button is disabled before a Hub connects
-- **WHEN** `BenchApp` renders in `DISCONNECTED` state before any Hub is connected
-- **THEN** the `E-STOP` button is disabled (`disabled === true`) and becomes enabled once a Hub connects
+#### Scenario: Diagnostic log toggle and trace export work in the bench workspace
+- **WHEN** the operator enables diagnostic logging and clicks Copy Trace
+- **THEN** live session events render in the log view and the exported trace is copied to the clipboard (or shown on screen if clipboard access is unavailable)
+
+#### Scenario: Bench header displays curved percentage, voltage, and raw hub battery reading together
+- **WHEN** a connected hub under Alkaline chemistry reports `100%` raw hub battery and an idle pack voltage of `7.63 V`
+- **THEN** the bench workspace displays the curved estimate (`50%`), pack voltage (`7.63V`), and raw hub percentage (`hub 100%`) side-by-side in the battery readout
+
+#### Scenario: Battery type selector renders inline discharge curve and persists selection
+- **WHEN** the operator views or switches between `Alkaline` and `NiMH` in the bench workspace
+- **THEN** an inline voltage-versus-percentage discharge curve chart renders for the selected 6-cell AA chemistry (with a faint comparison curve and a live marker dot when voltage is available), and when connected, selecting a chemistry saves it to the hub profile and immediately updates the curved battery percentage
+
+#### Scenario: E-STOP button is disabled before a hub connects
+- **WHEN** the bench workspace renders while disconnected before any hub connects
+- **THEN** the E-STOP button is disabled and becomes enabled once a hub connects
