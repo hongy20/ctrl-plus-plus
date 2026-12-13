@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Provides unified state-based control availability, temporary hub LED color control, opt-in diagnostic session recording, and guided calibration coordination for user interfaces.
+Provides unified state-based control availability, session-only hub LED color control, opt-in diagnostic session recording, and guided calibration coordination for user interfaces.
 
 ## Requirements
 
@@ -13,12 +13,12 @@ The session SHALL provide unified, state-derived control availability flags—co
 - **WHEN** the session transitions across Disconnected, Ready, Calibrating, Driving, and Emergency Stop states
 - **THEN** control availability accurately reports which actions are permitted, enabling speed calibration only when calibration is allowed and current-session steering is ready
 
-### Requirement: Temporary Hub LED color control
-When connected in an allowed operating state, setting the Hub LED SHALL accept one of the 10 named LEGO preset colors (`pink`, `purple`, `blue`, `light-blue`, `cyan`, `green`, `yellow`, `orange`, `red`, `white`), apply it temporarily for the session, save the choice to the hub's profile, and reject invalid inputs or disconnected requests.
+### Requirement: Session-only Hub LED color control
+When connected in an allowed operating state, setting the Hub LED SHALL accept one of the 10 named LEGO preset colors (`pink`, `purple`, `blue`, `light-blue`, `cyan`, `green`, `yellow`, `orange`, `red`, `white`), apply it for the current session only, save the choice to the hub's profile, and reject invalid inputs or disconnected requests.
 
 #### Scenario: Valid LED color updates hardware and stored profile
 - **WHEN** the Hub LED color is set to `cyan` while connected in Ready or Driving
-- **THEN** a temporary Hub LED command runs on the hardware and `cyan` is saved to the active hub profile
+- **THEN** a session-only Hub LED command runs on the hardware and `cyan` is saved to the active hub profile
 
 #### Scenario: Invalid LED color or disallowed state rejects
 - **WHEN** an unrecognized color name, a raw number, or any LED change while disconnected is requested

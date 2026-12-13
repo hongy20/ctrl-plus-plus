@@ -58,4 +58,4 @@ The system SHALL enforce a `500 ms` send deadline on each outbound command—tig
 ## RENAMED Requirements
 
 - FROM: `### Requirement: Volatile-only hub commands`
-- TO: `### Requirement: Temporary, session-only hub commands`
+- TO: `### Requirement: Session-only hub commands`

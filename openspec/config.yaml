@@ -1,7 +1,7 @@
 schema: spec-driven
 
 context: |
-  - Send only temporary, per-session BLE commands (resetting on power-off): never persist Hub properties (`0x01` Set / `0x04` Reset) or modify hub firmware.
+  - Send only session-only BLE commands (resetting on power-off): never persist Hub properties (`0x01` Set / `0x04` Reset) or modify hub firmware.
   - Primary reference rig is stock LEGO Technic `42124` Off-Road Buggy (`TechnicHub 88012`), non-destructive (no hardware/wire modifications).
   - Cover every runtime spec scenario with a unit or integration test (and add `src/__integration__/` regressions for bug fixes when feasible); do not unit-test build/CI config files.
 

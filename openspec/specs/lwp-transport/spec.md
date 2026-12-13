@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Manages reliable Bluetooth communication with LEGO hubs, including device pairing, ordered command delivery, emergency stop cutting ahead of queued commands, automatic disconnect when hub commands stop responding, and temporary, session-only safety.
+Manages reliable Bluetooth communication with LEGO hubs, including device pairing, ordered command delivery, emergency stop cutting ahead of queued commands, automatic disconnect when hub commands stop responding, and session-only safety.
 
 ## Requirements
 
@@ -58,8 +58,8 @@ The system SHALL enforce a `500 ms` send deadline on each outbound command—tig
 - **WHEN** an emergency drive-brake or steering-release command fails to send while connected
 - **THEN** waiting commands are cancelled and the Bluetooth connection closes immediately so hub link-loss safety stops the motors
 
-### Requirement: Temporary, session-only hub commands
-The system SHALL send only temporary, per-session hub commands that reset automatically when the hub powers off, and MUST refuse any operation that persists hub settings or resets hub memory or firmware.
+### Requirement: Session-only hub commands
+The system SHALL send only session-only hub commands that reset automatically when the hub powers off, and MUST refuse any operation that persists hub settings or resets hub memory or firmware.
 
 #### Scenario: Persistent hub modification is refused
 - **WHEN** an operation requests writing persistent hub properties or resetting hub storage

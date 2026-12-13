@@ -18,7 +18,7 @@
 
 1. **Direct terminology replacements:**
    - `stalled writes` / `write` → `unresponsive hub communication` / `send deadline` / `command fails to send` (using `REMOVED` + `ADDED` for the renamed requirement).
-   - `volatile` → `temporary, session-only` / `Temporary Hub LED color control` (using `RENAMED` on both specs).
+   - `volatile` → `session-only` / `Session-only Hub LED color control` (using `RENAMED` on both specs).
    - `roll back cleanly on partial failure` → `clean up and stay disconnected if any setup step fails midway` (using `REMOVED` + `ADDED` as `Bluetooth hub connection setup` so its scenario title also drops `rolls back`).
    - `immediate emergency-stop priority` → `jump to the front of the command queue, cancel any waiting ordinary drive and steering commands, and send next as soon as the single active transmission finishes`.
    - Update `lwp-transport` `## Purpose` during sync to match the plain-language phrasing.
