@@ -1,9 +1,11 @@
 export const DEFAULT_OPDS_BASE_URL = 'https://hongy20.github.io/ctrl-plus-plus/opds/';
+export const DEFAULT_GITHUB_REPO = 'hongy20/ctrl-plus-plus';
 export const EPUB_FILENAME = 'ctrl-plus-plus-specs.epub';
 export const CATALOG_FILENAME = 'catalog.xml';
 
 export interface BuildOpdsFeedOptions {
   readonly baseUrl?: string;
+  readonly epubUrl?: string;
   readonly epubFilename?: string;
   readonly catalogFilename?: string;
   readonly bookTitle: string;
@@ -24,12 +26,33 @@ export function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function normalizeBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim();
+function assertHttpsUrl(rawUrl: string, label: string): string {
+  const trimmed = rawUrl.trim();
   if (!/^https:\/\//i.test(trimmed)) {
-    throw new Error(`OPDS baseUrl must be an absolute https:// URL, received: ${baseUrl}`);
+    throw new Error(`OPDS ${label} must be an absolute https:// URL, received: ${rawUrl}`);
   }
+  return trimmed;
+}
+
+function normalizeBaseUrl(baseUrl: string): string {
+  const trimmed = assertHttpsUrl(baseUrl, 'baseUrl');
   return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
+}
+
+export function buildReleaseEpubUrl(
+  repo: string,
+  releaseTag: string,
+  epubFilename: string = EPUB_FILENAME,
+): string {
+  const cleanRepo = repo.trim().replace(/^\/+|\/+$/g, '');
+  const cleanTag = releaseTag.trim();
+  if (!cleanRepo || !cleanRepo.includes('/')) {
+    throw new Error(`Invalid GitHub repository slug: ${repo}`);
+  }
+  if (!cleanTag) {
+    throw new Error('Release tag must be non-empty');
+  }
+  return `https://github.com/${cleanRepo}/releases/download/${encodeURIComponent(cleanTag)}/${encodeURIComponent(epubFilename)}`;
 }
 
 export function buildOpdsFeed(options: BuildOpdsFeedOptions): string {
@@ -38,7 +61,9 @@ export function buildOpdsFeed(options: BuildOpdsFeedOptions): string {
   const catalogFilename = options.catalogFilename ?? CATALOG_FILENAME;
 
   const catalogUrl = `${baseUrl}${catalogFilename}`;
-  const epubUrl = `${baseUrl}${epubFilename}`;
+  const epubUrl = options.epubUrl
+    ? assertHttpsUrl(options.epubUrl, 'epubUrl')
+    : `${baseUrl}${epubFilename}`;
 
   const specLabel = options.specCount === 1 ? '1 specification' : `${options.specCount} specifications`;
   const changeLabel =

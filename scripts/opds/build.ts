@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
+  appendFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,7 +14,9 @@ import { fileURLToPath } from 'node:url';
 import { assembleBook, loadOpenSpecInputs } from './assemble.ts';
 import {
   buildOpdsFeed,
+  buildReleaseEpubUrl,
   CATALOG_FILENAME,
+  DEFAULT_GITHUB_REPO,
   DEFAULT_OPDS_BASE_URL,
   EPUB_FILENAME,
 } from './opds-feed.ts';
@@ -21,24 +24,40 @@ import {
 export interface BuildCliOptions {
   readonly outDir: string;
   readonly baseUrl: string;
+  readonly repo: string;
+  readonly epubUrl?: string;
+  readonly githubOutputPath?: string;
 }
 
 export function parseCliArgs(argv: readonly string[], repoRoot: string): BuildCliOptions {
   let outDir = join(repoRoot, 'dist-opds');
   let baseUrl = DEFAULT_OPDS_BASE_URL;
+  let repo = DEFAULT_GITHUB_REPO;
+  let epubUrl: string | undefined;
+  let githubOutputPath: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--out-dir' && argv[i + 1]) {
-      outDir = resolve(repoRoot, argv[i + 1]);
+    const next = argv[i + 1];
+    if (arg === '--out-dir' && next) {
+      outDir = resolve(repoRoot, next);
       i += 1;
-    } else if (arg === '--base-url' && argv[i + 1]) {
-      baseUrl = argv[i + 1];
+    } else if (arg === '--base-url' && next) {
+      baseUrl = next;
+      i += 1;
+    } else if (arg === '--repo' && next) {
+      repo = next;
+      i += 1;
+    } else if (arg === '--epub-url' && next) {
+      epubUrl = next;
+      i += 1;
+    } else if (arg === '--github-output' && next) {
+      githubOutputPath = resolve(repoRoot, next);
       i += 1;
     }
   }
 
-  return { outDir, baseUrl };
+  return { outDir, baseUrl, repo, epubUrl, githubOutputPath };
 }
 
 function getLatestCommitMetadata(repoRoot: string): {
@@ -110,12 +129,17 @@ function validateGeneratedOutputs(epubPath: string, catalogPath: string): void {
 export function buildOpdsBundle(repoRoot: string, options: BuildCliOptions): {
   readonly epubPath: string;
   readonly catalogPath: string;
+  readonly releaseTag: string;
+  readonly epubUrl: string;
   readonly specCount: number;
   readonly changeCount: number;
   readonly updatedIso: string;
+  readonly buildDate: string;
   readonly commitSha: string;
 } {
   const { updatedIso, buildDate, commitSha } = getLatestCommitMetadata(repoRoot);
+  const releaseTag = `specs-${buildDate}-${commitSha}`;
+  const epubUrl = options.epubUrl ?? buildReleaseEpubUrl(options.repo, releaseTag);
   const inputs = loadOpenSpecInputs(repoRoot);
   const book = assembleBook({
     ...inputs,
@@ -159,6 +183,7 @@ export function buildOpdsBundle(repoRoot: string, options: BuildCliOptions): {
   const epubByteLength = statSync(epubPath).size;
   const catalogXml = buildOpdsFeed({
     baseUrl: options.baseUrl,
+    epubUrl,
     bookTitle: book.title,
     updatedIso,
     buildDate,
@@ -171,12 +196,28 @@ export function buildOpdsBundle(repoRoot: string, options: BuildCliOptions): {
 
   validateGeneratedOutputs(epubPath, catalogPath);
 
+  if (options.githubOutputPath) {
+    const outputs = [
+      `release_tag=${releaseTag}`,
+      `build_date=${buildDate}`,
+      `commit_sha=${commitSha}`,
+      `spec_count=${book.specCount}`,
+      `change_count=${book.changeCount}`,
+      `epub_url=${epubUrl}`,
+      '',
+    ].join('\n');
+    appendFileSync(options.githubOutputPath, outputs, 'utf8');
+  }
+
   return {
     epubPath,
     catalogPath,
+    releaseTag,
+    epubUrl,
     specCount: book.specCount,
     changeCount: book.changeCount,
     updatedIso,
+    buildDate,
     commitSha,
   };
 }
@@ -189,7 +230,7 @@ if (isEntrypoint) {
   const cliOptions = parseCliArgs(process.argv.slice(2), repoRoot);
   const result = buildOpdsBundle(repoRoot, cliOptions);
   console.log(
-    `Built EPUB (${result.specCount} specs, ${result.changeCount} proposals @ ${result.commitSha}) -> ${result.epubPath}`,
+    `Built EPUB (${result.specCount} specs, ${result.changeCount} proposals @ ${result.commitSha}, release ${result.releaseTag}) -> ${result.epubPath}`,
   );
-  console.log(`Built OPDS catalog (${result.updatedIso}) -> ${result.catalogPath}`);
+  console.log(`Built OPDS catalog (${result.updatedIso}, asset ${result.epubUrl}) -> ${result.catalogPath}`);
 }

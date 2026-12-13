@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Compiles the repository's OpenSpec specifications and active change proposals into a single reflowable e-reader book and serves it through a static OPDS catalog on GitHub Pages for direct wireless reading in KOReader.
+Compiles the repository's OpenSpec specifications and active change proposals into a single reflowable e-reader book published as a versioned GitHub Release and served through a static OPDS catalog on GitHub Pages for wireless reading in KOReader.
 
 ## ADDED Requirements
 
@@ -40,22 +40,22 @@ Part II ("Proposed Changes — Not Yet Built") SHALL include all active unarchiv
 - **THEN** Part I compiles normally and Part II either notes that no changes are pending or omits active chapters cleanly
 
 ### Requirement: KOReader-compatible static OPDS catalog
-The system SHALL publish a valid static OPDS 1.2 Atom catalog feed listing the generated EPUB with the standard `application/epub+zip` media type, absolute HTTPS links, a stable EPUB filename so KOReader replaces older copies cleanly, a summary with build date, short commit reference, and chapter counts, and an updated timestamp from the latest OpenSpec commit.
+The system SHALL host a single-entry static OPDS 1.2 Atom catalog on GitHub Pages whose acquisition link points directly to the latest versioned GitHub Release EPUB asset via an absolute HTTPS URL with the `application/epub+zip` media type, stable book title, readable build summary, and commit-derived updated timestamp.
 
-#### Scenario: OPDS catalog provides valid KOReader metadata and timestamps
+#### Scenario: OPDS catalog points KOReader to the latest GitHub Release EPUB
 - **WHEN** a new commit updates OpenSpec documentation and the feed generates
-- **THEN** the static Atom catalog lists the EPUB with `application/epub+zip`, absolute HTTPS catalog and acquisition URLs, the stable EPUB filename, a readable build summary, and an updated timestamp matching the latest documentation commit
+- **THEN** the static Atom catalog lists one entry with a stable title, `application/epub+zip` acquisition link pointing to the versioned GitHub Release EPUB asset over HTTPS, build summary with date/commit/counts, and updated timestamp matching the latest documentation commit
 
 ### Requirement: Automated documentation publishing and manual rebuild
-Publishing SHALL trigger automatically when OpenSpec documentation or the e-book builder changes on the main branch, support manual rebuild triggers, rely solely on GitHub Actions and GitHub Pages without external cloud services, and deploy only the catalog directory so the main web app and pull request previews stay untouched.
+Publishing SHALL trigger automatically when OpenSpec documentation or the e-book generator changes on the main branch, support manual rebuild triggers, rely solely on GitHub Actions, GitHub Releases, and GitHub Pages without external services, publish the EPUB as an idempotent versioned GitHub Release first, and publish only the OPDS catalog to `/opds/` without committing binary e-books to Pages or touching the web app.
 
-#### Scenario: Documentation update publishes fresh EPUB and catalog without touching web app
-- **WHEN** OpenSpec documentation is updated on the main branch or a manual rebuild is triggered
-- **THEN** GitHub Actions builds and publishes the updated EPUB and OPDS catalog to the `/opds/` path on GitHub Pages while leaving the root web app and pull request previews unchanged
+#### Scenario: Documentation update creates versioned release and updates Pages catalog
+- **WHEN** OpenSpec documentation updates on the main branch or a manual rebuild runs
+- **THEN** GitHub Actions creates or updates the versioned GitHub Release carrying the EPUB asset first and then publishes only the OPDS catalog file to `/opds/` on GitHub Pages without binary e-books in Pages or changes to the web app or pull request previews
 
 ### Requirement: KOReader setup documentation
-Repository documentation SHALL explain how to add the public OPDS catalog URL in KOReader on a Kindle and refresh downloads over Wi-Fi without extra device scripts or third-party cloud storage.
+Repository documentation SHALL explain how to add the single public OPDS catalog URL in KOReader once and pull new versioned GitHub Release e-books over Wi-Fi with zero extra Kindle setup per release or third-party cloud storage.
 
 #### Scenario: Reader follows documented steps to connect KOReader
 - **WHEN** a reader inspects the repository documentation
-- **THEN** they find the exact HTTPS OPDS catalog URL and step-by-step instructions for adding and browsing it in KOReader
+- **THEN** they find the single HTTPS OPDS catalog URL, step-by-step instructions for adding it once in KOReader, and confirmation that historical releases live under GitHub Releases

@@ -27,17 +27,18 @@ This project adopts **AI-Native Spec-Driven Development (SDD)**. Instead of writ
 
 ## 📖 Reading Specifications on Kindle (KOReader OPDS)
 
-Every documentation update on `main` automatically compiles the repository's OpenSpec files into a reflowable EPUB3 and publishes it via a static OPDS catalog on GitHub Pages—no Kindle scripts or third-party cloud storage needed:
+Every OpenSpec documentation update on `main` compiles a reflowable EPUB3, archives it as a versioned **GitHub Release** (`specs-YYYY-MM-DD-<sha>`), and updates a single static **OPDS catalog** on GitHub Pages pointing directly to that latest release—no Kindle scripts, third-party cloud storage, or per-release Kindle setup needed:
 
 - **OPDS Catalog URL:** `https://hongy20.github.io/ctrl-plus-plus/opds/catalog.xml`
 - **Structure:**
   - **Part I — Current Behavior:** Shipped behavior and system rules currently active on `main`.
   - **Part II — Proposed Changes (Not Yet Built):** Active unarchived proposals clearly marked `[PROPOSED]` with task progress and links back to Part I.
+- **Historical Releases:** All published EPUB versions remain archived on the repository's **Releases** page.
 
 ### Adding the Catalog in KOReader
 1. Connect your Kindle to Wi-Fi and open **KOReader**.
 2. Open the top menu → **Search** (magnifying glass) → **OPDS catalog**.
 3. Tap **+** to add a catalog, name it **Ctrl++ Specs**, and enter:
    `https://hongy20.github.io/ctrl-plus-plus/opds/catalog.xml`
-4. Open **Ctrl++ Specs** and download **Ctrl++ Specifications** (`EPUB`). Re-open the catalog anytime to check the latest commit date/SHA and pull an updated copy.
+4. Open **Ctrl++ Specs** and download **Ctrl++ Specifications** (`EPUB`). You never need to add a new URL for future releases—just re-open the catalog anytime to check the latest build date/commit and pull the newest release.
 
