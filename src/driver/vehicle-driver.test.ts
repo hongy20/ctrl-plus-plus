@@ -25,7 +25,6 @@ import {
   forgetHub,
   getOrCreateHubProfile,
   resetHubCalibration,
-  saveHubCalibration,
   updateHubParameters,
 } from '../core/storage.ts';
 import { computeSpeedCalTargetDeg, computeTheoreticalMeters } from './telemetry.ts';
@@ -225,9 +224,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
 
     await connectDriver(driver, adapter, 85);
 
-    // Steering & speed calibration reject before session steering calibration even if stored limits exist
-    await saveHubCalibration('hub-2', { leftLimit: -90, rightLimit: 90, centerPos: 0 });
-    await driver.refreshHubProfile();
+    // Steering & speed calibration reject before session steering calibration
     await expect(driver.setSteering(0.5)).rejects.toThrow(/not calibrated/i);
     adapter.clearSentPackets();
     await expect(driver.startSpeedCalibration()).rejects.toThrow(/steering calibration/i);
@@ -256,9 +253,11 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(driver.getState()).toBe('READY');
     expect(driver.isSteeringReady()).toBe(true);
     expect(calResult.mode).toBe('homing-fallback');
+    expect(calResult.leftLimit).toBe(-110);
+    expect(calResult.rightLimit).toBe(90);
     expect(calResult.finalCenterPos).toBe(-10);
     expect(driver.getLastSteeringCalibrationResult()).toEqual(calResult);
-    expect(driver.getHubProfile()?.calibration.centerPos).toBe(-10);
+    expect(driver.getHubProfile()?.calibration).toEqual({ kCal: 1.0 });
 
     // setSteering maps 100% of calibrated stops [-110, 90] with STEER_SPEED/STEER_MAX_POWER, STEER_END_STATE (127), and useProfile = 0
     await driver.setSteering(1.0);
@@ -421,10 +420,19 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(saved.calibration.kCal).toBeGreaterThan(1.05);
     expect(driver.getState()).toBe('READY');
 
-    // Diameter change updates profile and resets kCal to 1.0
+    // Diameter change updates profile and resets kCal to 1.0 while keeping completed session steering ready
     await updateHubParameters('hub-cal', { tireDiameterMm: 80 });
     await driver.refreshHubProfile();
     expect(driver.getHubProfile()?.calibration.kCal).toBe(1.0);
+    expect(driver.isSteeringReady()).toBe(true);
+    await expect(driver.setSteering(0.5)).resolves.toBeUndefined();
+
+    // Switching vehicle preset invalidates session steering as well as kCal
+    await updateHubParameters('hub-cal', { legoSetId: 'other-set' });
+    await driver.refreshHubProfile();
+    expect(driver.isSteeringReady()).toBe(false);
+    expect(driver.getLastSteeringCalibrationResult()).toBeNull();
+    await expect(driver.setSteering(0.5)).rejects.toThrow(/not calibrated/i);
   });
 
   it('enforces monitored-port watchdog, synchronous E-STOP, resume guards, and low-battery cutoff', async () => {

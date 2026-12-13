@@ -128,13 +128,13 @@ function formatMergedSpecBody(markdown: string): string {
 
     const reqMatch = line.match(/^###\s+Requirement:\s*(.+)$/);
     if (reqMatch) {
-      out.push(`### ${reqMatch[1].trim()}`);
+      out.push(`### Requirement: ${reqMatch[1].trim()}`);
       continue;
     }
 
     const scenMatch = line.match(/^####\s+Scenario:\s*(.+)$/);
     if (scenMatch) {
-      out.push(`#### ${scenMatch[1].trim()}`);
+      out.push(`#### Scenario: ${scenMatch[1].trim()}`);
       continue;
     }
 
@@ -183,7 +183,7 @@ function formatDeltaSpecBody(markdown: string): string {
             : sectionKind === 'REMOVED'
               ? '[REMOVES]'
               : '[DELTA]';
-      out.push(`#### ${badge} ${reqMatch[1].trim()}`);
+      out.push(`#### ${badge} Requirement: ${reqMatch[1].trim()}`);
       continue;
     }
 

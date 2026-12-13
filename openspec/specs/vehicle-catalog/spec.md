@@ -20,9 +20,13 @@ The catalog SHALL include the stock LEGO Technic `42124` Off-Road Buggy preset c
 - **WHEN** the `42124` Off-Road Buggy preset is selected
 - **THEN** it supplies the Port A drive and Port B steering layout, orientation sensor alignment, `75.1 mm` tire diameter, `28:36` gear ratio, and `250 RPM` max motor speed
 
-### Requirement: Fallback to default vehicle preset
+### Requirement: Default vehicle preset fallback
 When no LEGO vehicle preset is specified or an unrecognized set number is requested, the system SHALL default to the `42124` Off-Road Buggy preset.
 
-#### Scenario: Unknown or omitted set falls back to 42124
-- **WHEN** a hub connects with no vehicle preset selected or with an unknown set identifier
-- **THEN** the system selects the `42124` Off-Road Buggy preset
+#### Scenario: Omitted vehicle preset falls back to 42124
+- **WHEN** a vehicle preset is requested with no set identifier specified
+- **THEN** the system returns the `42124` Off-Road Buggy preset
+
+#### Scenario: Unrecognized vehicle preset falls back to 42124
+- **WHEN** a vehicle preset is requested with an unrecognized set identifier
+- **THEN** the system returns the `42124` Off-Road Buggy preset

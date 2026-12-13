@@ -11,7 +11,7 @@ import {
   STEER_ROLL_TRIM_SHRINK_RATIO,
   STEER_ROLL_TRIM_TIMEOUT_MS,
 } from '../core/constants.ts';
-import type { HubProfile, MotorTelemetry } from '../core/contracts.ts';
+import type { MotorTelemetry, SteeringCalibrationLimits } from '../core/contracts.ts';
 import {
   forgetHub,
   getOrCreateHubProfile,
@@ -65,13 +65,13 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     vi.restoreAllMocks();
   });
 
-  it('runs 2-pass steering homing fallback when IMU absent, computes center, and persists ordered limits', async () => {
+  it('runs 2-pass steering homing fallback when IMU absent, computes center, and applies session ordered limits', async () => {
     await getOrCreateHubProfile('hub-1', 'Buggy');
     const sent: Uint8Array[] = [];
     let currentSteer: MotorTelemetry | null = null;
     const listeners = new Set<(portId: number, tel: MotorTelemetry) => void>();
     const abortRegistry = new AbortRegistry();
-    const committedProfiles: HubProfile[] = [];
+    const committedLimits: SteeringCalibrationLimits[] = [];
 
     const emitSteer = (angleDeg: number, speedDegPerSec: number) => {
       currentSteer = { portId: 0x01, angleDeg, speedDegPerSec, updatedAt: Date.now() };
@@ -98,8 +98,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
         return () => listeners.delete(l);
       },
       registerAbort: (c) => abortRegistry.register(c),
-      onCommitted: (p) => {
-        committedProfiles.push(p);
+      onCommitted: (limits) => {
+        committedLimits.push(limits);
       },
     });
 
@@ -117,13 +117,10 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(result.finalCenterPos).toBe(-10);
     expect(result.measuredYawDeltaDeg).toBeNull();
     expect(result.attempts).toBe(0);
-    expect(result.profile.calibration).toEqual({
-      leftLimit: -110,
-      rightLimit: 90,
-      centerPos: -10,
-      kCal: 1.0,
-    });
-    expect(committedProfiles[0]?.calibration.centerPos).toBe(-10);
+    expect(result.leftLimit).toBe(-110);
+    expect(result.rightLimit).toBe(90);
+    expect(committedLimits).toEqual([{ leftLimit: -110, rightLimit: 90, centerPos: -10 }]);
+    expect(listRememberedHubs().find((h) => h.hubId === 'hub-1')?.calibration).toEqual({ kCal: 1.0 });
 
     // Last outbound packet centers steering to -10
     expect(Array.from(sent[sent.length - 1])).toEqual([
@@ -169,11 +166,14 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     emitSteer(-110, 0);
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     const negResult = await negPromise;
-    expect(negResult.profile.calibration).toEqual({
+    expect(negResult).toEqual({
       leftLimit: -110,
       rightLimit: 90,
-      centerPos: -10,
-      kCal: 1.0,
+      mode: 'homing-fallback',
+      rawCenterPos: -10,
+      finalCenterPos: -10,
+      measuredYawDeltaDeg: null,
+      attempts: 0,
     });
 
     // Timeout if no stall arrives
@@ -230,6 +230,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await jamAssert;
 
     // Reset during steering calibration aborts and rejects
+    const onAbortCommitted = vi.fn();
     const resetAbortPromise = runSteeringCalibrationFlow({
       hubId: 'hub-neg',
       drivePort: 0x00,
@@ -243,11 +244,33 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       getHeadingDeg: () => null,
       subscribeTelemetry: () => () => undefined,
       registerAbort: (c) => abortRegistry.register(c),
-      onCommitted: () => undefined,
+      onCommitted: onAbortCommitted,
     });
     const resetAbortAssert = expect(resetAbortPromise).rejects.toThrow(/invalidated/i);
     await resetHubCalibration('hub-neg');
     await resetAbortAssert;
+    expect(onAbortCommitted).not.toHaveBeenCalled();
+
+    // Tire diameter change during steering calibration also aborts stale trim run
+    const diameterAbortPromise = runSteeringCalibrationFlow({
+      hubId: 'hub-neg',
+      drivePort: 0x00,
+      drivePolarity: -1,
+      steerPort: 0x01,
+      steerPolarity: 1,
+      tireDiameterMm: 75.1,
+      driveGearRatio: 28 / 36,
+      send: async () => undefined,
+      getPortTelemetry: () => null,
+      getHeadingDeg: () => null,
+      subscribeTelemetry: () => () => undefined,
+      registerAbort: (c) => abortRegistry.register(c),
+      onCommitted: onAbortCommitted,
+    });
+    const diameterAbortAssert = expect(diameterAbortPromise).rejects.toThrow(/invalidated/i);
+    await updateHubParameters('hub-neg', { tireDiameterMm: 82 });
+    await diameterAbortAssert;
+    expect(onAbortCommitted).not.toHaveBeenCalled();
   });
 
   it('handles 2-step speed calibration, save validation, stall/timeout aborts, and abort cleanup', async () => {
@@ -544,11 +567,14 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS + 25);
 
     const saved = await calPromise;
-    expect(saved.profile.calibration).toEqual({
+    expect(saved).toEqual({
       leftLimit: -33,
       rightLimit: 40,
-      centerPos: 4,
-      kCal: 1.0,
+      mode: 'homing-fallback',
+      rawCenterPos: 4,
+      finalCenterPos: 4,
+      measuredYawDeltaDeg: null,
+      attempts: 0,
     });
   });
 
@@ -743,12 +769,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(res1.finalCenterPos).toBe(-14);
     expect(res1.measuredYawDeltaDeg).toBe(1);
     expect(res1.attempts).toBe(2);
-    expect(res1.profile.calibration).toEqual({
-      leftLimit: -110,
-      rightLimit: 90,
-      centerPos: -14,
-      kCal: 1.0,
-    });
+    expect(res1.leftLimit).toBe(-110);
+    expect(res1.rightLimit).toBe(90);
     expect(Array.from(sent2[sent2.length - 2])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0]);
 
     // 2. Single-roll early exit inside deadband without return reverse
@@ -878,6 +900,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     headingDeg = 0;
     driveTel = null;
     const sentStall: Uint8Array[] = [];
+    const onStallCommit = vi.fn();
     const pStall = runSteeringCalibrationFlow({
       hubId: 'hub-imu-abort',
       drivePort: 0x00,
@@ -896,7 +919,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
         return () => listeners.delete(l);
       },
       registerAbort: (c) => abortRegistry.register(c),
-      onCommitted: () => undefined,
+      onCommitted: onStallCommit,
     });
     const stallAssert = expect(pStall).rejects.toThrow(/stall/i);
     await flush();
@@ -920,7 +943,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(Array.from(sentStall[sentStall.length - 1])).toEqual([
       0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0,
     ]);
-    expect(listRememberedHubs().find((h) => h.hubId === 'hub-imu-abort')?.calibration.centerPos).toBeNull();
+    expect(onStallCommit).not.toHaveBeenCalled();
 
     // Roll timeout releases drive brake hold (127 -> 0)
     driveTel = null;
@@ -1020,7 +1043,11 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       for (const l of listeners) l(0x00, driveTel);
     };
 
-    const makeCtx = (hubId: string, sent: Uint8Array[] = []) => ({
+    const makeCtx = (
+      hubId: string,
+      sent: Uint8Array[] = [],
+      onCommitted: () => void = () => undefined,
+    ) => ({
       hubId,
       drivePort: 0x00,
       drivePolarity: -1 as const,
@@ -1039,7 +1066,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
         return () => listeners.delete(l);
       },
       registerAbort: (c: () => void) => abortRegistry.register(c),
-      onCommitted: () => undefined,
+      onCommitted,
     });
 
     // 1. Forward stall with sufficient space shrinks cap, discards impact-skewed yaw, reverses exact actualDeg, and converges on retry
@@ -1090,7 +1117,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     headingDeg = 0;
     driveTel = null;
     const sentTight: Uint8Array[] = [];
-    const pTight = runSteeringCalibrationFlow(makeCtx('hub-too-tight', sentTight));
+    const onTightCommit = vi.fn();
+    const pTight = runSteeringCalibrationFlow(makeCtx('hub-too-tight', sentTight, onTightCommit));
     const tightAssert = expect(pTight).rejects.toThrow(/not enough clear space/i);
     await flush();
     emitSteer(-50);
@@ -1110,9 +1138,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(Array.from(sentTight[sentTight.length - 1])).toEqual([
       0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0,
     ]);
-    expect(
-      listRememberedHubs().find((h) => h.hubId === 'hub-too-tight')?.calibration.centerPos,
-    ).toBeNull();
+    expect(onTightCommit).not.toHaveBeenCalled();
 
     // 3. Exhausting STEER_ROLL_TRIM_MAX_STALL_RETRIES (2) aborts unsaved on 3rd forward stall
     await getOrCreateHubProfile('hub-retry-exhaust', 'Buggy');

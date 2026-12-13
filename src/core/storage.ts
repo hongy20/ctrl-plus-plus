@@ -8,6 +8,8 @@ import {
   type HubProfile,
 } from './contracts.ts';
 
+export type CalibrationEpochScope = 'full' | 'speed';
+
 const PROFILE_KEY_PREFIX = 'ctrlpp:hub:';
 const EPOCH_KEY_PREFIX = 'ctrlpp:epoch:';
 const EPOCH_CHANNEL_NAME = 'ctrlpp:hub-epochs';
@@ -15,10 +17,16 @@ const EPOCH_CHANNEL_NAME = 'ctrlpp:hub-epochs';
 const memoryProfiles = new Map<string, string>();
 const memoryEpochs = new Map<string, string>();
 const inProcessLocks = new Map<string, Promise<void>>();
-const epochListeners = new Set<(hubId: string, epoch: string) => void>();
+const epochListeners = new Set<
+  (hubId: string, epoch: string, scope: CalibrationEpochScope) => void
+>();
 
 let broadcastChannel: BroadcastChannel | null = null;
 let storageEventListenerAttached = false;
+
+function parseEpochScope(epoch: string): CalibrationEpochScope {
+  return epoch.startsWith('speed:') ? 'speed' : 'full';
+}
 
 function getLocalStorage(): Storage | null {
   try {
@@ -127,26 +135,6 @@ function validateCalibration(cal: HubCalibration): void {
   if (!isFinitePositive(cal.kCal)) {
     throw new Error('Invalid calibration: kCal must be a finite number greater than 0.');
   }
-
-  const { leftLimit, rightLimit, centerPos } = cal;
-  const allNull = leftLimit === null && rightLimit === null && centerPos === null;
-  if (allNull) {
-    return;
-  }
-
-  const allFinite =
-    typeof leftLimit === 'number' &&
-    Number.isFinite(leftLimit) &&
-    typeof rightLimit === 'number' &&
-    Number.isFinite(rightLimit) &&
-    typeof centerPos === 'number' &&
-    Number.isFinite(centerPos);
-
-  if (!allFinite || leftLimit >= rightLimit || centerPos < leftLimit || centerPos > rightLimit) {
-    throw new Error(
-      'Invalid steering calibration: limits and center must be all null or finite with leftLimit < rightLimit and leftLimit <= centerPos <= rightLimit.',
-    );
-  }
 }
 
 function isValidHubProfile(value: unknown): value is HubProfile {
@@ -186,7 +174,7 @@ function cloneProfile(profile: HubProfile): HubProfile {
     legoSetId: profile.legoSetId,
     ledColor: profile.ledColor,
     tireDiameterMm: profile.tireDiameterMm,
-    calibration: { ...profile.calibration },
+    calibration: { kCal: profile.calibration.kCal },
     lastConnectedAt: profile.lastConnectedAt,
   };
 }
@@ -229,16 +217,20 @@ function generateUuid(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function notifyEpochListeners(hubId: string, epoch: string): void {
+function notifyEpochListeners(hubId: string, epoch: string, scope: CalibrationEpochScope): void {
   for (const listener of epochListeners) {
-    listener(hubId, epoch);
+    listener(hubId, epoch, scope);
   }
 }
 
 function handleBroadcastMessage(event: MessageEvent): void {
-  const payload = event.data as { hubId?: unknown; epoch?: unknown } | null;
+  const payload = event.data as { hubId?: unknown; epoch?: unknown; scope?: unknown } | null;
   if (payload && typeof payload.hubId === 'string' && typeof payload.epoch === 'string') {
-    notifyEpochListeners(payload.hubId, payload.epoch);
+    const scope: CalibrationEpochScope =
+      payload.scope === 'full' || payload.scope === 'speed'
+        ? payload.scope
+        : parseEpochScope(payload.epoch);
+    notifyEpochListeners(payload.hubId, payload.epoch, scope);
   }
 }
 
@@ -250,7 +242,7 @@ function handleStorageEvent(event: StorageEvent): void {
     event.newValue.length > 0
   ) {
     const hubId = event.key.slice(EPOCH_KEY_PREFIX.length);
-    notifyEpochListeners(hubId, event.newValue);
+    notifyEpochListeners(hubId, event.newValue, parseEpochScope(event.newValue));
   }
 }
 
@@ -332,39 +324,39 @@ export function getHubCalibrationEpoch(hubId: string): string {
   if (existing && existing.length > 0) {
     return existing;
   }
-  const created = generateUuid();
+  const created = `full:${generateUuid()}`;
   writeRaw(key, created, memoryEpochs);
   return created;
 }
 
-function rotateHubCalibrationEpoch(hubId: string): string {
+function rotateHubCalibrationEpoch(hubId: string, scope: CalibrationEpochScope = 'full'): string {
   const normalizedId = hubId.trim();
-  const nextEpoch = generateUuid();
+  const nextEpoch = `${scope}:${generateUuid()}`;
   writeRaw(`${EPOCH_KEY_PREFIX}${normalizedId}`, nextEpoch, memoryEpochs);
 
   if (broadcastChannel) {
     try {
-      broadcastChannel.postMessage({ hubId: normalizedId, epoch: nextEpoch });
+      broadcastChannel.postMessage({ hubId: normalizedId, epoch: nextEpoch, scope });
     } catch {
       // Best-effort cross-tab broadcast.
     }
   } else if (typeof globalThis.BroadcastChannel === 'function') {
     try {
       const tempChannel = new globalThis.BroadcastChannel(EPOCH_CHANNEL_NAME);
-      tempChannel.postMessage({ hubId: normalizedId, epoch: nextEpoch });
+      tempChannel.postMessage({ hubId: normalizedId, epoch: nextEpoch, scope });
       tempChannel.close();
     } catch {
       // Best-effort cross-tab broadcast.
     }
   }
 
-  notifyEpochListeners(normalizedId, nextEpoch);
+  notifyEpochListeners(normalizedId, nextEpoch, scope);
   return nextEpoch;
 }
 
 /** Subscribe to per-hub calibration epoch rotations (local and cross-tab). */
 export function onHubCalibrationEpochChange(
-  listener: (hubId: string, epoch: string) => void,
+  listener: (hubId: string, epoch: string, scope: CalibrationEpochScope) => void,
 ): () => void {
   epochListeners.add(listener);
   ensureCrossTabListeners();
@@ -405,9 +397,6 @@ export async function getOrCreateHubProfile(
       ledColor: randomHubLedColor(),
       tireDiameterMm: vehicle.stockTireDiameterMm,
       calibration: {
-        leftLimit: null,
-        rightLimit: null,
-        centerPos: null,
         kCal: 1.0,
       },
       lastConnectedAt: Date.now(),
@@ -437,8 +426,7 @@ function applyCalibrationCommit(
   beforeCommit?.();
 
   const nextCalibration: HubCalibration = {
-    ...existing.calibration,
-    ...patch,
+    kCal: patch.kCal !== undefined ? patch.kCal : existing.calibration.kCal,
   };
   validateCalibration(nextCalibration);
 
@@ -452,7 +440,7 @@ function applyCalibrationCommit(
   return cloned;
 }
 
-/** Merge and persist empirical calibration fields under per-hub locking. */
+/** Merge and persist empirical speed calibration fields under per-hub locking. */
 export async function saveHubCalibration(
   hubId: string,
   patch: HubCalibrationPatch,
@@ -474,6 +462,27 @@ export async function commitHubCalibration(
   return withHubLock(normalizedId, () =>
     applyCalibrationCommit(normalizedId, expectedEpoch, patch, onCommitted, beforeCommit),
   );
+}
+
+/** Atomically verify profile presence and calibration epoch under per-hub lock without writing to storage. */
+export async function verifyHubCalibrationCommit(
+  hubId: string,
+  expectedEpoch: string,
+  onVerified: () => void,
+): Promise<void> {
+  const normalizedId = hubId.trim();
+  return withHubLock(normalizedId, () => {
+    const existing = readStoredProfile(normalizedId);
+    if (!existing) {
+      throw new Error(`Hub profile not found: ${normalizedId}`);
+    }
+    if (getHubCalibrationEpoch(normalizedId) !== expectedEpoch) {
+      throw new Error(
+        `Stale calibration epoch for hub ${normalizedId}; calibration was reset or modified.`,
+      );
+    }
+    onVerified();
+  });
 }
 
 function validateParametersPatch(patch: HubParametersPatch): void {
@@ -515,11 +524,10 @@ export async function updateHubParameters(
       patch.tireDiameterMm ?? (vehicle ? vehicle.stockTireDiameterMm : existing.tireDiameterMm);
 
     const diameterChanged = !presetChanged && nextTireDiameterMm !== existing.tireDiameterMm;
-    const nextCalibration: HubCalibration = presetChanged
-      ? { leftLimit: null, rightLimit: null, centerPos: null, kCal: 1.0 }
-      : diameterChanged
-        ? { ...existing.calibration, kCal: 1.0 }
-        : { ...existing.calibration };
+    const nextCalibration: HubCalibration =
+      presetChanged || diameterChanged
+        ? { kCal: 1.0 }
+        : { kCal: existing.calibration.kCal };
 
     const updated: HubProfile = {
       ...existing,
@@ -531,8 +539,10 @@ export async function updateHubParameters(
     };
 
     writeStoredProfile(updated);
-    if (presetChanged || diameterChanged) {
-      rotateHubCalibrationEpoch(normalizedId);
+    if (presetChanged) {
+      rotateHubCalibrationEpoch(normalizedId, 'full');
+    } else if (diameterChanged) {
+      rotateHubCalibrationEpoch(normalizedId, 'speed');
     }
     return cloneProfile(updated);
   });
@@ -567,14 +577,11 @@ export async function resetHubCalibration(hubId: string): Promise<HubProfile> {
       ...existing,
       tireDiameterMm: vehicle.stockTireDiameterMm,
       calibration: {
-        leftLimit: null,
-        rightLimit: null,
-        centerPos: null,
         kCal: 1.0,
       },
     };
     writeStoredProfile(updated);
-    rotateHubCalibrationEpoch(normalizedId);
+    rotateHubCalibrationEpoch(normalizedId, 'full');
     return cloneProfile(updated);
   });
 }
@@ -584,6 +591,6 @@ export async function forgetHub(hubId: string): Promise<void> {
   const normalizedId = hubId.trim();
   return withHubLock(normalizedId, () => {
     removeRaw(`${PROFILE_KEY_PREFIX}${normalizedId}`, memoryProfiles);
-    rotateHubCalibrationEpoch(normalizedId);
+    rotateHubCalibrationEpoch(normalizedId, 'full');
   });
 }

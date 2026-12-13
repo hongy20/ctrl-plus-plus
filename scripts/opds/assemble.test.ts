@@ -86,8 +86,10 @@ describe('assembleBook', () => {
     expect(result.markdown).toContain('# Part II: Proposed Changes (Not Yet Built) {#part-proposed}');
     expect(result.markdown).toContain('No active proposed changes are currently pending.');
     expect(result.markdown).not.toContain('Part III:');
-    expect(result.markdown).not.toContain('### Requirement:');
-    expect(result.markdown).not.toContain('#### Scenario:');
+    expect(result.markdown).not.toContain('## Purpose');
+    expect(result.markdown).not.toContain('## Requirements');
+    expect(result.markdown).toContain('### Requirement: B rule');
+    expect(result.markdown).toContain('#### Scenario: B test');
   });
 
   it('formats Part II proposed changes with progress, delta badges, and Part I back-links', () => {
@@ -162,9 +164,9 @@ describe('assembleBook', () => {
     expect(result.markdown).toContain('Progress: 0 of 2 tasks completed.');
     expect(result.markdown).toContain('Alkaline packs sag under load.');
     expect(result.markdown).toContain('*Updates current behavior in [Part I: Driving, Braking & Safety](#spec-vehicle-driver).*');
-    expect(result.markdown).toContain('#### [MODIFIES] Cutoff');
-    expect(result.markdown).toContain('#### [ADDS] Curve estimation');
-    expect(result.markdown).toContain('#### [REMOVES] Legacy export');
+    expect(result.markdown).toContain('#### [MODIFIES] Requirement: Cutoff');
+    expect(result.markdown).toContain('#### [ADDS] Requirement: Curve estimation');
+    expect(result.markdown).toContain('#### [REMOVES] Requirement: Legacy export');
     expect(result.markdown).toContain('**Scenario: Alkaline curve**\n\n- **WHEN** 7.63 V');
     expect(result.markdown).not.toContain('## Capabilities');
   });
