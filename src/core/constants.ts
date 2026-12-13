@@ -36,6 +36,7 @@ export const SPEED_CAL_RULER_STEP_METERS = 0.01;
 // Control & Safety Constants
 export const BRAKE_TICK_HZ = 20;
 export const BRAKE_MAX_DECEL_MPS2 = 0.8;
+export const DEFAULT_BRAKE_INTENSITY = 0.6;
 export const HOLD_BRAKE_SPEED_MPS = 0.05;
 export const SPEED_ZERO_DEADBAND_MPS = 0.01;
 export const WATCHDOG_TIMEOUT_MS = 1000;

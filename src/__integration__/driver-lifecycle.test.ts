@@ -462,9 +462,12 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await connectWithBattery(session, adapter, 85);
 
     expect(session.getState()).toBe('READY');
-    expect(session.hub.getProfile()?.name).toBe('Legacy Fox');
-    expect(session.hub.getProfile()?.ledColor).toBe('red');
-    expect(session.hub.getProfile()?.calibration).toEqual({
+    const loadedProfile = session.hub.getProfile();
+    expect(loadedProfile?.name).toBe('Legacy Fox');
+    expect(loadedProfile?.ledColor).toBe('red');
+    expect('steeringClampRatio' in (loadedProfile ?? {})).toBe(false);
+    expect('defaultBrakeIntensity' in (loadedProfile ?? {})).toBe(false);
+    expect(loadedProfile?.calibration).toEqual({
       leftLimit: -85,
       rightLimit: 85,
       centerPos: 0,
@@ -553,15 +556,15 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       kCal: 1.0,
     });
 
-    // Runtime steering uses 0.75 clamp ratio and endState = 127 (BRAKE)
+    // Runtime steering uses 100% of calibrated stops [-33, 40] and endState = 127 (BRAKE)
     adapter.clearSentPackets();
     await session.drive.setSteering(-1);
     await session.drive.setSteering(1);
     const steerCmds = adapter.sentPackets.filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d);
     expect(steerCmds.length).toBe(2);
-    expect(new DataView(steerCmds[0].buffer).getInt32(6, true)).toBe(-24);
+    expect(new DataView(steerCmds[0].buffer).getInt32(6, true)).toBe(-33);
     expect(steerCmds[0][12]).toBe(127);
-    expect(new DataView(steerCmds[1].buffer).getInt32(6, true)).toBe(31);
+    expect(new DataView(steerCmds[1].buffer).getInt32(6, true)).toBe(40);
     expect(steerCmds[1][12]).toBe(127);
   });
 

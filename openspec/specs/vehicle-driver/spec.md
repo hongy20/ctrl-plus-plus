@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines vehicle operating states, hub session initialization, calibrated steering and driving control, smooth progressive braking, motion monitoring, emergency stop, low-battery protection, and safe disconnection.
+Defines vehicle operating states, hub session initialization, calibrated steering and driving control, smooth progressive braking, telemetry watchdog protection, emergency stop, low-battery protection, and safe disconnection.
 
 ## Requirements
 
@@ -28,8 +28,8 @@ Upon connecting to a hub, the system SHALL query hub identity and status, load t
 - **WHEN** an error occurs during initialization after Bluetooth pairing succeeds
 - **THEN** the connection closes cleanly and the vehicle returns to Disconnected
 
-### Requirement: Calibrated steering control
-In Ready or Driving, steering SHALL reject unless calibrated in the current session; otherwise it SHALL map normalized left-to-right input within calibrated physical stops scaled by the active steering limit ratio and steer in the right physical direction regardless of motor wiring orientation.
+### Requirement: Full-range calibrated steering control
+In Ready or Driving, steering SHALL reject unless calibrated in the current session; otherwise it SHALL map normalized left-to-right input across `100%` of the calibrated physical stop span and steer in the right physical direction regardless of motor wiring orientation.
 
 #### Scenario: Uncalibrated steering rejects manual steering
 - **WHEN** steering is commanded before any steering calibration exists
@@ -39,12 +39,12 @@ In Ready or Driving, steering SHALL reject unless calibrated in the current sess
 - **WHEN** a hub reconnects with previously saved steering limits and steering is commanded before calibrating in the new session
 - **THEN** the command rejects without moving steering until session steering calibration completes
 
-#### Scenario: Calibrated steering maps input with steering limit ratio
-- **WHEN** steering stops are `[-100, +100]` centered at `0` with a `90%` steering limit ratio and full right (`+1.0`) is commanded
-- **THEN** steering targets `+90` within the allowed span
+#### Scenario: Calibrated steering uses 100% of the calibrated physical stop span
+- **WHEN** steering stops are `[-100, +100]` centered at `0` and full right (`+1.0`) or full left (`-1.0`) is commanded
+- **THEN** steering targets `+100` for full right and `-100` for full left across the full calibrated span
 
 #### Scenario: Reversed motor orientation maps steering direction correctly
-- **WHEN** steering wiring is reversed, homing detects stops at `90` (left) and `-110` (right), and full right (`+1.0`) is commanded at `100%` limit
+- **WHEN** steering wiring is reversed, homing detects stops at `90` (left) and `-110` (right), and full right (`+1.0`) is commanded
 - **THEN** ordered bounds `[-110, 90]` centered at `-10` are stored and steering commands `-110` (physical right)
 
 ### Requirement: Driving speed control
@@ -59,7 +59,7 @@ In Ready or Driving, setting a target speed SHALL cancel any active braking ramp
 - **THEN** any active braking ramp cancels, the drive motor stops, and state becomes Ready
 
 ### Requirement: Smooth progressive braking
-Braking SHALL support full stop and partial slowdown at configurable intensity, ramp smoothly while skipping duplicate steps, hold wheels stopped near standstill (`< 0.05 m/s`), clamp safely while accelerating, reject speeding up or reversing, and report interruption if superseded.
+Braking SHALL support full stop and partial slowdown at configurable intensity (defaulting to `60%` when intensity is omitted), ramp smoothly while skipping duplicate steps, hold wheels stopped near standstill (`< 0.05 m/s`), clamp safely while accelerating, reject speeding up or reversing, and report interruption if superseded.
 
 #### Scenario: Full progressive brake engages standstill hold near zero
 - **WHEN** a full brake is triggered while driving at `1.0 m/s`
@@ -89,19 +89,23 @@ Braking SHALL support full stop and partial slowdown at configurable intensity, 
 - **WHEN** an active partial brake is interrupted by a new brake, drive speed command, or emergency stop before reaching its target
 - **THEN** the interrupted brake reports incomplete rather than completed
 
-### Requirement: Connection safety monitor during motion
-While Driving or Calibrating, the system SHALL poll active motor feedback as needed and trigger an emergency stop automatically if monitored motor feedback stops arriving for `1000 ms`, regardless of telemetry from unrelated sensors.
+#### Scenario: Braking without explicit intensity uses the 60% default
+- **WHEN** braking is triggered while driving without specifying an intensity
+- **THEN** progressive braking ramps smoothly using the driver's `60%` default braking intensity
+
+### Requirement: Telemetry watchdog during motion
+While Driving or Calibrating, the system SHALL run a `1000 ms` telemetry watchdog (max time allowed without fresh feedback from the active motor), polling active motor feedback as needed and triggering an emergency stop automatically if no feedback arrives for `1000 ms`, regardless of telemetry from unrelated sensors.
 
 #### Scenario: Telemetry silence triggers emergency stop
 - **WHEN** the vehicle is driving or calibrating and no feedback arrives from the monitored motor for `1000 ms`
-- **THEN** emergency stop triggers automatically even if another motor still reports updates
+- **THEN** the telemetry watchdog triggers an emergency stop automatically even if another motor still reports updates
 
-#### Scenario: Regular feedback keeps motion monitor armed
+#### Scenario: Regular feedback keeps telemetry watchdog armed
 - **WHEN** feedback from the monitored motor continues arriving within `1000 ms` during motion
-- **THEN** the safety timer resets and no false emergency stop occurs
+- **THEN** the telemetry watchdog resets and no false emergency stop occurs
 
-### Requirement: Immediate emergency stop
-When disconnected, emergency stop SHALL clear local state without hub commands; when connected, it SHALL synchronously latch Emergency Stop, cancel in-flight driving or calibration so stale responses cannot revert state, and send drive brake and steering release ahead of ordinary commands.
+### Requirement: Emergency stop behavior
+When disconnected, emergency stop SHALL clear local state without hub commands; when connected, it SHALL synchronously latch Emergency Stop, cancel in-flight driving or calibration so stale responses cannot revert state, and send emergency stop commands (brake the drive motor and cut steering power) ahead of ordinary commands.
 
 #### Scenario: Emergency stop while disconnected stays Disconnected without hub writes
 - **WHEN** emergency stop is triggered while disconnected
@@ -109,7 +113,7 @@ When disconnected, emergency stop SHALL clear local state without hub commands; 
 
 #### Scenario: Emergency stop halts motors immediately
 - **WHEN** emergency stop is triggered during driving or calibration
-- **THEN** active timers and routines abort, active drive braking and steering release are sent, and state enters Emergency Stop
+- **THEN** active timers and routines abort, emergency stop commands brake the drive motor and cut steering power, and state enters Emergency Stop
 
 #### Scenario: Emergency stop latches synchronously before writes finish
 - **WHEN** emergency stop is triggered while driving and a new speed command arrives before stop commands finish sending
@@ -117,11 +121,11 @@ When disconnected, emergency stop SHALL clear local state without hub commands; 
 
 #### Scenario: In-flight drive completion cannot overwrite Emergency Stop
 - **WHEN** a drive command is in flight when emergency stop triggers and that write settles afterward
-- **THEN** the stale completion does not return state to Driving or restart motion monitoring, and Emergency Stop persists until resumed
+- **THEN** the stale completion does not return state to Driving or re-arm the telemetry watchdog, and Emergency Stop persists until resumed
 
-#### Scenario: Watchdog emergency stop retains full send window on an open link
-- **WHEN** the motion monitor expires while the Bluetooth link is still open and triggers emergency stop
-- **THEN** emergency stop commands receive a full send deadline (whereas a simultaneously timed-out ordinary write closes Bluetooth immediately via link-loss safety)
+#### Scenario: Telemetry watchdog emergency stop retains full send timeout on an open link
+- **WHEN** the telemetry watchdog expires while the Bluetooth link is still open and triggers emergency stop
+- **THEN** each emergency stop command receives the full `500 ms` command send timeout (whereas a simultaneously timed-out ordinary command closes Bluetooth immediately via link-loss safety)
 
 ### Requirement: Resuming from emergency stop
 Resuming from Emergency Stop SHALL transition back to Ready only after emergency-stop writes finish sending, while Bluetooth remains connected, and while battery is at or above the `10%` safety cutoff; otherwise resume SHALL reject.
@@ -145,12 +149,12 @@ When reported hub battery drops below `10%` while connected, the system SHALL im
 - **WHEN** a connected hub reports battery at `9%` (below the `10%` cutoff)
 - **THEN** emergency stop fires immediately and subsequent driving, steering, calibration, and resume attempts reject
 
-### Requirement: Safe hub disconnection
-Voluntary disconnection SHALL lock out new motor commands, brake the drive and release steering ahead of queued traffic, wait while moving until stopped (or link timeout), and close Bluetooth cleanly; unexpected Bluetooth loss during driving or calibration SHALL clear active routines, flag unexpected loss, and permit immediate reconnection.
+### Requirement: Voluntary and unexpected disconnection
+Voluntary disconnection SHALL lock out new motor commands, brake the drive motor and cut steering power ahead of queued traffic, wait while moving until stopped (or link timeout), and close Bluetooth cleanly; unexpected Bluetooth loss during driving or calibration SHALL clear active routines, flag unexpected loss, and permit immediate reconnection.
 
-#### Scenario: Voluntary disconnect supersedes queued commands to brake and release steering
+#### Scenario: Voluntary disconnect supersedes queued commands to brake drive and cut steering power
 - **WHEN** disconnect is triggered while connected with ordinary motor commands queued
-- **THEN** active routines abort, queued motor commands cancel, drive brake and steering release run before Bluetooth closes, and unexpected-disconnect remains false
+- **THEN** active routines abort, queued motor commands cancel, commands to brake the drive motor and cut steering power run before Bluetooth closes, and unexpected-disconnect remains false
 
 #### Scenario: Voluntary disconnect while moving holds brake until stopped
 - **WHEN** disconnect is triggered while moving (`>= 0.05 m/s`) and braking succeeds

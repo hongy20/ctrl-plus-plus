@@ -14,8 +14,6 @@ const BUGGY_42124: VehicleProfile = Object.freeze({
   stockTireDiameterMm: 75.1,
   driveGearRatio: 28 / 36,
   motorMaxRpm: 250,
-  defaultSteeringClampRatio: 0.75,
-  defaultBrakeIntensity: 0.6,
 });
 
 /** Immutable catalog of official LEGO Technic / Powered Up vehicle profiles. */

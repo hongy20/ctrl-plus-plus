@@ -418,7 +418,6 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     let stoppedCount = 0;
 
     const ctx = {
-      defaultBrakeIntensity: 0.5,
       getLiveSpeedMps: () => liveSpeed,
       getCommandedSpeedMps: () => commandedSpeed,
       sendDriveSpeed: async (mps: number) => {
@@ -445,6 +444,16 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 16);
     expect(await partialPromise).toEqual({ completed: true });
     expect(holdCount).toBe(0);
+    expect(speeds[speeds.length - 1]).toBeCloseTo(0.4, 6);
+
+    // Omitted intensity falls back to DEFAULT_BRAKE_INTENSITY (60% -> 0.024 m/s per tick)
+    liveSpeed = 1.0;
+    commandedSpeed = 1.0;
+    const defaultStartIdx = speeds.length;
+    const defaultIntensityPromise = controller.brake(undefined, 0.4, ctx);
+    await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 26);
+    expect(await defaultIntensityPromise).toEqual({ completed: true });
+    expect(speeds[defaultStartIdx]).toBeCloseTo(0.976, 6);
     expect(speeds[speeds.length - 1]).toBeCloseTo(0.4, 6);
 
     // Clamp without accelerating when live = 0.2, commanded = 1.0, target = 0.8
@@ -603,7 +612,6 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     let stoppedCount = 0;
 
     const ctx = {
-      defaultBrakeIntensity: 0.6,
       getLiveSpeedMps: () => liveSpeed,
       getCommandedSpeedMps: () => commandedSpeed,
       sendDriveSpeed: async (mps: number) => {

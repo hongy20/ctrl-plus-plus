@@ -503,12 +503,11 @@ export class VehicleDriver {
 
     const clamped = Math.max(-1, Math.min(1, angleNorm));
     const signedNorm = clamped * this.vehicleProfile.steerPolarity;
-    const clampRatio = this.hubProfile?.steeringClampRatio ?? 1.0;
 
     const targetPos =
       signedNorm >= 0
-        ? Math.round(cal.centerPos + signedNorm * (cal.rightLimit - cal.centerPos) * clampRatio)
-        : Math.round(cal.centerPos + signedNorm * (cal.centerPos - cal.leftLimit) * clampRatio);
+        ? Math.round(cal.centerPos + signedNorm * (cal.rightLimit - cal.centerPos))
+        : Math.round(cal.centerPos + signedNorm * (cal.centerPos - cal.leftLimit));
 
     await this.sendOrdinary(
       encodeGoToAbsolutePosition(
@@ -524,12 +523,9 @@ export class VehicleDriver {
 
   async brake(intensity?: number, targetSpeedMps = 0): Promise<BrakeResult> {
     this.assertCanControl('brake');
-    const defaultIntensity =
-      this.hubProfile?.defaultBrakeIntensity ?? this.vehicleProfile.defaultBrakeIntensity;
     let lastSentSpeedPct: number | null = null;
 
     return this.brakeController.brake(intensity, targetSpeedMps, {
-      defaultBrakeIntensity: defaultIntensity,
       getLiveSpeedMps: () => this.getCurrentSpeedMps(),
       getCommandedSpeedMps: () => this.commandedSpeedMps,
       onAccepted: () => {

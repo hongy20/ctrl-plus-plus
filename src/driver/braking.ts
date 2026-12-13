@@ -1,12 +1,12 @@
 import {
   BRAKE_MAX_DECEL_MPS2,
   BRAKE_TICK_HZ,
+  DEFAULT_BRAKE_INTENSITY,
   HOLD_BRAKE_SPEED_MPS,
 } from '../core/constants.ts';
 import type { BrakeResult } from '../core/contracts.ts';
 
 export interface BrakeContext {
-  defaultBrakeIntensity: number;
   getLiveSpeedMps: () => number;
   getCommandedSpeedMps: () => number;
   sendDriveSpeed: (targetMps: number) => Promise<void>;
@@ -33,7 +33,7 @@ export class BrakeController {
       throw new Error('Brake intensity must be a finite number.');
     }
 
-    const effectiveIntensity = Math.min(1.0, Math.max(0.01, intensity ?? ctx.defaultBrakeIntensity));
+    const effectiveIntensity = Math.min(1.0, Math.max(0.01, intensity ?? DEFAULT_BRAKE_INTENSITY));
     const liveSpeedMps = ctx.getLiveSpeedMps();
     const commandedSpeedMps = ctx.getCommandedSpeedMps();
     const maxActiveMag = Math.max(Math.abs(liveSpeedMps), Math.abs(commandedSpeedMps));

@@ -163,14 +163,6 @@ function isValidHubProfile(value: unknown): value is HubProfile {
     candidate.legoSetId.trim().length === 0 ||
     !isHubLedColor(candidate.ledColor) ||
     !isFinitePositive(candidate.tireDiameterMm) ||
-    typeof candidate.steeringClampRatio !== 'number' ||
-    !Number.isFinite(candidate.steeringClampRatio) ||
-    candidate.steeringClampRatio <= 0 ||
-    candidate.steeringClampRatio > 1 ||
-    typeof candidate.defaultBrakeIntensity !== 'number' ||
-    !Number.isFinite(candidate.defaultBrakeIntensity) ||
-    candidate.defaultBrakeIntensity < 0 ||
-    candidate.defaultBrakeIntensity > 1 ||
     typeof candidate.lastConnectedAt !== 'number' ||
     !Number.isFinite(candidate.lastConnectedAt) ||
     !candidate.calibration ||
@@ -189,8 +181,13 @@ function isValidHubProfile(value: unknown): value is HubProfile {
 
 function cloneProfile(profile: HubProfile): HubProfile {
   return {
-    ...profile,
+    hubId: profile.hubId,
+    name: profile.name,
+    legoSetId: profile.legoSetId,
+    ledColor: profile.ledColor,
+    tireDiameterMm: profile.tireDiameterMm,
     calibration: { ...profile.calibration },
+    lastConnectedAt: profile.lastConnectedAt,
   };
 }
 
@@ -407,8 +404,6 @@ export async function getOrCreateHubProfile(
       legoSetId: vehicle.legoSetId,
       ledColor: randomHubLedColor(),
       tireDiameterMm: vehicle.stockTireDiameterMm,
-      steeringClampRatio: vehicle.defaultSteeringClampRatio,
-      defaultBrakeIntensity: vehicle.defaultBrakeIntensity,
       calibration: {
         leftLimit: null,
         rightLimit: null,
@@ -497,24 +492,6 @@ function validateParametersPatch(patch: HubParametersPatch): void {
   if (patch.tireDiameterMm !== undefined && !isFinitePositive(patch.tireDiameterMm)) {
     throw new Error('Invalid tireDiameterMm: must be a finite number greater than 0.');
   }
-  if (
-    patch.steeringClampRatio !== undefined &&
-    (typeof patch.steeringClampRatio !== 'number' ||
-      !Number.isFinite(patch.steeringClampRatio) ||
-      patch.steeringClampRatio <= 0 ||
-      patch.steeringClampRatio > 1)
-  ) {
-    throw new Error('Invalid steeringClampRatio: must be within (0, 1].');
-  }
-  if (
-    patch.defaultBrakeIntensity !== undefined &&
-    (typeof patch.defaultBrakeIntensity !== 'number' ||
-      !Number.isFinite(patch.defaultBrakeIntensity) ||
-      patch.defaultBrakeIntensity < 0 ||
-      patch.defaultBrakeIntensity > 1)
-  ) {
-    throw new Error('Invalid defaultBrakeIntensity: must be within [0, 1].');
-  }
 }
 
 /** Validate and persist user overrides; resets defaults/calibration on preset or tire diameter change. */
@@ -536,12 +513,6 @@ export async function updateHubParameters(
 
     const nextTireDiameterMm =
       patch.tireDiameterMm ?? (vehicle ? vehicle.stockTireDiameterMm : existing.tireDiameterMm);
-    const nextSteeringClampRatio =
-      patch.steeringClampRatio ??
-      (vehicle ? vehicle.defaultSteeringClampRatio : existing.steeringClampRatio);
-    const nextBrakeIntensity =
-      patch.defaultBrakeIntensity ??
-      (vehicle ? vehicle.defaultBrakeIntensity : existing.defaultBrakeIntensity);
 
     const diameterChanged = !presetChanged && nextTireDiameterMm !== existing.tireDiameterMm;
     const nextCalibration: HubCalibration = presetChanged
@@ -556,8 +527,6 @@ export async function updateHubParameters(
       ledColor: patch.ledColor ?? existing.ledColor,
       legoSetId: nextLegoSetId,
       tireDiameterMm: nextTireDiameterMm,
-      steeringClampRatio: nextSteeringClampRatio,
-      defaultBrakeIntensity: nextBrakeIntensity,
       calibration: nextCalibration,
     };
 
@@ -597,8 +566,6 @@ export async function resetHubCalibration(hubId: string): Promise<HubProfile> {
     const updated: HubProfile = {
       ...existing,
       tireDiameterMm: vehicle.stockTireDiameterMm,
-      steeringClampRatio: vehicle.defaultSteeringClampRatio,
-      defaultBrakeIntensity: vehicle.defaultBrakeIntensity,
       calibration: {
         leftLimit: null,
         rightLimit: null,

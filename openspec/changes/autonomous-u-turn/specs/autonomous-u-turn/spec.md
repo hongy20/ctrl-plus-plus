@@ -30,14 +30,14 @@ When started in Ready with calibrated steering, live heading telemetry, and no a
 - **THEN** the drive motor brakes, steering centers, vehicle state returns to Ready, and the maneuver reports reaching the leg limit
 
 ### Requirement: Instant human and safety override for active maneuvers
-Manual speed, steering, or braking commands, emergency stop, disconnect, low-battery cutoff, motion-monitor silence, and calibration resets SHALL immediately cancel an active U-turn without sending stale maneuver commands, allowing immediate manual takeover or preserving fault state while reporting the maneuver as aborted.
+Manual speed, steering, or braking commands, emergency stop, disconnect, low-battery cutoff, telemetry watchdog timeout, and calibration resets SHALL immediately cancel an active U-turn without sending stale maneuver commands, allowing immediate manual takeover or preserving fault state while reporting the maneuver as aborted.
 
 #### Scenario: Manual teleop preempts an active U-turn immediately
 - **WHEN** a manual speed, steering, or brake command is issued mid-U-turn
 - **THEN** pending maneuver steps and timers cancel immediately, no stale maneuver motor command sends afterward, manual control takes over normally, and the interrupted U-turn reports aborted
 
 #### Scenario: Safety or disconnect event aborts active U-turn and preserves fault state
-- **WHEN** emergency stop, Bluetooth disconnect, low-battery cutoff, or motion-monitor silence occurs during an active U-turn
+- **WHEN** emergency stop, Bluetooth disconnect, low-battery cutoff, or telemetry watchdog timeout occurs during an active U-turn
 - **THEN** the maneuver aborts immediately without post-fault commands, Emergency Stop or Disconnected state stays active, and the interrupted U-turn reports aborted
 
 ### Requirement: Session and bench U-turn integration
