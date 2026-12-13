@@ -57,6 +57,11 @@
    | `HEADING_HOLD_MIN_STEP_DEG` | `2` |
    | `HEADING_HOLD_MAX_HZ` | `10` |
 
+7. **Calibration positions steering with the driving hold power.**
+   - *Decision*: In `calibration.ts` (fallback centre, `moveSteerAndWait` roll-trim re-centring, final centre) and in the speed-cal `moveSteerAndWait` in `vehicle-driver.ts`, pass `STEER_MAX_POWER` instead of `STEER_CAL_MAX_POWER`, keeping `STEER_CAL_SPEED`. The homing `StartSpeed` stop-seeking pushes keep `STEER_CAL_MAX_POWER`, so pushing against the end stops stays gentle.
+   - *Rationale*: The 2026-12-12 floor trace shows the power-40 hold stopped short (`11` vs `7`) and was pushed `10 → 1` while rolling. The trimmed `centerPos` was therefore measured under different steering stiffness than runtime (`75`). Matching the hold makes the trim result valid for driving, and gives heading hold a better starting point.
+   - *Alternative*: Raise `STEER_CAL_MAX_POWER` for everything. Rejected: homing would then push the stops harder for no benefit, and the homing traces (same limits lifted and on the floor) show the stop seek already works.
+
 ## Risks / Trade-offs
 
 - **[Wrong `imuYawPolarity` or steering sign makes the loop push the drift further]** → Bench verification of the sign comes first (task 5.x). An integration test covers the sign convention. A runaway guard disengages with reason `diverging` if `|error|` keeps growing past `3 × HEADING_HOLD_MAX_CORRECTION_NORM / HEADING_HOLD_KP` degrees while the correction is saturated.

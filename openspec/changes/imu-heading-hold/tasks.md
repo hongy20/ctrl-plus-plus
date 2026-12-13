@@ -4,6 +4,7 @@
 
 - [ ] 1.1 Add the `HEADING_HOLD_*` tuning constants from `design.md` to `src/core/constants.ts`; verify `npm run lint` passes.
 - [ ] 1.2 Implement the pure `HeadingHoldController` (`engage`, `update`, `reset`) in `src/driver/heading-hold.ts`: settle window, reference capture, deadband, PI with direction sign, anti-windup, minimum-speed gating, stale-IMU `null`, and a `diverging` guard. Verify with `src/driver/heading-hold.test.ts`, which covers forward and reverse sign, integral convergence, no wind-up at standstill, and the stale-IMU and settle behaviour.
+- [ ] 1.3 Switch post-homing calibration steering positioning to `STEER_MAX_POWER` (fallback centre, roll-trim re-centring, final centre in `calibration.ts`; speed-cal centring in `vehicle-driver.ts`), keeping homing `StartSpeed` at `STEER_CAL_MAX_POWER`. Verify with updated `calibration-braking.test.ts` / `vehicle-driver.test.ts` assertions on the encoded power bytes.
 
 ## 2. Driver integration
 
