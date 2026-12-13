@@ -46,6 +46,7 @@ h4 {
 
 p {
   margin: 0.45em 0;
+  text-indent: 0;
 }
 
 ul,
@@ -56,6 +57,21 @@ ol {
 
 li {
   margin: 0.25em 0;
+  text-indent: 0;
+}
+
+nav#toc ol,
+nav ol,
+ol.toc {
+  list-style-type: none;
+  padding-left: 0;
+}
+
+nav#toc ol ol,
+nav ol ol,
+ol.toc ol {
+  list-style-type: none;
+  padding-left: 1.1em;
 }
 
 code,

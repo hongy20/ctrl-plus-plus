@@ -1,6 +1,7 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   assembleBook,
@@ -69,6 +70,9 @@ describe('assembleBook', () => {
 
     expect(result.specCount).toBe(4);
     expect(result.changeCount).toBe(0);
+    expect(result.implementedCount).toBe(0);
+    expect(result.inProgressCount).toBe(0);
+    expect(result.proposedCount).toBe(0);
 
     const betaPos = result.markdown.indexOf('## 1. Beta Chapter {#spec-beta-spec}');
     const alphaPos = result.markdown.indexOf('## 2. Alpha Chapter {#spec-alpha-spec}');
@@ -79,7 +83,9 @@ describe('assembleBook', () => {
     expect(alphaPos).toBeGreaterThan(betaPos);
     expect(aardvarkPos).toBeGreaterThan(alphaPos);
     expect(zebraPos).toBeGreaterThan(aardvarkPos);
+    expect(result.markdown).toContain('# Part II: Proposed Changes (Not Yet Built) {#part-proposed}');
     expect(result.markdown).toContain('No active proposed changes are currently pending.');
+    expect(result.markdown).not.toContain('Part III:');
     expect(result.markdown).not.toContain('### Requirement:');
     expect(result.markdown).not.toContain('#### Scenario:');
   });
@@ -110,7 +116,7 @@ describe('assembleBook', () => {
             '## Capabilities',
             '- `vehicle-driver`: modified',
           ].join('\n'),
-          tasksMarkdown: '- [x] 1.1 Done\n- [ ] 1.2 Pending\n',
+          tasksMarkdown: '- [ ] 1.1 First task\n- [ ] 1.2 Second task\n',
           deltaSpecs: [
             {
               capabilityId: 'vehicle-driver',
@@ -149,9 +155,11 @@ describe('assembleBook', () => {
     });
 
     expect(result.changeCount).toBe(1);
+    expect(result.proposedCount).toBe(1);
+    expect(result.markdown).toContain('# Part II: Proposed Changes (Not Yet Built) {#part-proposed}');
     expect(result.markdown).toContain('## [PROPOSED] Battery Curves {#change-battery-curves}');
     expect(result.markdown).toContain('PROPOSED CHANGE — NOT YET BUILT');
-    expect(result.markdown).toContain('Progress: 1 of 2 tasks completed.');
+    expect(result.markdown).toContain('Progress: 0 of 2 tasks completed.');
     expect(result.markdown).toContain('Alkaline packs sag under load.');
     expect(result.markdown).toContain('*Updates current behavior in [Part I: Driving, Braking & Safety](#spec-vehicle-driver).*');
     expect(result.markdown).toContain('#### [MODIFIES] Cutoff');
@@ -159,6 +167,119 @@ describe('assembleBook', () => {
     expect(result.markdown).toContain('#### [REMOVES] Legacy export');
     expect(result.markdown).toContain('**Scenario: Alkaline curve**\n\n- **WHEN** 7.63 V');
     expect(result.markdown).not.toContain('## Capabilities');
+  });
+
+  it('separates implemented, in-progress, and proposed changes across Parts II, III, and IV', () => {
+    const result = assembleBook({
+      bookOrder: [],
+      specs: [],
+      activeChanges: [
+        {
+          id: 'done-feature',
+          proposalMarkdown: '# Proposal\n\n## Why\n\nShipped.\n',
+          tasksMarkdown: '- [x] 1.1 Task A\n- [x] 1.2 Task B\n',
+          deltaSpecs: [],
+        },
+        {
+          id: 'wip-feature',
+          proposalMarkdown: '# Proposal\n\n## Why\n\nBuilding.\n',
+          tasksMarkdown: '- [x] 1.1 Task A\n- [ ] 1.2 Task B\n',
+          deltaSpecs: [],
+        },
+        {
+          id: 'future-feature',
+          proposalMarkdown: '# Proposal\n\n## Why\n\nPlanned.\n',
+          tasksMarkdown: '- [ ] 1.1 Task A\n- [ ] 1.2 Task B\n',
+          deltaSpecs: [],
+        },
+        {
+          id: 'draft-feature',
+          proposalMarkdown: '# Proposal\n\n## Why\n\nDrafting.\n',
+          tasksMarkdown: '',
+          deltaSpecs: [],
+        },
+      ],
+      buildDate: '2026-12-13',
+      commitSha: 'abc1234',
+    });
+
+    expect(result.changeCount).toBe(4);
+    expect(result.implementedCount).toBe(1);
+    expect(result.inProgressCount).toBe(1);
+    expect(result.proposedCount).toBe(2);
+
+    const partII = result.markdown.indexOf('# Part II: Implemented Changes (Awaiting Archive) {#part-implemented}');
+    const partIII = result.markdown.indexOf('# Part III: In-Progress Changes (Partially Built) {#part-in-progress}');
+    const partIV = result.markdown.indexOf('# Part IV: Proposed Changes (Not Yet Built) {#part-proposed}');
+
+    expect(partII).toBeGreaterThan(-1);
+    expect(partIII).toBeGreaterThan(partII);
+    expect(partIV).toBeGreaterThan(partIII);
+
+    expect(result.markdown).toContain('## [IMPLEMENTED] Done Feature {#change-done-feature}');
+    expect(result.markdown).toContain('<strong>IMPLEMENTED — AWAITING ARCHIVE</strong><br/>Progress: 2 of 2 tasks completed.');
+    expect(result.markdown).toContain('## [IN PROGRESS] Wip Feature {#change-wip-feature}');
+    expect(result.markdown).toContain('<strong>IN PROGRESS — PARTIALLY BUILT</strong><br/>Progress: 1 of 2 tasks completed.');
+    expect(result.markdown).toContain('## [PROPOSED] Future Feature {#change-future-feature}');
+    expect(result.markdown).toContain('## [PROPOSED] Draft Feature {#change-draft-feature}');
+    expect(result.markdown).toContain('Progress: planning in review.');
+  });
+
+  it('omits empty intermediate parts and renumbers remaining active parts sequentially', () => {
+    const wipAndProposed = assembleBook({
+      bookOrder: [],
+      specs: [],
+      activeChanges: [
+        {
+          id: 'wip-change',
+          proposalMarkdown: '',
+          tasksMarkdown: '- [x] 1.1 Done\n- [ ] 1.2 Pending\n',
+          deltaSpecs: [],
+        },
+        {
+          id: 'new-change',
+          proposalMarkdown: '',
+          tasksMarkdown: '- [ ] 1.1 Pending\n',
+          deltaSpecs: [],
+        },
+      ],
+      buildDate: '2026-12-13',
+      commitSha: 'abc1234',
+    });
+
+    expect(wipAndProposed.markdown).not.toContain('Implemented Changes');
+    expect(wipAndProposed.markdown).toContain('# Part II: In-Progress Changes (Partially Built) {#part-in-progress}');
+    expect(wipAndProposed.markdown).toContain('# Part III: Proposed Changes (Not Yet Built) {#part-proposed}');
+    expect(wipAndProposed.markdown).not.toContain('Part IV:');
+
+    const onlyImplemented = assembleBook({
+      bookOrder: [],
+      specs: [],
+      activeChanges: [
+        {
+          id: 'ready-change',
+          proposalMarkdown: '',
+          tasksMarkdown: '- [x] 1.1 Done\n',
+          deltaSpecs: [],
+        },
+      ],
+      buildDate: '2026-12-13',
+      commitSha: 'abc1234',
+    });
+
+    expect(onlyImplemented.markdown).toContain('# Part II: Implemented Changes (Awaiting Archive) {#part-implemented}');
+    expect(onlyImplemented.markdown).not.toContain('In-Progress Changes');
+    expect(onlyImplemented.markdown).not.toContain('Proposed Changes');
+  });
+});
+
+describe('epub.css', () => {
+  it('disables default TOC list markers and paragraph first-line indentation', () => {
+    const cssPath = join(dirname(fileURLToPath(import.meta.url)), 'epub.css');
+    const css = readFileSync(cssPath, 'utf8');
+
+    expect(css).toMatch(/p\s*\{[^}]*text-indent:\s*0\s*;/);
+    expect(css).toMatch(/ol\.toc\s*\{[^}]*list-style-type:\s*none\s*;/);
   });
 });
 
@@ -209,6 +330,8 @@ describe('loadOpenSpecInputs', () => {
 
       expect(book.specCount).toBe(1);
       expect(book.changeCount).toBe(1);
+      expect(book.inProgressCount).toBe(1);
+      expect(book.markdown).toContain('## [IN PROGRESS] New Feature {#change-new-feature}');
       expect(book.markdown).toContain('Visible motivation.');
       expect(book.markdown).toContain('Progress: 1 of 2 tasks completed.');
       expect(book.markdown).not.toContain('SECRET_ARCHIVED_TEXT');

@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           TITLE="Ctrl++ Specifications (${BUILD_DATE} · ${COMMIT_SHA})"
-          NOTES="OpenSpec e-book compiled from commit \`${COMMIT_SHA}\` (Part I: ${SPEC_COUNT} specifications; Part II: ${CHANGE_COUNT} active proposals)."
+          NOTES="OpenSpec e-book compiled from commit \`${COMMIT_SHA}\` (Part I: ${SPEC_COUNT} specifications; Active changes: ${CHANGE_COUNT})."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist-opds/ctrl-plus-plus-specs.epub --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"

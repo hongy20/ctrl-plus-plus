@@ -13,7 +13,7 @@ The session SHALL provide unified, state-derived control availability flags—co
 - **WHEN** the session transitions across Disconnected, Ready, Calibrating, Driving, and Emergency Stop states
 - **THEN** control availability accurately reports which actions are permitted, enabling speed calibration only when calibration is allowed and current-session steering is ready
 
-### Requirement: Volatile Hub LED color control
+### Requirement: Temporary Hub LED color control
 When connected in an allowed operating state, setting the Hub LED SHALL accept one of the 10 named LEGO preset colors (`pink`, `purple`, `blue`, `light-blue`, `cyan`, `green`, `yellow`, `orange`, `red`, `white`), apply it temporarily for the session, save the choice to the hub's profile, and reject invalid inputs or disconnected requests.
 
 #### Scenario: Valid LED color updates hardware and stored profile

@@ -1,17 +1,11 @@
 schema: spec-driven
 
 context: |
-  - Strictly volatile per-session BLE commands only: never persist Hub properties (`0x01` Set / `0x04` Reset) or modify hub firmware.
+  - Send only temporary, per-session BLE commands (resetting on power-off): never persist Hub properties (`0x01` Set / `0x04` Reset) or modify hub firmware.
   - Primary reference rig is stock LEGO Technic `42124` Off-Road Buggy (`TechnicHub 88012`), non-destructive (no hardware/wire modifications).
-  - When fixing newly discovered bugs or edge cases, add regression scenarios to integration tests (`src/__integration__/`) whenever possible.
-
-operations:
-  apply:
-    guidance:
-      - "Before committing or opening a PR, isolate only the intended diff (so unrelated tracked unstaged edits are not included), stage only intended files (avoid indiscriminate staging), and inspect `git diff --cached` for secrets."
+  - Cover every runtime spec scenario with a unit or integration test (and add `src/__integration__/` regressions for bug fixes when feasible); do not unit-test build/CI config files.
 
 rules:
   specs:
-    - Describe externally observable behavior, error/rejection conditions, and user-meaningful thresholds in plain language accessible to non-technical readers.
-    - Never include source file paths, TypeScript/JavaScript class/function/method/constant identifiers, protocol hex bytes/opcodes, internal formulas, constant-export mandates, mock test doubles, or pure coding/tooling conventions (those belong in design.md, code, or linter config).
-    - Keep each requirement description concise (500 characters or fewer) and use normative SHALL/MUST wording with testable WHEN/THEN scenarios.
+    - Write plain-language, behavior-only specs for non-technical readers; keep file paths, code identifiers, protocol bytes, formulas, and tooling rules in `design.md`.
+    - Keep requirements concise (<= 500 chars) with SHALL/MUST wording and testable WHEN/THEN scenarios.

@@ -21,11 +21,15 @@ Automated checks SHALL run the full unit and integration test suite on every pus
 - **THEN** the test gate fails and blocks downstream publishing
 
 ### Requirement: Automated production build and publishing
-The delivery pipeline SHALL build the production web app on pushes to the main branch, manual triggers, and open pull requests, and—after quality checks pass on main-branch pushes or manual triggers—publish the app to the public site root, removing stale root files while preserving separately published folders such as pull request previews.
+The delivery pipeline SHALL build the production web app on pushes to the main branch, manual triggers, and open pull requests, and—after quality checks pass on main-branch pushes or manual triggers—publish the app to the public site root, removing stale root files while preserving separately published folders such as pull request previews and the published OPDS documentation catalog.
 
 #### Scenario: Main branch push publishes app without deleting active previews
 - **WHEN** commits are pushed to the main branch and lint, test, coverage, and build checks succeed while an active pull request preview exists
 - **THEN** the pipeline publishes the fresh production app to the site root, removes outdated root files, and leaves active pull request previews intact
+
+#### Scenario: Main branch push preserves published OPDS documentation catalog
+- **WHEN** commits are pushed to the main branch and the production web app publishes to the site root while the `/opds/` catalog folder exists
+- **THEN** the pipeline preserves the `/opds/` catalog files alongside active pull request previews
 
 #### Scenario: Manual trigger rebuilds and publishes main site
 - **WHEN** an operator triggers the delivery pipeline manually on the main branch and quality checks pass
@@ -47,7 +51,7 @@ For same-repository pull requests targeting the main branch, the pipeline SHALL 
 - **THEN** automated lint, test, and build checks run normally while preview publishing and pull request commenting are skipped
 
 ### Requirement: Installable web app packaging
-Production builds SHALL package the application as an installable standalone mobile web app with app icons, exclude separately hosted subdirectories such as pull request previews from offline navigation fallback, and omit offline caching and install metadata from isolated preview builds.
+Production builds SHALL package the application as an installable standalone mobile web app with app icons, exclude separately hosted subdirectories such as pull request previews and the OPDS documentation catalog from offline navigation fallback, and omit offline caching and install metadata from isolated preview builds.
 
 #### Scenario: Production build emits standalone install metadata
 - **WHEN** a production build finishes
@@ -60,3 +64,7 @@ Production builds SHALL package the application as an installable standalone mob
 #### Scenario: Production offline caching excludes preview paths
 - **WHEN** the production service worker is generated
 - **THEN** navigation fallback rules exclude pull request preview paths so cached production pages never intercept preview links
+
+#### Scenario: Production offline caching excludes OPDS catalog paths
+- **WHEN** the production service worker is generated
+- **THEN** navigation fallback rules exclude the `/opds/` documentation catalog path so direct browser or e-reader requests never fall back to the cached web app

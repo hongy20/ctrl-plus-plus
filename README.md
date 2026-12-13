@@ -32,7 +32,7 @@ Every OpenSpec documentation update on `main` compiles a reflowable EPUB3, archi
 - **OPDS Catalog URL:** `https://hongy20.github.io/ctrl-plus-plus/opds/catalog.xml`
 - **Structure:**
   - **Part I — Current Behavior:** Shipped behavior and system rules currently active on `main`.
-  - **Part II — Proposed Changes (Not Yet Built):** Active unarchived proposals clearly marked `[PROPOSED]` with task progress and links back to Part I.
+  - **Part II+ — Active Changes:** Unarchived changes separated by progress into Implemented (`[IMPLEMENTED]`), In-Progress (`[IN PROGRESS]`), and Proposed (`[PROPOSED]`) parts with task counts and links back to Part I (empty intermediate parts are omitted).
 - **Historical Releases:** All published EPUB versions remain archived on the repository's **Releases** page.
 
 ### Adding the Catalog in KOReader

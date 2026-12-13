@@ -31,11 +31,16 @@ export interface AssembleBookOptions {
   readonly commitSha: string;
 }
 
+export type ActiveChangeStatus = 'implemented' | 'in-progress' | 'proposed';
+
 export interface AssembledBook {
   readonly markdown: string;
   readonly title: string;
   readonly specCount: number;
   readonly changeCount: number;
+  readonly implementedCount: number;
+  readonly inProgressCount: number;
+  readonly proposedCount: number;
 }
 
 const ACRONYMS = new Map<string, string>([
@@ -194,6 +199,113 @@ function formatDeltaSpecBody(markdown: string): string {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+interface ClassifiedActiveChange {
+  readonly change: ActiveChangeInput;
+  readonly status: ActiveChangeStatus;
+  readonly completed: number;
+  readonly total: number;
+}
+
+interface ActiveBookPart {
+  readonly roman: string;
+  readonly anchor: string;
+  readonly headingTitle: string;
+  readonly introTitle: string;
+  readonly introCountLabel: string;
+  readonly introDescription: string;
+  readonly items: readonly ClassifiedActiveChange[];
+}
+
+const ACTIVE_PART_NUMERALS = ['II', 'III', 'IV'] as const;
+
+const CHANGE_STATUS_META: Record<
+  ActiveChangeStatus,
+  { readonly prefix: string; readonly bannerTitle: string }
+> = {
+  implemented: {
+    prefix: '[IMPLEMENTED]',
+    bannerTitle: 'IMPLEMENTED — AWAITING ARCHIVE',
+  },
+  'in-progress': {
+    prefix: '[IN PROGRESS]',
+    bannerTitle: 'IN PROGRESS — PARTIALLY BUILT',
+  },
+  proposed: {
+    prefix: '[PROPOSED]',
+    bannerTitle: 'PROPOSED CHANGE — NOT YET BUILT',
+  },
+};
+
+function classifyActiveChange(change: ActiveChangeInput): ClassifiedActiveChange {
+  const { completed, total } = countTasks(change.tasksMarkdown);
+  if (total > 0 && completed === total) {
+    return { change, status: 'implemented', completed, total };
+  }
+  if (total > 0 && completed > 0 && completed < total) {
+    return { change, status: 'in-progress', completed, total };
+  }
+  return { change, status: 'proposed', completed, total };
+}
+
+function formatCountLabel(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function formatActiveChangeChapter(
+  entry: ClassifiedActiveChange,
+  partITitleById: ReadonlyMap<string, string>,
+): string {
+  const { change, status, completed, total } = entry;
+  const meta = CHANGE_STATUS_META[status];
+  const changeTitle = slugToTitle(change.id);
+  const statusText =
+    total > 0 ? `Progress: ${completed} of ${total} tasks completed.` : 'Progress: planning in review.';
+
+  const whyText = extractLevel2Section(change.proposalMarkdown, 'Why');
+  const whatText = extractLevel2Section(change.proposalMarkdown, 'What Changes');
+
+  const changeBlocks: string[] = [
+    `## ${meta.prefix} ${changeTitle} {#change-${change.id}}`,
+    '',
+    '<div class="proposed-notice">',
+    `<strong>${meta.bannerTitle}</strong><br/>${statusText}`,
+    '</div>',
+  ];
+
+  if (whyText || whatText) {
+    changeBlocks.push('', '### Overview');
+    if (whyText) {
+      changeBlocks.push('', '**Why**', '', whyText);
+    }
+    if (whatText) {
+      changeBlocks.push('', '**What Changes**', '', whatText);
+    }
+  }
+
+  const sortedDeltas = change.deltaSpecs
+    .slice()
+    .sort((a, b) => a.capabilityId.localeCompare(b.capabilityId));
+
+  for (const delta of sortedDeltas) {
+    const partITitle = partITitleById.get(delta.capabilityId);
+    const capHeading = partITitle ?? slugToTitle(delta.capabilityId);
+    const deltaBody = formatDeltaSpecBody(delta.markdown);
+
+    changeBlocks.push('', `### ${capHeading}`);
+    if (partITitle) {
+      changeBlocks.push(
+        '',
+        `*Updates current behavior in [Part I: ${partITitle}](#spec-${delta.capabilityId}).*`,
+      );
+    }
+    if (deltaBody) {
+      changeBlocks.push('', deltaBody);
+    }
+  }
+
+  return changeBlocks.join('\n');
+}
+
 export function assembleBook(options: AssembleBookOptions): AssembledBook {
   const { specs, activeChanges, bookOrder, buildDate, commitSha } = options;
 
@@ -230,10 +342,59 @@ export function assembleBook(options: AssembleBookOptions): AssembledBook {
 
   const sortedChanges = activeChanges
     .slice()
-    .sort((a, b) => a.id.localeCompare(b.id));
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(classifyActiveChange);
+
+  const implementedChanges = sortedChanges.filter((item) => item.status === 'implemented');
+  const inProgressChanges = sortedChanges.filter((item) => item.status === 'in-progress');
+  const proposedChanges = sortedChanges.filter((item) => item.status === 'proposed');
+
+  const activeParts: ActiveBookPart[] = [];
+  if (implementedChanges.length > 0) {
+    activeParts.push({
+      roman: ACTIVE_PART_NUMERALS[activeParts.length],
+      anchor: 'part-implemented',
+      headingTitle: 'Implemented Changes (Awaiting Archive)',
+      introTitle: 'Implemented Changes',
+      introCountLabel: formatCountLabel(implementedChanges.length, 'change', 'changes'),
+      introDescription: 'Completed changes awaiting OpenSpec archive.',
+      items: implementedChanges,
+    });
+  }
+  if (inProgressChanges.length > 0) {
+    activeParts.push({
+      roman: ACTIVE_PART_NUMERALS[activeParts.length],
+      anchor: 'part-in-progress',
+      headingTitle: 'In-Progress Changes (Partially Built)',
+      introTitle: 'In-Progress Changes',
+      introCountLabel: formatCountLabel(inProgressChanges.length, 'change', 'changes'),
+      introDescription: 'Partially built changes currently under active implementation.',
+      items: inProgressChanges,
+    });
+  }
+  if (proposedChanges.length > 0 || sortedChanges.length === 0) {
+    activeParts.push({
+      roman: ACTIVE_PART_NUMERALS[activeParts.length],
+      anchor: 'part-proposed',
+      headingTitle: 'Proposed Changes (Not Yet Built)',
+      introTitle: 'Proposed Changes',
+      introCountLabel: formatCountLabel(proposedChanges.length, 'active proposal', 'active proposals'),
+      introDescription: 'Planned additions and modifications not yet built or merged into the app.',
+      items: proposedChanges,
+    });
+  }
 
   const title = 'Ctrl++ Specifications';
   const sections: string[] = [];
+
+  const introBullets: string[] = [
+    `- **Part I — Current Behavior (${formatCountLabel(orderedSpecs.length, 'specification', 'specifications')}):** Shipped system capabilities and behavioral rules currently active on \`main\`.`,
+  ];
+  for (const part of activeParts) {
+    introBullets.push(
+      `- **Part ${part.roman} — ${part.introTitle} (${part.introCountLabel}):** ${part.introDescription}`,
+    );
+  }
 
   sections.push(
     [
@@ -243,8 +404,7 @@ export function assembleBook(options: AssembleBookOptions): AssembledBook {
       '',
       'This book is compiled directly from the Ctrl++ OpenSpec documentation repository as the single source of truth:',
       '',
-      `- **Part I — Current Behavior (${orderedSpecs.length} specifications):** Shipped system capabilities and behavioral rules currently active on \`main\`.`,
-      `- **Part II — Proposed Changes (${sortedChanges.length} active proposals):** Planned additions and modifications not yet built or merged into the app.`,
+      ...introBullets,
     ].join('\n'),
   );
 
@@ -260,60 +420,14 @@ export function assembleBook(options: AssembleBookOptions): AssembledBook {
     });
   }
 
-  sections.push('# Part II: Proposed Changes (Not Yet Built) {#part-proposed}');
-
-  if (sortedChanges.length === 0) {
-    sections.push('No active proposed changes are currently pending.');
-  } else {
-    for (const change of sortedChanges) {
-      const changeTitle = slugToTitle(change.id);
-      const { completed, total } = countTasks(change.tasksMarkdown);
-      const statusText =
-        total > 0 ? `Progress: ${completed} of ${total} tasks completed.` : 'Progress: planning in review.';
-
-      const whyText = extractLevel2Section(change.proposalMarkdown, 'Why');
-      const whatText = extractLevel2Section(change.proposalMarkdown, 'What Changes');
-
-      const changeBlocks: string[] = [
-        `## [PROPOSED] ${changeTitle} {#change-${change.id}}`,
-        '',
-        '<div class="proposed-notice">',
-        `<strong>PROPOSED CHANGE — NOT YET BUILT</strong><br/>${statusText}`,
-        '</div>',
-      ];
-
-      if (whyText || whatText) {
-        changeBlocks.push('', '### Overview');
-        if (whyText) {
-          changeBlocks.push('', '**Why**', '', whyText);
-        }
-        if (whatText) {
-          changeBlocks.push('', '**What Changes**', '', whatText);
-        }
+  for (const part of activeParts) {
+    sections.push(`# Part ${part.roman}: ${part.headingTitle} {#${part.anchor}}`);
+    if (part.items.length === 0) {
+      sections.push('No active proposed changes are currently pending.');
+    } else {
+      for (const item of part.items) {
+        sections.push(formatActiveChangeChapter(item, partITitleById));
       }
-
-      const sortedDeltas = change.deltaSpecs
-        .slice()
-        .sort((a, b) => a.capabilityId.localeCompare(b.capabilityId));
-
-      for (const delta of sortedDeltas) {
-        const partITitle = partITitleById.get(delta.capabilityId);
-        const capHeading = partITitle ?? slugToTitle(delta.capabilityId);
-        const deltaBody = formatDeltaSpecBody(delta.markdown);
-
-        changeBlocks.push('', `### ${capHeading}`);
-        if (partITitle) {
-          changeBlocks.push(
-            '',
-            `*Updates current behavior in [Part I: ${partITitle}](#spec-${delta.capabilityId}).*`,
-          );
-        }
-        if (deltaBody) {
-          changeBlocks.push('', deltaBody);
-        }
-      }
-
-      sections.push(changeBlocks.join('\n'));
     }
   }
 
@@ -322,6 +436,9 @@ export function assembleBook(options: AssembleBookOptions): AssembledBook {
     title,
     specCount: orderedSpecs.length,
     changeCount: sortedChanges.length,
+    implementedCount: implementedChanges.length,
+    inProgressCount: inProgressChanges.length,
+    proposedCount: proposedChanges.length,
   };
 }
 

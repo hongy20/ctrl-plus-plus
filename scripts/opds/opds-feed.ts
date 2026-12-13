@@ -67,8 +67,8 @@ export function buildOpdsFeed(options: BuildOpdsFeedOptions): string {
 
   const specLabel = options.specCount === 1 ? '1 specification' : `${options.specCount} specifications`;
   const changeLabel =
-    options.changeCount === 1 ? '1 active proposal' : `${options.changeCount} active proposals`;
-  const summary = `Updated ${options.buildDate} (commit ${options.commitSha}) — Part I: ${specLabel}; Part II: ${changeLabel}.`;
+    options.changeCount === 1 ? '1 active change' : `${options.changeCount} active changes`;
+  const summary = `Updated ${options.buildDate} (commit ${options.commitSha}) — Part I: ${specLabel}; Active changes: ${changeLabel}.`;
 
   const lengthAttr =
     options.epubByteLength !== undefined && Number.isFinite(options.epubByteLength) && options.epubByteLength > 0

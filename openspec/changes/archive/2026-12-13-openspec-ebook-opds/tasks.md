@@ -4,6 +4,7 @@
 
 - [x] 1.1 Add `"scripts"` to `tsconfig.json` `include`, create `scripts/opds/book-order.json` (curated Part I chapter order) and `scripts/opds/epub.css` (monochrome e-ink styles with wrapped long lines and boxed `.proposed-notice` callouts), and verify `npm run lint` passes.
 - [x] 1.2 Implement `scripts/opds/assemble.ts` (intro with date/SHA, Part I curated specs + alphabetical fallback + `{#spec-<id>}` anchors, Part II active `[PROPOSED]` changes excluding `archive/`/`design.md`/`tasks.md` body with task-progress badge, proposal Why/What Changes, and `[ADDS]`/`[MODIFIES]`/`[REMOVES]` badges with Part I links) with unit tests in `scripts/opds/assemble.test.ts`; verify `npm test` passes.
+- [x] 1.3 Fix EPUB formatting & status grouping: suppress duplicate TOC `<ol>` numbering and paragraph `text-indent` in `scripts/opds/epub.css`, add `openspec-ebook-opds` to `scripts/opds/book-order.json`, and separate active changes into Implemented, In-Progress, and Proposed parts (omitting empty intermediate parts) in `scripts/opds/assemble.ts`, `scripts/opds/opds-feed.ts`, `scripts/opds/build.ts`, and `.github/workflows/publish-opds.yml` with updated unit tests.
 
 ## 2. Static OPDS 1.2 Atom Feed Generator
 
