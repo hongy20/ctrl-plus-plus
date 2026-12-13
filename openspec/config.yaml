@@ -7,3 +7,4 @@ context: |
 rules:
   specs:
     - Write plain-language, behavior-only specs for non-technical readers; keep file paths, code identifiers, protocol bytes, formulas, and tooling rules in `design.md`.
+    - Include enough scenarios under each requirement to cover every distinct case, threshold branch, and exception described in its requirement text.

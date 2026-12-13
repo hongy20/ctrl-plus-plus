@@ -15,6 +15,14 @@ Each outbound command SHALL have up to `500 ms` to finish sending. While Driving
 - **WHEN** an ordinary command is sent during connection setup or while idle in Ready, when the telemetry watchdog is inactive
 - **THEN** it has the full `500 ms` to finish sending without being shortened by the watchdog
 
+#### Scenario: Ordinary commands during motion with 500 ms or more watchdog time left stay capped at 500 ms
+- **WHEN** an ordinary command is sent while Driving or Calibrating and `500 ms` or more remains before the `1000 ms` telemetry watchdog expires
+- **THEN** it has at most `500 ms` to finish sending rather than waiting for the full remaining watchdog time
+
+#### Scenario: Ordinary commands during motion shorten when under 500 ms remains on the telemetry watchdog
+- **WHEN** an ordinary command is sent while Driving or Calibrating and less than `500 ms` remains before the `1000 ms` telemetry watchdog expires without motor feedback
+- **THEN** its send timeout shortens to that remaining time so it times out at the watchdog deadline instead of waiting `500 ms`
+
 #### Scenario: Emergency stop commands retain the full send timeout on an open link
 - **WHEN** the `1000 ms` telemetry watchdog expires without motor feedback and triggers an emergency stop while the Bluetooth link is still open
 - **THEN** each emergency stop command still gets the full `500 ms` to finish sending instead of being cut down to zero remaining watchdog time
