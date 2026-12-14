@@ -14,8 +14,12 @@ When connecting to a hub, the system SHALL safely return its remembered profile 
 - **THEN** the profile retains `My Buggy`, `nimh`, its saved tire diameter, and its saved speed correction while updating last-connected time, and the new connection starts uncalibrated for steering until fresh session steering calibration completes
 
 #### Scenario: Storage unavailable or corrupt falls back gracefully
-- **WHEN** browser storage is unavailable or contains malformed data for a hub
-- **THEN** malformed entries re-seed cleanly without crashing, and when persistent storage is unavailable profiles stay safely in memory for the current tab while still invalidating active calibrations on reset or deletion
+- **WHEN** browser storage is unavailable or contains malformed or non-conforming data for a hub (including missing or unsupported battery chemistry)
+- **THEN** non-conforming entries are deleted and re-seeded cleanly without crashing, and when persistent storage is unavailable profiles stay safely in memory for the current tab while still invalidating active calibrations on reset or deletion
+
+#### Scenario: Stored profile missing or having invalid battery chemistry is deleted and re-seeded
+- **WHEN** connecting to a hub whose stored profile omits battery chemistry or stores an unsupported value such as `lipo`
+- **THEN** the non-conforming entry is deleted from storage and a fresh profile is seeded with default `alkaline` battery chemistry
 
 ### Requirement: User parameter overrides and preset switching
 The system SHALL validate and save updates to a hub's nickname (non-empty after trimming), LED preset color, battery chemistry (`alkaline` or `nimh`), vehicle preset, and tire diameter (positive number). Switching vehicle presets SHALL reset stock tire diameter to the selected preset, reset speed correction to `1.0`, and invalidate active session steering and speed calibrations while keeping battery chemistry unless changed.
@@ -36,8 +40,12 @@ The system SHALL validate and save updates to a hub's nickname (non-empty after 
 The system SHALL list remembered hubs sorted from most recently connected to oldest, reset speed correction and tire diameter back to stock vehicle defaults while keeping hub name, LED color, and battery chemistry, and forget stored hubs; resets, deletions, and preset changes SHALL invalidate active session steering and pending speed calibrations across the session and open tabs.
 
 #### Scenario: Remembered hubs list is sorted most-recent first
-- **WHEN** storage holds multiple valid hubs with different last-connected times alongside a corrupt entry
-- **THEN** the remembered hubs list omits the corrupt entry and orders valid profiles from newest to oldest connection
+- **WHEN** storage holds multiple valid hubs with different last-connected times alongside a corrupt or non-conforming entry
+- **THEN** the remembered hubs list deletes the corrupt or non-conforming entry from storage, omits it from the returned list, and orders valid profiles from newest to oldest connection
+
+#### Scenario: Stored profile missing or having invalid battery chemistry is deleted when listing remembered hubs
+- **WHEN** storage holds a valid profile alongside stored profiles that omit battery chemistry or store an unsupported value such as `lipo`
+- **THEN** the non-conforming entries are deleted from storage and omitted from the remembered hubs list
 
 #### Scenario: Reset calibration preserves identity and clears tuning
 - **WHEN** calibration reset is triggered for a remembered hub
@@ -58,16 +66,3 @@ The system SHALL list remembered hubs sorted from most recently connected to old
 #### Scenario: Forget hub removes stored profile
 - **WHEN** a hub is forgotten
 - **THEN** it no longer appears in the remembered hubs list
-
-## ADDED Requirements
-
-### Requirement: Legacy profile battery type migration
-When reading a stored hub profile that omits a battery chemistry field, the system SHALL default it to `alkaline` while preserving speed correction and all other fields; if an unrecognized battery chemistry value is present, the profile SHALL be treated as malformed.
-
-#### Scenario: Stored profile missing battery type migrates to alkaline
-- **WHEN** stored data holds an otherwise valid profile with no battery chemistry field and speed correction `1.08`
-- **THEN** reading the profile populates `alkaline` battery chemistry while keeping `1.08` and all other profile fields intact
-
-#### Scenario: Stored profile with invalid battery type is treated as corrupt
-- **WHEN** stored data holds a profile whose battery chemistry is `lipo`
-- **THEN** the profile is treated as malformed and excluded from the remembered hubs list

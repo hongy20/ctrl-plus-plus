@@ -13,7 +13,7 @@ See `proposal.md` for motivation. Key constraints from the current codebase and 
 
 **Goals:**
 - Provide datasheet-backed, non-linear 6× AA voltage-to-percentage estimation for `alkaline` and `nimh` batteries.
-- Persist `batteryType` per Hub in `HubProfile` with seamless default migration (`'alkaline'`) for existing stored profiles.
+- Persist `batteryType` per Hub in `HubProfile` and validate it strictly (`HUB_PROFILE_KEYS` + `isValidHubProfile()`) so profiles missing or holding an invalid `batteryType` are deleted on load and re-seeded cleanly on connect.
 - Prevent motor-load sag and ADC crosstalk from destabilizing battery percentage or falsely tripping `LOW_BATTERY_CUTOFF_PCT`.
 - Let bench operators compare curved `%`, live pack voltage, and raw Hub `0x06` `%` simultaneously and visually inspect each chemistry's discharge curve directly in `BenchApp`.
 - Disable the `E-STOP` button before a Hub is connected without weakening programmatic `driver.emergencyStop()` safety.
@@ -50,10 +50,11 @@ See `proposal.md` for motivation. Key constraints from the current codebase and 
 - **Alternatives considered:**
   - *Updating SoC during `DRIVING` with heavy filtering:* Rejected because `88012` ADC crosstalk actually shifts readings *upward* or *downward* depending on current and cell impedance; gating SoC updates to non-motoring states guarantees clean readings when the buggy pauses or brakes to `READY`.
 
-### 3. `HubProfile.batteryType` schema & backward-compatible migration
-- **Choice:** Define `export const BATTERY_TYPES = ['alkaline', 'nimh'] as const;` and `export type BatteryType = (typeof BATTERY_TYPES)[number];` in `src/core/contracts.ts`, add `batteryType: BatteryType` to `HubProfile` and `HubParametersPatch`, default to `'alkaline'` in `getOrCreateHubProfile()`, preserve `batteryType` across `resetHubCalibration()` and preset switches (unless explicitly patched), and migrate legacy stored profiles missing `batteryType` to `'alkaline'` on read while rejecting invalid non-undefined values as corrupt.
+### 3. `HubProfile.batteryType` schema & strict profile validation
+- **Choice:** Define `export const BATTERY_TYPES = ['alkaline', 'nimh'] as const;` and `export type BatteryType = (typeof BATTERY_TYPES)[number];` in `src/core/contracts.ts`, add `batteryType: BatteryType` to `HubProfile` and `HubParametersPatch`, seed `'alkaline'` in `getOrCreateHubProfile()`, preserve `batteryType` across `resetHubCalibration()` and preset switches (unless explicitly patched), and add `batteryType` to `HUB_PROFILE_KEYS` and `isValidHubProfile()` in `src/core/storage.ts` so stored profiles missing or holding an invalid `batteryType` are automatically deleted on load (and re-seeded cleanly on connect) rather than migrated.
 - **Alternatives considered:**
   - *Separate `localStorage` key outside `HubProfile`:* Rejected; different Hubs can hold different battery sets, and `HubProfile` already handles locking, validation, and cross-tab refresh cleanly.
+  - *Default-migrating missing `batteryType` on read:* Rejected to match strict profile validation (`strict-hub-profile-validation`), eliminating per-version field migration logic.
 
 ### 4. Disconnected `E-STOP` capability gating
 - **Choice:** Update `VehicleSession.getCapabilities()` to set `canEmergencyStop: canPerformAction(state, 'emergencyStop') && connected`. Leave `ALLOWED_ACTIONS.DISCONNECTED` and `VehicleDriver.emergencyStop()` untouched so programmatic/lifecycle callers can still invoke `emergencyStop()` safely in `DISCONNECTED` as a local state reset without GATT writes.
@@ -75,5 +76,5 @@ See `proposal.md` for motivation. Key constraints from the current codebase and 
 
 - **[NiMH flat mid-charge plateau]** Between ~45% and ~80%, a 6× AA NiMH pack spans only ~70 mV (~12 mV/cell), which is comparable to ADC quantization (~25 mV at `HUB_VOLTAGE_DELTA_RAW = 10`), temperature drift, and brand variance. → *Mitigation:* Display pack voltage alongside curved `%` and raw `0x06` in Bench, and render the curve visually so the flat plateau is obvious to the operator; full (>85%) and low (<20%) zones remain well-resolved.
 - **[Stale SoC during long continuous driving]** Because motor-load voltage samples are ignored for SoC updates, a very long uninterrupted full-throttle run won't drop `getBatteryPct()` until the vehicle returns to `READY` (or `EMERGENCY_STOP`). → *Mitigation:* `BenchApp` still displays live `getVoltageMv()` during driving, and normal RC driving frequently returns to idle/zero speed; the Hub's own hardware low-voltage shutdown remains as a final backstop.
-- **[Legacy stored profiles in users' browsers]** Existing `localStorage` entries lack `batteryType`. → *Mitigation:* Missing `batteryType` migrates silently to `'alkaline'` without losing saved speed calibration (`kCal`).
+- **[Legacy stored profiles in users' browsers]** Existing `localStorage` entries lack `batteryType`. → *Mitigation:* Under strict profile validation, entries missing `batteryType` are automatically deleted on load and re-seeded cleanly with `'alkaline'` on next connect.
 - **[Existing tests asserting `HUB_VOLTAGE_DELTA_RAW = 40` or disconnected `canEmergencyStop`]** → *Mitigation:* Update affected unit/integration tests and add dedicated regression tests covering both curves, load-sag immunity, chemistry switching, and disconnected `canEmergencyStop === false`.
