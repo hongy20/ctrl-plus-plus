@@ -10,6 +10,7 @@ import {
   STEER_ROLL_TRIM_SHRINK_RATIO,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
+import { HUB_LED_COLORS } from '../core/contracts.ts';
 import type { DebugTrace } from '../core/debug-logger.ts';
 import {
   getOrCreateHubProfile,
@@ -444,42 +445,66 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === 0x00)).toBe(true);
   });
 
-  it('migrates legacy integer ledColor on connect, sends matching LEGO LED byte, and preserves calibration', async () => {
-    globalThis.localStorage.setItem(
-      'ctrlpp:hub:hub-legacy-e2e',
-      JSON.stringify({
-        hubId: 'hub-legacy-e2e',
-        name: 'Legacy Fox',
-        legoSetId: '42124',
-        ledColor: 9,
-        tireDiameterMm: 75.1,
-        steeringClampRatio: 0.9,
-        defaultBrakeIntensity: 0.6,
-        calibration: { leftLimit: -85, rightLimit: 85, centerPos: 0, kCal: 1.08 },
-        lastConnectedAt: 1000,
-      }),
-    );
+  it('deletes legacy non-conforming stored profile on connect, re-seeds clean defaults, and sends a valid named preset LED byte', async () => {
+    const legacyPayload = JSON.stringify({
+      hubId: 'hub-legacy-e2e',
+      name: 'Legacy Fox',
+      legoSetId: '42124',
+      ledColor: 9,
+      tireDiameterMm: 75.1,
+      steeringClampRatio: 0.9,
+      defaultBrakeIntensity: 0.6,
+      calibration: { leftLimit: -85, rightLimit: 85, centerPos: 0, kCal: 1.08 },
+      lastConnectedAt: 1000,
+    });
+    globalThis.localStorage.setItem('ctrlpp:hub:hub-legacy-e2e', legacyPayload);
+    globalThis.localStorage.setItem('ctrlpp:hub:hub-corrupt-list', '{bad json');
 
     const adapter = new MockHubAdapter('hub-legacy-e2e', 'Technic Hub');
     const session = new VehicleSession(adapter);
+
+    expect(session.hub.listRemembered()).toEqual([]);
+    expect(globalThis.localStorage.getItem('ctrlpp:hub:hub-legacy-e2e')).toBeNull();
+    expect(globalThis.localStorage.getItem('ctrlpp:hub:hub-corrupt-list')).toBeNull();
+
+    // Re-seed the legacy entry and verify connect purges it and seeds clean defaults
+    globalThis.localStorage.setItem('ctrlpp:hub:hub-legacy-e2e', legacyPayload);
     await connectWithBattery(session, adapter, 85);
 
     expect(session.getState()).toBe('READY');
     expect(session.drive.isSteeringReady()).toBe(false);
     const loadedProfile = session.hub.getProfile();
-    expect(loadedProfile?.name).toBe('Legacy Fox');
-    expect(loadedProfile?.ledColor).toBe('red');
+    expect(loadedProfile).not.toBeNull();
+    expect(loadedProfile?.name).toBe('Technic Hub');
+    expect(HUB_LED_COLORS).toContain(loadedProfile?.ledColor);
     expect('steeringClampRatio' in (loadedProfile ?? {})).toBe(false);
     expect('defaultBrakeIntensity' in (loadedProfile ?? {})).toBe(false);
-    expect(loadedProfile?.calibration).toEqual({ kCal: 1.08 });
+    expect(loadedProfile?.calibration).toEqual({ kCal: 1.0 });
     expect('leftLimit' in (loadedProfile?.calibration ?? {})).toBe(false);
     expect('rightLimit' in (loadedProfile?.calibration ?? {})).toBe(false);
     expect('centerPos' in (loadedProfile?.calibration ?? {})).toBe(false);
 
+    const persistedRaw = JSON.parse(
+      globalThis.localStorage.getItem('ctrlpp:hub:hub-legacy-e2e') ?? '{}',
+    ) as Record<string, unknown>;
+    expect(persistedRaw.name).toBe('Technic Hub');
+    expect(persistedRaw.calibration).toEqual({ kCal: 1.0 });
+    expect('steeringClampRatio' in persistedRaw).toBe(false);
+
     const ledPacket = adapter.sentPackets.find(
       (p) => p[2] === 0x81 && p[3] === 0x32 && p[5] === 0x51,
     );
-    expect(Array.from(ledPacket ?? [])).toEqual([0x08, 0x00, 0x81, 0x32, 0x11, 0x51, 0x00, 0x09]);
+    const expectedColorByte = HUB_LED_COLORS.indexOf(loadedProfile!.ledColor) + 1;
+    expect(Array.from(ledPacket ?? [])).toEqual([
+      0x08,
+      0x00,
+      0x81,
+      0x32,
+      0x11,
+      0x51,
+      0x00,
+      expectedColorByte,
+    ]);
   });
 
   it('completes steering calibration promptly despite +-1 deg mechanical stop chatter from 42124 trace', async () => {
@@ -1064,7 +1089,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(speedPowerPkts.map((p) => p[7])).toEqual([127, 0]);
   });
 
-  it('keeps completed session steering across tire diameter changes, aborts in-flight steering trim, and strips legacy steering fields', async () => {
+  it('deletes stored profile with obsolete steering fields on connect, keeps completed session steering across tire diameter changes, and aborts in-flight steering trim', async () => {
     globalThis.localStorage.setItem(
       'ctrlpp:hub:hub-e2e-scope',
       JSON.stringify({
@@ -1084,15 +1109,18 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     const session = new VehicleSession(adapter);
     await connectWithBattery(session, adapter, 90);
 
-    // Legacy malformed steering & tuning fields stripped while kCal preserved; steering still unready
-    expect(session.hub.getProfile()?.calibration).toEqual({ kCal: 1.12 });
+    // Non-conforming profile with obsolete fields is deleted and freshly re-seeded; steering starts uncalibrated
+    expect(session.hub.getProfile()?.name).toBe('Technic Hub');
+    expect(session.hub.getProfile()?.calibration).toEqual({ kCal: 1.0 });
     expect(session.drive.isSteeringReady()).toBe(false);
     const persistedRaw = JSON.parse(
       globalThis.localStorage.getItem('ctrlpp:hub:hub-e2e-scope') ?? '{}',
-    ) as { calibration?: Record<string, unknown> };
-    expect(persistedRaw.calibration).toEqual({ kCal: 1.12 });
+    ) as Record<string, unknown>;
+    expect(persistedRaw.calibration).toEqual({ kCal: 1.0 });
+    expect('steeringClampRatio' in persistedRaw).toBe(false);
+    expect('defaultBrakeIntensity' in persistedRaw).toBe(false);
 
-    // Complete steering calibration (session-only) and speed run
+    // Complete steering calibration (session-only) and save a non-default speed correction
     const steerCal = session.calibration.runSteering();
     await flushMicrotasks();
     adapter.emitMessage(encodePosPacket(0x01, -90));
@@ -1104,14 +1132,29 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(session.drive.isSteeringReady()).toBe(true);
 
     const targetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
-    const speedRun = session.calibration.startSpeed();
+    const speedRun1 = session.calibration.startSpeed();
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
     await flushMicrotasks();
-    adapter.emitMessage(encodePosPacket(0x00, -targetDeg));
+    const startAngle1 = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.emitMessage(encodePosPacket(0x00, startAngle1 - targetDeg));
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
-    await speedRun;
+    await speedRun1;
+    expect(session.calibration.isSpeedRunCompleted()).toBe(true);
+    await session.calibration.saveSpeed(session.calibration.getSpeedTheoreticalMeters() * 1.12);
+    expect(session.hub.getProfile()?.calibration.kCal).toBeCloseTo(1.12, 3);
+
+    // Run a second speed calibration (leaving it pending, unsaved) to verify both kCal reset and pending invalidation
+    const speedRun2 = session.calibration.startSpeed();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await flushMicrotasks();
+    const startAngle2 = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.emitMessage(encodePosPacket(0x00, startAngle2 - targetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+    await speedRun2;
     expect(session.calibration.isSpeedRunCompleted()).toBe(true);
 
     // Changing tireDiameterMm resets kCal and invalidates pending speed run, while keeping session steering ready

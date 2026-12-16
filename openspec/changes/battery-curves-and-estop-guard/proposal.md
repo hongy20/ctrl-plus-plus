@@ -7,7 +7,7 @@ Stock LEGO Technic Hub `88012` firmware clamps Hub Property `0x06` (`Battery Vol
 ## What Changes
 
 - Add chemistry-aware 6× AA battery voltage-to-percentage estimation (`src/core/battery-curves.ts`) using piecewise-linear lookup tables digitized from manufacturer discharge datasheets (Energizer E91 Alkaline and Energizer NH15-2300 NiMH), rather than a straight-line approximation.
-- Add a persisted `batteryType` (`'alkaline' | 'nimh'`, default `'alkaline'`) setting to `HubProfile` and `HubParametersPatch`, with graceful default migration for existing stored profiles that omit `batteryType`.
+- Add a persisted `batteryType` (`'alkaline' | 'nimh'`, default `'alkaline'`) setting to `HubProfile` and `HubParametersPatch`; under strict stored-profile validation, existing stored profiles omitting or holding an invalid `batteryType` are automatically deleted on load and re-seeded cleanly on connect.
 - Tighten `HUB_VOLTAGE_DELTA_RAW` from `40` (~99 mV/step) to `10` (~25 mV/step) so NiMH's flat mid-charge plateau and low-voltage knee have usable ADC resolution.
 - Compute `VehicleDriver.getBatteryPct()` from idle/smoothed pack voltage (`0x3c`) using the active Hub's `batteryType` curve—ignoring voltage samples taken while motors are actively driving/calibrating to avoid Technic Hub `88012` current-to-voltage ADC crosstalk and load sag—falling back to Hub-reported `0x06` until the first `0x3c` voltage reading arrives, and driving `LOW_BATTERY_CUTOFF_PCT` from this effective percentage.
 - Expose raw Hub-reported `0x06` battery percentage via `VehicleDriver.getHubBatteryPct()` and `VehicleSession.hub.getHubBatteryPct()` so bench operators can monitor curved `%`, pack voltage, and raw `0x06` `%` side-by-side.
@@ -22,7 +22,7 @@ Stock LEGO Technic Hub `88012` firmware clamps Hub Property `0x06` (`Battery Vol
 
 ### Modified Capabilities
 
-- `hub-profiles`: Persist, validate, migrate, and preserve `batteryType` (`'alkaline' | 'nimh'`, default `'alkaline'`) on `HubProfile`.
+- `hub-profiles`: Persist, validate, and preserve `batteryType` (`'alkaline' | 'nimh'`, default `'alkaline'`) on `HubProfile`, deleting stored profiles omitting or holding an invalid `batteryType` on load.
 - `vehicle-driver`: Tighten `HUB_VOLTAGE_DELTA_RAW` to `10`, compute chemistry-aware idle/smoothed voltage-curve battery percentage with `0x06` fallback, drive low-battery cutoff from the effective percentage, and expose raw `0x06` via `getHubBatteryPct()`.
 - `vehicle-session`: Expose `session.hub.getHubBatteryPct()` and require an active connection (`connected`) for `session.getCapabilities().canEmergencyStop`.
 - `bench-test-ui`: Display curved `%`, voltage, and raw Hub `0x06` `%` side-by-side, provide a Battery Type selector with an inline SVG discharge curve preview, and keep `E-STOP` disabled when disconnected.

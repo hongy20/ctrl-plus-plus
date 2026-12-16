@@ -112,23 +112,35 @@ function isFinitePositive(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
-function isHubLedColor(value: unknown): value is HubLedColor {
-  return typeof value === 'string' && (HUB_LED_COLORS as readonly string[]).includes(value);
+const HUB_PROFILE_KEYS: Record<keyof HubProfile, true> = {
+  hubId: true,
+  name: true,
+  legoSetId: true,
+  ledColor: true,
+  tireDiameterMm: true,
+  calibration: true,
+  lastConnectedAt: true,
+};
+
+const HUB_CALIBRATION_KEYS: Record<keyof HubCalibration, true> = {
+  kCal: true,
+};
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function normalizeStoredLedColor(value: unknown): HubLedColor | null {
-  if (isHubLedColor(value)) {
-    return value;
-  }
-  if (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    value >= 1 &&
-    value <= HUB_LED_COLORS.length
-  ) {
-    return HUB_LED_COLORS[value - 1] ?? null;
-  }
-  return null;
+function hasExactKeys(obj: Record<string, unknown>, allowed: Record<string, true>): boolean {
+  const keys = Object.keys(obj);
+  const expectedKeys = Object.keys(allowed);
+  return (
+    keys.length === expectedKeys.length &&
+    keys.every((key) => Object.prototype.hasOwnProperty.call(allowed, key))
+  );
+}
+
+function isHubLedColor(value: unknown): value is HubLedColor {
+  return typeof value === 'string' && (HUB_LED_COLORS as readonly string[]).includes(value);
 }
 
 function validateCalibration(cal: HubCalibration): void {
@@ -137,34 +149,31 @@ function validateCalibration(cal: HubCalibration): void {
   }
 }
 
-function isValidHubProfile(value: unknown): value is HubProfile {
-  if (!value || typeof value !== 'object') {
+function isValidHubProfile(value: unknown, expectedHubId: string): value is HubProfile {
+  if (!isPlainObject(value) || !hasExactKeys(value, HUB_PROFILE_KEYS)) {
     return false;
   }
-  const candidate = value as Partial<HubProfile>;
   if (
-    typeof candidate.hubId !== 'string' ||
-    candidate.hubId.trim().length === 0 ||
-    typeof candidate.name !== 'string' ||
-    candidate.name.trim().length === 0 ||
-    typeof candidate.legoSetId !== 'string' ||
-    candidate.legoSetId.trim().length === 0 ||
-    !isHubLedColor(candidate.ledColor) ||
-    !isFinitePositive(candidate.tireDiameterMm) ||
-    typeof candidate.lastConnectedAt !== 'number' ||
-    !Number.isFinite(candidate.lastConnectedAt) ||
-    !candidate.calibration ||
-    typeof candidate.calibration !== 'object'
+    typeof value.hubId !== 'string' ||
+    value.hubId !== expectedHubId ||
+    value.hubId.length === 0 ||
+    value.hubId.trim() !== value.hubId ||
+    typeof value.name !== 'string' ||
+    value.name.trim().length === 0 ||
+    typeof value.legoSetId !== 'string' ||
+    value.legoSetId.trim().length === 0 ||
+    !isHubLedColor(value.ledColor) ||
+    !isFinitePositive(value.tireDiameterMm) ||
+    typeof value.lastConnectedAt !== 'number' ||
+    !Number.isFinite(value.lastConnectedAt) ||
+    !isPlainObject(value.calibration) ||
+    !hasExactKeys(value.calibration, HUB_CALIBRATION_KEYS) ||
+    !isFinitePositive(value.calibration.kCal)
   ) {
     return false;
   }
 
-  try {
-    validateCalibration(candidate.calibration);
-    return true;
-  } catch {
-    return false;
-  }
+  return true;
 }
 
 function cloneProfile(profile: HubProfile): HubProfile {
@@ -180,25 +189,21 @@ function cloneProfile(profile: HubProfile): HubProfile {
 }
 
 function readStoredProfile(hubId: string): HubProfile | null {
-  const raw = readRaw(`${PROFILE_KEY_PREFIX}${hubId}`, memoryProfiles);
-  if (!raw) {
+  const key = `${PROFILE_KEY_PREFIX}${hubId}`;
+  const raw = readRaw(key, memoryProfiles);
+  if (raw === null) {
     return null;
   }
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') {
-      return null;
+    if (isValidHubProfile(parsed, hubId)) {
+      return cloneProfile(parsed);
     }
-    const candidate = parsed as Record<string, unknown>;
-    const normalizedLedColor = normalizeStoredLedColor(candidate.ledColor);
-    if (!normalizedLedColor) {
-      return null;
-    }
-    const normalized = { ...candidate, ledColor: normalizedLedColor };
-    return isValidHubProfile(normalized) ? cloneProfile(normalized) : null;
   } catch {
-    return null;
+    // Fall through to purge unparseable entry.
   }
+  removeRaw(key, memoryProfiles);
+  return null;
 }
 
 function writeStoredProfile(profile: HubProfile): void {
@@ -378,9 +383,11 @@ export async function getOrCreateHubProfile(
   }
 
   return withHubLock(normalizedId, () => {
-    getHubCalibrationEpoch(normalizedId);
+    const profileKey = `${PROFILE_KEY_PREFIX}${normalizedId}`;
+    const hadStoredEntry = readRaw(profileKey, memoryProfiles) !== null;
     const existing = readStoredProfile(normalizedId);
     if (existing) {
+      getHubCalibrationEpoch(normalizedId);
       const updated: HubProfile = {
         ...existing,
         lastConnectedAt: Date.now(),
@@ -389,6 +396,7 @@ export async function getOrCreateHubProfile(
       return cloneProfile(updated);
     }
 
+    const hadExistingEpoch = readRaw(`${EPOCH_KEY_PREFIX}${normalizedId}`, memoryEpochs) !== null;
     const vehicle = getVehicleProfile(legoSetId);
     const seeded: HubProfile = {
       hubId: normalizedId,
@@ -402,6 +410,11 @@ export async function getOrCreateHubProfile(
       lastConnectedAt: Date.now(),
     };
     writeStoredProfile(seeded);
+    if (hadStoredEntry && hadExistingEpoch) {
+      rotateHubCalibrationEpoch(normalizedId, 'full');
+    } else {
+      getHubCalibrationEpoch(normalizedId);
+    }
     return cloneProfile(seeded);
   });
 }

@@ -3,71 +3,66 @@
 ## MODIFIED Requirements
 
 ### Requirement: Per-hub profile creation and retrieval
-When connecting to a hub, the system SHALL safely return its remembered profile (updating last-connected time while keeping custom nickname, battery chemistry, tire diameter, and speed correction) or seed a new profile using the chosen vehicle preset, hub name, a random named preset LED color, `alkaline` battery chemistry, stock tire diameter, and default speed correction `1.0`; fresh session steering calibration is still required on every connection.
+On connect, the system SHALL return a remembered profile with an updated timestamp while keeping nickname, battery chemistry, tire diameter, and speed correction. For an unseen hub, it SHALL create a profile with the chosen preset, hub name, random LED color, and `alkaline` chemistry. It SHALL set stock tire diameter and `1.0` correction.
 
 #### Scenario: Unknown hub is seeded from default vehicle profile
-- **WHEN** a previously unseen hub named `Buggy Hub` connects without an explicit vehicle preset
-- **THEN** a new profile is created with the `42124` Off-Road Buggy preset, name `Buggy Hub`, `alkaline` battery chemistry, one of the 10 named preset LED colors (`pink`, `purple`, `blue`, `light-blue`, `cyan`, `green`, `yellow`, `orange`, `red`, or `white`), stock `42124` tire diameter, and default speed correction `1.0` without persisted steering limits
+- **WHEN** an unseen hub named `Buggy Hub` connects without a vehicle preset.
+- **THEN** the system creates a profile with the `42124` Off-Road Buggy preset, name `Buggy Hub`, `alkaline` chemistry, stock `42124` tire diameter, and `1.0` correction. It saves no steering limits and picks one color from `pink`, `purple`, `blue`, `light-blue`, `cyan`, `green`, `yellow`, `orange`, `red`, or `white`.
 
 #### Scenario: Reconnecting hub preserves custom nickname and tuning
-- **WHEN** a hub whose stored nickname is `My Buggy` and battery chemistry is `nimh` reconnects reporting its factory Bluetooth name `Technic Hub`
-- **THEN** the profile retains `My Buggy`, `nimh`, its saved tire diameter, and its saved speed correction while updating last-connected time, and the new connection starts uncalibrated for steering until fresh session steering calibration completes
+- **WHEN** a hub with stored nickname `My Buggy` and chemistry `nimh` reconnects reporting factory Bluetooth name `Technic Hub`.
+- **THEN** the system retains `My Buggy`, `nimh`, its saved tire diameter, and its saved speed correction, and updates last-connected time. The new connection starts uncalibrated for steering until session steering calibration completes.
 
 #### Scenario: Storage unavailable or corrupt falls back gracefully
-- **WHEN** browser storage is unavailable or contains malformed data for a hub
-- **THEN** malformed entries re-seed cleanly without crashing, and when persistent storage is unavailable profiles stay safely in memory for the current tab while still invalidating active calibrations on reset or deletion
+- **WHEN** browser storage is unavailable or holds malformed or non-conforming data (including missing or unsupported battery chemistry).
+- **THEN** the system deletes non-conforming entries and creates a fresh profile without failing. When persistent storage is unavailable, the system keeps profiles in tab memory and invalidates active calibrations on reset or deletion.
+
+#### Scenario: Stored profile missing or having invalid battery chemistry is deleted and re-seeded
+- **WHEN** connecting to a hub whose stored profile omits battery chemistry or stores an unsupported value such as `lipo`.
+- **THEN** the system deletes the non-conforming entry from storage and creates a fresh profile with default `alkaline` chemistry.
 
 ### Requirement: User parameter overrides and preset switching
-The system SHALL validate and save updates to a hub's nickname (non-empty after trimming), LED preset color, battery chemistry (`alkaline` or `nimh`), vehicle preset, and tire diameter (positive number). Switching vehicle presets SHALL reset stock tire diameter to the selected preset, reset speed correction to `1.0`, and invalidate active session steering and speed calibrations while keeping battery chemistry unless changed.
+The system SHALL verify and save updates to a hub's nickname (non-empty after trimming), LED preset color, and `alkaline` or `nimh` chemistry. It SHALL also save vehicle preset and positive tire diameter. Switching presets SHALL reset tire diameter and speed correction to defaults and clear session calibrations while keeping chemistry.
 
 #### Scenario: Valid parameter overrides are persisted
-- **WHEN** valid overrides such as nickname `Desert Racer`, battery chemistry `nimh`, LED color `cyan`, and tire diameter `81.6` mm are saved for a remembered hub
-- **THEN** the updated values are saved and returned on subsequent reads without clearing active session steering calibration when the vehicle preset is unchanged
+- **WHEN** the user saves valid overrides such as nickname `Desert Racer`, battery chemistry `nimh`, LED color `cyan`, and tire diameter `81.6` mm for a remembered hub.
+- **THEN** the system saves the updated values and returns them on subsequent reads. Session steering calibration stays ready when the vehicle preset stays unchanged.
 
 #### Scenario: Invalid parameters are rejected without partial write
-- **WHEN** an update contains invalid values such as a blank nickname, negative or non-finite tire diameter, an unrecognized LED color, or an unsupported battery chemistry such as `lipo`
-- **THEN** the system rejects the entire update without making partial changes to the stored profile
+- **WHEN** an update contains invalid values such as a blank nickname, negative or non-finite tire diameter, unrecognized LED color, or unsupported chemistry such as `lipo`.
+- **THEN** the system rejects the whole update without making partial changes to the stored profile.
 
 #### Scenario: Changing vehicle preset resets stock tuning and calibration
-- **WHEN** a hub's vehicle preset is switched to a different LEGO set
-- **THEN** tire diameter resets to the selected vehicle's stock default, speed correction resets to `1.0`, active session steering and speed calibrations invalidate, and battery chemistry stays preserved unless explicitly overridden
+- **WHEN** the user switches a hub's vehicle preset to a different LEGO set.
+- **THEN** tire diameter resets to the selected vehicle's default, speed correction resets to `1.0`, and active session steering and speed calibrations invalidate. Battery chemistry stays unchanged unless overridden.
 
 ### Requirement: Remembered hubs registry management
-The system SHALL list remembered hubs sorted from most recently connected to oldest, reset speed correction and tire diameter back to stock vehicle defaults while keeping hub name, LED color, and battery chemistry, and forget stored hubs; resets, deletions, and preset changes SHALL invalidate active session steering and pending speed calibrations across the session and open tabs.
+The system SHALL list remembered hubs newest first, reset tuning to defaults while keeping name, LED color, and battery chemistry, and forget hubs. Resets, deletions, and preset changes SHALL invalidate session steering and pending speed runs across tabs.
 
 #### Scenario: Remembered hubs list is sorted most-recent first
-- **WHEN** storage holds multiple valid hubs with different last-connected times alongside a corrupt entry
-- **THEN** the remembered hubs list omits the corrupt entry and orders valid profiles from newest to oldest connection
+- **WHEN** storage holds valid hubs with different last-connected times alongside a corrupt or non-conforming entry.
+- **THEN** the system deletes the corrupt or non-conforming entry from storage, omits it from the list, and orders valid profiles from newest to oldest connection.
+
+#### Scenario: Stored profile missing or having invalid battery chemistry is deleted when listing remembered hubs
+- **WHEN** storage holds a valid profile alongside profiles omitting battery chemistry or storing an unsupported value such as `lipo`.
+- **THEN** the system deletes the non-conforming entries from storage and omits them from the remembered hubs list.
 
 #### Scenario: Reset calibration preserves identity and clears tuning
-- **WHEN** calibration reset is triggered for a remembered hub
-- **THEN** tire diameter reverts to the stock vehicle default, speed correction resets to `1.0`, and any active session steering calibration clears, while hub nickname, LED color, and battery chemistry remain unchanged
+- **WHEN** the user triggers calibration reset for a remembered hub.
+- **THEN** tire diameter returns to the stock vehicle default, speed correction resets to `1.0`, and active session steering calibration clears. Hub nickname, LED color, and battery chemistry stay unchanged.
 
 #### Scenario: Reset calibration invalidates pending speed run even when diameter is unchanged
-- **WHEN** a speed calibration run completes on stock tire diameter, calibration reset runs (leaving diameter unchanged), and saving that speed run is attempted
-- **THEN** saving the stale run is rejected until a new speed calibration run completes
+- **WHEN** a speed calibration run completes on stock tire diameter, calibration reset runs with diameter unchanged, and saving that run is attempted.
+- **THEN** the system rejects saving the stale run until a new speed calibration run completes.
 
 #### Scenario: Forgetting a hub prevents a prior speed run from saving to a recreated profile
-- **WHEN** a speed calibration run starts or completes for a hub, the hub is forgotten (even from another tab), a fresh profile is created for that hub, and saving the old run is attempted
-- **THEN** saving the stale run is rejected so the recreated profile is not overwritten
+- **WHEN** a speed calibration run starts or completes for a hub and the hub is forgotten in any tab. Then a fresh profile is created and saving the old run is attempted.
+- **THEN** the system rejects saving the stale run so the recreated profile stays unchanged.
 
 #### Scenario: Profile reset or forget invalidates an active steering calibration run
-- **WHEN** calibration reset, hub deletion, or a vehicle preset change occurs while steering calibration is running
-- **THEN** the stale steering calibration run cannot apply session limits or mark steering ready
+- **WHEN** calibration reset, hub deletion, or a vehicle preset change occurs while steering calibration runs.
+- **THEN** the stale steering calibration run cannot apply session limits or mark steering ready.
 
 #### Scenario: Forget hub removes stored profile
-- **WHEN** a hub is forgotten
-- **THEN** it no longer appears in the remembered hubs list
-
-## ADDED Requirements
-
-### Requirement: Legacy profile battery type migration
-When reading a stored hub profile that omits a battery chemistry field, the system SHALL default it to `alkaline` while preserving speed correction and all other fields; if an unrecognized battery chemistry value is present, the profile SHALL be treated as malformed.
-
-#### Scenario: Stored profile missing battery type migrates to alkaline
-- **WHEN** stored data holds an otherwise valid profile with no battery chemistry field and speed correction `1.08`
-- **THEN** reading the profile populates `alkaline` battery chemistry while keeping `1.08` and all other profile fields intact
-
-#### Scenario: Stored profile with invalid battery type is treated as corrupt
-- **WHEN** stored data holds a profile whose battery chemistry is `lipo`
-- **THEN** the profile is treated as malformed and excluded from the remembered hubs list
+- **WHEN** the user forgets a hub.
+- **THEN** the hub no longer appears in the remembered hubs list.
