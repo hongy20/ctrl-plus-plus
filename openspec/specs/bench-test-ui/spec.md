@@ -2,51 +2,51 @@
 
 ## Purpose
 
-Provides a minimal functional hardware bench workspace for verifying hub connection, calibration routines, driving and safety controls, live telemetry, and diagnostic recording directly on real LEGO vehicles.
+Provides a minimal hardware bench workspace to test hub connection, calibration, driving, safety controls, telemetry, and diagnostic logs on LEGO vehicles.
 
 ## Requirements
 
 ### Requirement: Hardware bench test workspace
-The hardware bench workspace SHALL expose Hub Connect/Disconnect, a dedicated Hub LED section with named preset color buttons, live telemetry including heading, steering calibration with trim summary, steering-gated cancel-free 1-meter speed calibration with an interactive distance ruler and live correction preview, calibration reset, Speed/Steer/Brake/E-STOP/Resume controls, and diagnostic log controls.
+The bench workspace SHALL provide Hub Connect and Disconnect controls, a Hub LED section with named color buttons, and live telemetry with heading. It SHALL provide steering calibration with a trim summary, cancel-free 1-meter speed calibration with a ruler and correction preview, and calibration reset. It SHALL also provide drive and log controls, keeping speed calibration disabled until steering finishes.
 
 #### Scenario: LED controls live in their own block and are labeled by color name
-- **WHEN** the bench workspace renders
-- **THEN** a dedicated Hub LED section separate from the connection block shows one button per named preset color (such as Pink, Red, and White) with a matching swatch, highlights the hub's active LED color, and clicking a button applies that color to the hub
+- **WHEN** the bench workspace opens.
+- **THEN** a separate Hub LED section shows one button with a swatch for each named preset color, such as Pink, Red, and White. The section highlights the active hub color. When the operator clicks a button, the system sets that LED color on the hub.
 
 #### Scenario: Speed calibration stays disabled until session steering calibration completes
-- **WHEN** a hub connects with uncalibrated steering for the current session and the operator runs Steering Cal to completion
-- **THEN** Start 1m Speed Cal stays disabled until Steering Cal finishes, after which speed calibration becomes available and the steering trim summary displays the calibration result
+- **WHEN** a hub connects with uncalibrated steering for the current session and the operator completes Steering Cal.
+- **THEN** Start 1m Speed Cal stays disabled until Steering Cal finishes. Speed calibration then becomes enabled, and the trim summary shows the calibration result.
 
 #### Scenario: Speed calibration adjusts distance via ruler and saves speed correction
-- **WHEN** the operator starts 1-meter speed calibration (initializing the ruler to 1.00 m), drags or nudges the ruler to the measured floor distance, and clicks Save Speed Cal
-- **THEN** the workspace displays a live speed-correction preview, offers no Cancel button, and saves the selected distance once the run completes
+- **WHEN** the operator starts 1-meter speed calibration, adjusts the ruler from 1.00 m to the measured distance, and clicks Save Speed Cal.
+- **THEN** the workspace shows a live preview of the speed correction and provides no Cancel button. Once the run finishes, the system saves the selected distance.
 
 #### Scenario: Diagnostic log toggle and trace export work in the bench workspace
-- **WHEN** the operator enables diagnostic logging and clicks Copy Trace
-- **THEN** live session events render in the log view and the exported trace is copied to the clipboard (or shown on screen if clipboard access is unavailable)
+- **WHEN** the operator enables diagnostic logging and clicks Copy Trace.
+- **THEN** the log view shows live session events. The workspace copies the trace to the clipboard, or shows the trace on screen if clipboard access fails.
 
 ### Requirement: Bench debug logging enabled by default
-The hardware bench workspace SHALL start with diagnostic session logging enabled by default so events and hub traffic are recorded from the very first connection, while still allowing the operator to turn logging off with the diagnostic log toggle.
+The bench workspace SHALL start with diagnostic logging enabled by default to record events and hub traffic from the first connection. The operator SHALL remain able to turn logging off with the diagnostic log toggle.
 
 #### Scenario: Bench starts with debug logging on
-- **WHEN** the bench page loads and the operator clicks Connect without changing the diagnostic log toggle
-- **THEN** the diagnostic log toggle appears checked and the captured log already contains the connection's commands and hub traffic
+- **WHEN** the bench page opens and the operator clicks Connect without changing the diagnostic log toggle.
+- **THEN** the diagnostic log toggle shows as checked. The log already contains the connection commands and hub traffic.
 
 #### Scenario: User can still disable bench debug logging
-- **WHEN** the operator unchecks the diagnostic log toggle on the bench page
-- **THEN** diagnostic logging turns off and no further entries are recorded
+- **WHEN** the operator unchecks the diagnostic log toggle on the bench page.
+- **THEN** diagnostic logging turns off and records no more entries.
 
 ### Requirement: Bench feedback never shifts page layout
-The hardware bench workspace SHALL display transient status, error, and safety notifications in a fixed overlay outside document flow so interactive controls never jump, auto-dismissing status notifications or letting the user tap to close them, while reserving fixed in-page slots for calibration summaries.
+The bench workspace SHALL show temporary status, error, and safety notices in a fixed overlay outside the page flow so controls do not move. The workspace SHALL close status notices automatically or on tap, and SHALL reserve fixed slots for calibration summaries.
 
 #### Scenario: Action error appears as a toast without moving controls
-- **WHEN** Connect fails because the user cancelled Bluetooth pairing
-- **THEN** a status toast in the fixed overlay displays the cancellation message, all in-page control sections remain stationary, and the toast dismisses automatically after a brief timeout
+- **WHEN** Connect fails because the user cancels Bluetooth pairing.
+- **THEN** a status notice in the fixed overlay shows the cancel message. All page control sections stay stationary, and the notice closes after a brief delay.
 
 #### Scenario: Drive stall alert appears as a toast
-- **WHEN** drive stall detection halts the vehicle
-- **THEN** a `Blocked: drive stalled` alert toast appears in the fixed overlay without shifting page layout and clears on the next drive command
+- **WHEN** drive stall detection stops the vehicle.
+- **THEN** a `Blocked: drive stalled` notice appears in the fixed overlay without moving page controls. The notice clears on the next drive command.
 
 #### Scenario: Steering summary slot is always reserved
-- **WHEN** no steering calibration result exists yet
-- **THEN** the reserved steering summary slot displays `Steering Cal: --`
+- **WHEN** no steering calibration result exists yet.
+- **THEN** the reserved steering summary slot shows `Steering Cal: --`.
