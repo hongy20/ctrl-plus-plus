@@ -44,7 +44,7 @@ Emergency stop commands (braking the drive motor and cutting steering power) SHA
 - **THEN** the emergency stop commands send first once the active write finishes. The waiting non-motor command stays queued to send afterward instead of canceling.
 
 ### Requirement: Command send timeout
-Each outbound command SHALL have up to `500 ms` to finish sending. When under `500 ms` remains on the `1000 ms` watchdog during Driving or Calibrating, an ordinary command SHALL expire at that remaining time. Emergency stop commands on an open link SHALL still keep `500 ms`.
+During Driving or Calibrating, the driver turns on a `1000 ms` telemetry watchdog. Fresh active-motor feedback resets it, silence triggers emergency stop, and Ready, Emergency Stop, or Disconnected turn it off. Each outbound command SHALL have up to `500 ms` to finish sending. When under `500 ms` remains on the watchdog, an ordinary command SHALL expire at that remaining time. Emergency stop commands on an open link SHALL still keep `500 ms`.
 
 #### Scenario: Ordinary commands without an active telemetry watchdog use the full send timeout
 - **WHEN** the system sends an ordinary command during connection setup or while idle in Ready, when the telemetry watchdog is inactive.

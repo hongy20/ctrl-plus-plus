@@ -7,5 +7,5 @@ context: |
 rules:
   specs:
     - Write plain-language, behavior-only specs; keep file paths, code identifiers, protocol bytes, formulas, and tooling rules in `design.md`.
-    - "Write specs in ASD-STE100 Simplified Technical English style: use active voice, short single-idea sentences (<=25 words descriptive, <=20 procedural), simple present tense, consistent domain Technical Names, and <=3-word noun clusters, while keeping OpenSpec `SHALL` and `WHEN`/`THEN` keywords."
+    - "Write specs in a simplified English style that is easy to read and understand: use active voice, short clear sentences, simple present tense, and consistent terms from `openspec/glossary.md`, while keeping OpenSpec `SHALL` and `WHEN`/`THEN` keywords."
     - Include enough scenarios under each requirement to cover every distinct case, threshold branch, and exception described in its requirement text.

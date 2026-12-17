@@ -27,6 +27,7 @@ export interface AssembleBookOptions {
   readonly specs: readonly MergedSpecInput[];
   readonly activeChanges: readonly ActiveChangeInput[];
   readonly bookOrder: readonly BookOrderEntry[];
+  readonly glossaryMarkdown?: string;
   readonly buildDate: string;
   readonly commitSha: string;
 }
@@ -93,6 +94,23 @@ export function countTasks(tasksMarkdown: string): {
 
 function stripHtmlComments(markdown: string): string {
   return markdown.replace(/<!--[\s\S]*?-->/g, '').trim();
+}
+
+function formatGlossaryBody(markdown: string): string {
+  const lines = stripHtmlComments(markdown).split(/\r?\n/);
+  const out: string[] = [];
+
+  for (const line of lines) {
+    if (/^#\s+/.test(line)) continue;
+    const h2Match = line.match(/^##\s+(.+)$/);
+    if (h2Match) {
+      out.push(`### ${h2Match[1].trim()}`);
+      continue;
+    }
+    out.push(line);
+  }
+
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function extractLevel2Section(markdown: string, headingName: string): string {
@@ -387,9 +405,17 @@ export function assembleBook(options: AssembleBookOptions): AssembledBook {
   const title = 'Ctrl++ Specifications';
   const sections: string[] = [];
 
-  const introBullets: string[] = [
+  const glossaryBody = options.glossaryMarkdown ? formatGlossaryBody(options.glossaryMarkdown) : '';
+
+  const introBullets: string[] = [];
+  if (glossaryBody.length > 0) {
+    introBullets.push(
+      '- **Glossary:** Shared definitions of key terms used throughout the specifications.',
+    );
+  }
+  introBullets.push(
     `- **Part I — Current Behavior (${formatCountLabel(orderedSpecs.length, 'specification', 'specifications')}):** Shipped system capabilities and behavioral rules currently active on \`main\`.`,
-  ];
+  );
   for (const part of activeParts) {
     introBullets.push(
       `- **Part ${part.roman} — ${part.introTitle} (${part.introCountLabel}):** ${part.introDescription}`,
@@ -407,6 +433,10 @@ export function assembleBook(options: AssembleBookOptions): AssembledBook {
       ...introBullets,
     ].join('\n'),
   );
+
+  if (glossaryBody.length > 0) {
+    sections.push(['# Glossary {#glossary}', '', glossaryBody].join('\n'));
+  }
 
   sections.push('# Part I: Current Behavior {#part-current}');
 
@@ -474,9 +504,12 @@ export function loadOpenSpecInputs(repoRoot: string): {
   readonly specs: readonly MergedSpecInput[];
   readonly activeChanges: readonly ActiveChangeInput[];
   readonly bookOrder: readonly BookOrderEntry[];
+  readonly glossaryMarkdown?: string;
 } {
   const openspecDir = join(repoRoot, 'openspec');
   const specs = collectSpecFiles(join(openspecDir, 'specs'));
+  const glossaryPath = join(openspecDir, 'glossary.md');
+  const glossaryMarkdown = existsSync(glossaryPath) ? readFileSync(glossaryPath, 'utf8') : undefined;
   const changesDir = join(openspecDir, 'changes');
   const activeChanges: ActiveChangeInput[] = [];
 
@@ -505,5 +538,5 @@ export function loadOpenSpecInputs(repoRoot: string): {
   }
 
   const bookOrder = loadDefaultBookOrder(join(repoRoot, 'scripts', 'opds', 'book-order.json'));
-  return { specs, activeChanges, bookOrder };
+  return { specs, activeChanges, bookOrder, glossaryMarkdown };
 }
