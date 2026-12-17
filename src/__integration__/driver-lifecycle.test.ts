@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  BRAKE_FULL_STOP_DURATION_MS,
   BRAKE_TICK_HZ,
   GATT_WRITE_TIMEOUT_MS,
   HEADING_HOLD_MAX_HZ,
@@ -10,6 +11,8 @@ import {
   STEER_CAL_MAX_ROLL_METERS,
   STEER_CAL_SETTLE_MS,
   STEER_MAX_POWER,
+  STEER_RELEASE_POWER,
+  STEER_STALL_SETTLE_MS,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
 import { HUB_LED_COLORS } from '../core/contracts.ts';
@@ -691,17 +694,20 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       return { speedCmds, hasHold: adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127) };
     };
 
-    // 2. Partial Brake #1 (~-0.637 -> ~-0.318 m/s): first tick is ~48%, ends ~25%
-    const step1 = await runPartialBrakeStep(14);
+    // 2. Partial Brake #1 (~-0.637 -> ~-0.318 m/s): cubic ease-out hard initial drop (42%) tapering to 25% in <= 8 ticks (400 ms)
+    const step1 = await runPartialBrakeStep(8);
     expect(step1.hasHold).toBe(false);
-    expect(step1.speedCmds[0]).toBeGreaterThanOrEqual(46);
-    expect(step1.speedCmds[0]).toBeLessThanOrEqual(50);
+    expect(step1.speedCmds[0]).toBeLessThan(46);
+    expect(step1.speedCmds[0]).toBeGreaterThanOrEqual(38);
     expect(step1.speedCmds[step1.speedCmds.length - 1]).toBe(25);
+    expect(50 - step1.speedCmds[0]).toBeGreaterThan(
+      step1.speedCmds[step1.speedCmds.length - 2] - step1.speedCmds[step1.speedCmds.length - 1],
+    );
     expect(session.getState()).toBe('DRIVING');
 
-    // 3. Partial Brake #2 (~-0.112 -> ~-0.056 m/s >= HOLD_BRAKE_SPEED_MPS): ends cleanly ~4%
+    // 3. Partial Brake #2 (~-0.112 -> ~-0.056 m/s >= HOLD_BRAKE_SPEED_MPS): ends cleanly ~4% within 8 ticks
     await feedSteadyDrive(6);
-    const step2 = await runPartialBrakeStep(3);
+    const step2 = await runPartialBrakeStep(8);
     expect(step2.hasHold).toBe(false);
     expect(step2.speedCmds[step2.speedCmds.length - 1]).toBeGreaterThanOrEqual(4);
     expect(session.getState()).toBe('DRIVING');
@@ -1477,5 +1483,118 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     const writesAtDisconnect = writeCalls;
     await expect(session.hub.setLed('blue')).rejects.toThrow(/DISCONNECTED|not connected/i);
     expect(writeCalls).toBe(writesAtDisconnect);
+  });
+
+  it('completes 42124 full brake within 800 ms using cubic ease-out and scales partial brake shorter', async () => {
+    const adapter = new MockHubAdapter('42124-ease-out-brake', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 95);
+
+    // Cruise forward at full speed (~1.27 m/s)
+    await session.drive.setSpeed(session.drive.getMaxSpeedMps());
+    let driveAngle = 0;
+    for (let i = 0; i < 15; i += 1) {
+      await vi.advanceTimersByTimeAsync(45);
+      driveAngle -= 70;
+      adapter.emitMessage(encodePosPacket(0x00, driveAngle));
+    }
+    const startSpeedMps = session.drive.getCurrentSpeedMps();
+    expect(startSpeedMps).toBeGreaterThan(0.8);
+
+    // Full brake at default 60% intensity finishes within 800 ms with larger initial speed drop than tail drop
+    adapter.clearSentPackets();
+    const fullBrake = session.drive.brake(undefined, 0);
+    let elapsedMs = 0;
+    while (elapsedMs < BRAKE_FULL_STOP_DURATION_MS && session.getState() === 'DRIVING') {
+      await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
+      elapsedMs += 1000 / BRAKE_TICK_HZ;
+    }
+    expect(await fullBrake).toEqual({ completed: true });
+    expect(elapsedMs).toBeLessThanOrEqual(BRAKE_FULL_STOP_DURATION_MS);
+    expect(session.getState()).toBe('READY');
+
+    const fullSpeeds = adapter.sentPackets
+      .filter((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07)
+      .map((p) => Math.abs(new DataView(p.buffer).getInt8(6)));
+    expect(fullSpeeds.length).toBeGreaterThanOrEqual(4);
+    expect(100 - fullSpeeds[0]).toBeGreaterThan(fullSpeeds[fullSpeeds.length - 2] - fullSpeeds[fullSpeeds.length - 1]);
+    expect(
+      adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127),
+    ).toBe(true);
+
+    // Partial brake (50% drop) completes in half the duration (<= 400 ms) without engaging brake hold
+    await session.drive.setSpeed(session.drive.getMaxSpeedMps());
+    for (let i = 0; i < 15; i += 1) {
+      await vi.advanceTimersByTimeAsync(45);
+      driveAngle -= 70;
+      adapter.emitMessage(encodePosPacket(0x00, driveAngle));
+    }
+    const partialTarget = session.drive.getCurrentSpeedMps() * 0.5;
+    adapter.clearSentPackets();
+    const partialBrake = session.drive.brake(undefined, partialTarget);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(await partialBrake).toEqual({ completed: true });
+    expect(session.getState()).toBe('DRIVING');
+    expect(
+      adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127),
+    ).toBe(false);
+  });
+
+  it('releases 42124 full-lock steering buzz to passive brake (127) in READY and DRIVING and cancels on override or E-STOP', async () => {
+    const adapter = new MockHubAdapter('42124-steer-release-e2e', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 95);
+    await completeRollingHoming(session, adapter, -33, 40);
+
+    const getSteerPowers = () =>
+      adapter.sentPackets
+        .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x51)
+        .map((p) => new DataView(p.buffer).getInt8(7));
+
+    // 1. Stationary full-left in READY stalls short at -26 deg with +-1 deg chatter -> releases with 127 at 250 ms
+    adapter.clearSentPackets();
+    await session.drive.setSteering(-1);
+    await vi.advanceTimersByTimeAsync(40);
+    adapter.emitMessage(encodePosPacket(0x01, -26));
+    await vi.advanceTimersByTimeAsync(110);
+    adapter.emitMessage(encodePosPacket(0x01, -25));
+    await vi.advanceTimersByTimeAsync(100);
+    adapter.emitMessage(encodePosPacket(0x01, -26));
+    expect(getSteerPowers()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(50);
+    await flushMicrotasks();
+    expect(getSteerPowers()).toEqual([STEER_RELEASE_POWER]);
+
+    // 2. Manual turn while DRIVING also releases after 250 ms without interrupting driving
+    await session.drive.setSpeed(0.6);
+    let driveDeg = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
+    const feedDrive = () => {
+      driveDeg -= 40;
+      adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    };
+
+    adapter.clearSentPackets();
+    await session.drive.setSteering(1);
+    await vi.advanceTimersByTimeAsync(100);
+    feedDrive();
+    adapter.emitMessage(encodePosPacket(0x01, 32));
+    await vi.advanceTimersByTimeAsync(STEER_STALL_SETTLE_MS - 25);
+    feedDrive();
+    expect(getSteerPowers()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(25);
+    await flushMicrotasks();
+    expect(session.getState()).toBe('DRIVING');
+    expect(getSteerPowers()).toEqual([STEER_RELEASE_POWER]);
+
+    // 3. Rapid steering override and E-STOP suppress stale passive-brake writes
+    adapter.clearSentPackets();
+    await session.drive.setSteering(-0.6);
+    await vi.advanceTimersByTimeAsync(180);
+    await session.drive.setSteering(0.6);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(getSteerPowers()).toEqual([]);
+    await session.drive.emergencyStop();
+    await vi.advanceTimersByTimeAsync(STEER_STALL_SETTLE_MS + 50);
+    expect(getSteerPowers()).toEqual([0]);
   });
 });

@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+  BRAKE_FULL_STOP_DURATION_MS,
+  BRAKE_MIN_DURATION_MS,
   DEFAULT_BRAKE_INTENSITY,
   HEADING_HOLD_DEADBAND_DEG,
   HEADING_HOLD_IMU_STALE_MS,
@@ -20,6 +22,10 @@ import {
   STEER_CAL_RETURN_TIMEOUT_MS,
   STEER_CAL_ROLL_SPEED,
   STEER_CAL_SETTLE_MS,
+  STEER_RELEASE_POWER,
+  STEER_STALL_MAX_WAIT_MS,
+  STEER_STALL_MOTION_MIN_DEG,
+  STEER_STALL_SETTLE_MS,
 } from './constants.ts';
 import { HEADING_HOLD_DISENGAGE_REASONS, IMU_AXES, MOTOR_POLARITIES } from './contracts.ts';
 import {
@@ -66,7 +72,13 @@ describe('Vehicle Catalog (src/core/catalog.ts)', () => {
   });
 
   it('exports canonical driver brake default, IMU, rolling homing, heading-hold, and speed ruler constants', () => {
+    expect(BRAKE_FULL_STOP_DURATION_MS).toBe(800);
+    expect(BRAKE_MIN_DURATION_MS).toBe(100);
     expect(DEFAULT_BRAKE_INTENSITY).toBe(0.6);
+    expect(STEER_STALL_SETTLE_MS).toBe(250);
+    expect(STEER_STALL_MOTION_MIN_DEG).toBe(2);
+    expect(STEER_STALL_MAX_WAIT_MS).toBe(1500);
+    expect(STEER_RELEASE_POWER).toBe(127);
     expect(HUB_IMU_ORIENTATION_PORT).toBe(0x63);
     expect(HUB_IMU_ORIENTATION_IO_TYPE_ID).toBe(0x003b);
     expect(HUB_IMU_DELTA_DEG).toBe(1);

@@ -26,7 +26,8 @@ export const SPEED_CAL_RULER_STEP_METERS = 0.01;
 
 // Control & Safety Constants
 export const BRAKE_TICK_HZ = 20;
-export const BRAKE_MAX_DECEL_MPS2 = 0.8;
+export const BRAKE_FULL_STOP_DURATION_MS = 800;
+export const BRAKE_MIN_DURATION_MS = 100;
 export const DEFAULT_BRAKE_INTENSITY = 0.6;
 export const HOLD_BRAKE_SPEED_MPS = 0.05;
 export const SPEED_ZERO_DEADBAND_MPS = 0.01;
@@ -51,6 +52,10 @@ export const DRIVE_STALL_GRACE_MS = DRIVE_ACC_TIME_MS;
 export const STEER_SPEED = 12;
 export const STEER_MAX_POWER = 75;
 export const STEER_END_STATE = 127;
+export const STEER_STALL_SETTLE_MS = 250;
+export const STEER_STALL_MOTION_MIN_DEG = 2;
+export const STEER_STALL_MAX_WAIT_MS = 1500;
+export const STEER_RELEASE_POWER = 127;
 export const LWP_USE_PROFILE_BOTH = 0x03;
 
 // Heading Hold Constants
