@@ -14,7 +14,7 @@ The system SHALL compile OpenSpec Markdown files into one reflowable EPUB3 with 
 - **THEN** the build creates one valid reflowable EPUB3 with explicit `Requirement:` and `Scenario:` labels across Part I and active changes. It omits wrapper headings, creates a two-level Table of Contents without duplicate numbers, uses unindented paragraphs, and shows build date and commit. It also wraps long lines in monochrome styles.
 
 ### Requirement: Curated reading order for current specifications
-Part I ("Current Behavior") SHALL sort merged specs into a curated sequence: connection, presets, profiles, heading, calibration, and driving. The sequence SHALL continue with stall detection, session, bench, ruler, quality gates, and e-book publishing. The build SHALL append unlisted specifications alphabetically.
+Part I ("Current Behavior") SHALL sort merged specs into a curated sequence: connection, calibration, ruler, session, driving, and presets. The sequence SHALL continue with profiles, heading, stall detection, bench, quality gates, and e-book publishing. The build SHALL append unlisted specifications alphabetically.
 
 #### Scenario: Merged specifications follow curated reading progression
 - **WHEN** the e-book assembles Part I from merged specifications.
@@ -23,6 +23,17 @@ Part I ("Current Behavior") SHALL sort merged specs into a curated sequence: con
 #### Scenario: Newly added specification appears automatically without breaking builds
 - **WHEN** a new merged specification exists outside the curated reading order.
 - **THEN** the build succeeds and appends the new specification alphabetically at the end of Part I.
+
+### Requirement: Specification glossary included in e-book
+When a shared glossary exists in OpenSpec documentation, the build SHALL include it as a top-level Glossary chapter right after Introduction and before Part I. The Introduction SHALL list the Glossary ahead of Part I. When no glossary file exists, the build SHALL omit the Glossary chapter and still succeed.
+
+#### Scenario: Glossary appears between Introduction and Part I when present
+- **WHEN** a shared glossary exists alongside OpenSpec specifications and the e-book assembles.
+- **THEN** the assembled book includes a top-level Glossary chapter between Introduction and Part I, strips any duplicate top-level glossary heading, and lists the Glossary ahead of Part I in the Introduction overview.
+
+#### Scenario: E-book builds cleanly when no glossary file exists
+- **WHEN** no shared glossary file exists in the repository and the e-book assembles.
+- **THEN** the build succeeds without a Glossary chapter or Glossary bullet in the Introduction.
 
 ### Requirement: Clearly distinguished proposed changes section
 The build SHALL sort unarchived changes into `[IMPLEMENTED]`, `[IN PROGRESS]`, and `[PROPOSED]` parts. It SHALL omit archived changes, design docs, raw checklists, and empty intermediate parts. Each chapter SHALL include a status box, proposal summary, delta badges, and links back to Part I.

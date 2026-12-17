@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assembleBook,
   countTasks,
+  loadDefaultBookOrder,
   loadOpenSpecInputs,
   slugToTitle,
 } from './assemble.ts';
@@ -273,6 +274,72 @@ describe('assembleBook', () => {
     expect(onlyImplemented.markdown).not.toContain('In-Progress Changes');
     expect(onlyImplemented.markdown).not.toContain('Proposed Changes');
   });
+
+  it('includes Glossary between Introduction and Part I, strips duplicate H1, and demotes H2 to H3', () => {
+    const result = assembleBook({
+      bookOrder: [{ id: 'lwp-transport', title: 'Bluetooth Hub Connection' }],
+      specs: [
+        {
+          id: 'lwp-transport',
+          markdown: '# lwp-transport Specification\n\n## Purpose\n\nTransport.\n\n## Requirements\n\n### Requirement: Connect\nShall connect.\n\n#### Scenario: Link\n- **WHEN** connect\n- **THEN** ok\n',
+        },
+      ],
+      activeChanges: [],
+      glossaryMarkdown: [
+        '# Glossary',
+        '',
+        '<!-- comment -->',
+        '',
+        '## Commands',
+        '',
+        '- **Ordinary command:** Normal command.',
+        '',
+        '### Safety',
+        '',
+        '- **Watchdog:** 1000 ms timer.',
+      ].join('\n'),
+      buildDate: '2026-12-17',
+      commitSha: 'abc1234',
+    });
+
+    const introIdx = result.markdown.indexOf('# Introduction {#introduction}');
+    const glossaryIdx = result.markdown.indexOf('# Glossary {#glossary}');
+    const partIIdx = result.markdown.indexOf('# Part I: Current Behavior {#part-current}');
+    const glossaryBulletIdx = result.markdown.indexOf('- **Glossary:**');
+    const partIBulletIdx = result.markdown.indexOf('- **Part I — Current Behavior');
+
+    expect(introIdx).toBeGreaterThan(-1);
+    expect(glossaryIdx).toBeGreaterThan(introIdx);
+    expect(partIIdx).toBeGreaterThan(glossaryIdx);
+    expect(glossaryBulletIdx).toBeGreaterThan(-1);
+    expect(partIBulletIdx).toBeGreaterThan(glossaryBulletIdx);
+    expect(result.markdown).not.toMatch(/^# Glossary$/m);
+    expect(result.markdown).not.toMatch(/^## Commands$/m);
+    expect(result.markdown).toMatch(/^### Commands$/m);
+    expect(result.markdown).toMatch(/^### Safety$/m);
+    expect(result.markdown).not.toContain('<!-- comment -->');
+  });
+
+  it('omits Glossary chapter and intro bullet when glossaryMarkdown is absent or blank', () => {
+    const baseOptions = {
+      bookOrder: [],
+      specs: [],
+      activeChanges: [],
+      buildDate: '2026-12-17',
+      commitSha: 'abc1234',
+    };
+
+    const withoutGlossary = assembleBook(baseOptions);
+    expect(withoutGlossary.markdown).not.toContain('# Glossary');
+    expect(withoutGlossary.markdown).not.toContain('**Glossary:**');
+
+    const blankGlossary = assembleBook({
+      ...baseOptions,
+      glossaryMarkdown: '# Glossary\n\n<!-- empty -->\n   \n',
+    });
+    expect(blankGlossary.markdown).not.toContain('# Glossary');
+    expect(blankGlossary.markdown).not.toContain('**Glossary:**');
+  });
 });
 
 describe('epub.css', () => {
@@ -339,8 +406,44 @@ describe('loadOpenSpecInputs', () => {
       expect(book.markdown).not.toContain('SECRET_ARCHIVED_TEXT');
       expect(book.markdown).not.toContain('SECRET_INTERNAL_DESIGN_ONLY');
       expect(book.markdown).not.toContain('SECRET_TASK_CHECKLIST_ITEM');
+      expect(inputs.glossaryMarkdown).toBeUndefined();
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  it('loads openspec/glossary.md when present', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'opds-glossary-'));
+    try {
+      mkdirSync(join(tempRoot, 'openspec', 'specs'), { recursive: true });
+      mkdirSync(join(tempRoot, 'scripts', 'opds'), { recursive: true });
+      writeFileSync(join(tempRoot, 'scripts', 'opds', 'book-order.json'), '[]');
+      writeFileSync(
+        join(tempRoot, 'openspec', 'glossary.md'),
+        '# Glossary\n\n### Terms\n\n- **Hub:** LEGO Technic Hub.\n',
+      );
+
+      const inputs = loadOpenSpecInputs(tempRoot);
+      const book = assembleBook({ ...inputs, buildDate: '2026-12-17', commitSha: '1234567' });
+
+      expect(inputs.glossaryMarkdown).toContain('LEGO Technic Hub');
+      expect(book.markdown).toContain('# Glossary {#glossary}');
+      expect(book.markdown).toContain('- **Hub:** LEGO Technic Hub.');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('loadDefaultBookOrder', () => {
+  it('places calibration, ruler, session, and driver immediately after lwp-transport', () => {
+    const order = loadDefaultBookOrder();
+    expect(order.slice(0, 5).map((entry) => entry.id)).toEqual([
+      'lwp-transport',
+      'vehicle-calibration',
+      'calibration-ui-controls',
+      'vehicle-session',
+      'vehicle-driver',
+    ]);
   });
 });
