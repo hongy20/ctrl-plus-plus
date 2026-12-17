@@ -7,13 +7,13 @@
 - **Emergency stop command:** High-priority safety command that brakes the drive motor and cuts steering power, moves to the front of the queue, and cancels waiting ordinary motor commands.
 - **Motor command:** Ordinary outbound command that moves or brakes a motor (drive speed, braking power, or steering position); canceled when emergency stop triggers.
 - **Non-motor command:** Ordinary outbound command that does not drive a motor (Hub LED color, hub property queries, telemetry subscriptions); stays queued behind emergency stop instead of canceling.
-- **Session-only command:** Temporary hub command whose effect resets on hub power-off; persistent property writes and firmware/memory resets are refused.
+- **Session-only command:** Temporary hub command whose effect resets on hub power-off.
 - **Link-loss cutoff:** Built-in LEGO hub safety behavior that automatically stops all motors when Bluetooth disconnects.
 
 ### Operating States & Safety
 
 - **Operating states:** The six enforced states: **Disconnected**, **Connecting**, **Ready**, **Calibrating**, **Driving**, and **Emergency Stop**.
-- **Telemetry watchdog:** Active-motion safety timer that expects live feedback from the active motor (polling as needed). Turns on automatically in Driving (drive motor) and Calibrating (steering motor during homing, drive motor during straight-roll trim and speed calibration), resets on fresh feedback, triggers emergency stop on silence, and turns off in Ready, Emergency Stop, or Disconnected.
+- **Telemetry watchdog:** Active-motion safety timer that monitors the active motor (polling as needed). It turns on automatically in Driving (drive motor) and Calibrating (steering motor during homing, drive motor during straight-roll trim and speed calibration), and turns off in Ready, Emergency Stop, or Disconnected. Each new motor update restarts the timer. If updates stop and the timer runs out, it triggers an emergency stop.
 - **Drive stall (Blocked condition):** Protective check while Driving detecting near-zero measured wheel speed during non-zero target speed past startup grace; brakes drive motor to hold and returns to Ready (not Emergency Stop), flagging a blocked alert until the next drive, brake, emergency stop, or disconnect action.
 - **Low-battery cutoff:** Safety latch when reported hub battery drops below `10%`, triggering emergency stop and blocking driving, steering, calibration, and resume until battery recovers to `>= 10%` or the hub disconnects.
 - **Progressive braking:** Smooth slowdown ramp (`60%` default intensity) for full stops or partial slowdowns without locking wheels; engages electrical brake hold below `0.05 m/s` and returns to Ready.
