@@ -253,4 +253,42 @@ describe('Driver Telemetry & Watchdog (src/driver/telemetry.ts, src/driver/watch
     expect(store.getImuTelemetry()).toBeNull();
     expect(store.getHeadingDeg()).toBeNull();
   });
+
+  it('ignores IMU orientation frames when ignoreImu is true and preserves discovered port on clearImu()', () => {
+    const store = new TelemetryStore();
+
+    // Passive 0x04 attach still discovers custom 0x003B port even with ignoreImu: true
+    store.ingest(
+      new Uint8Array([
+        0x07,
+        0x00,
+        0x04,
+        0x61,
+        0x01,
+        HUB_IMU_ORIENTATION_IO_TYPE_ID & 0xff,
+        (HUB_IMU_ORIENTATION_IO_TYPE_ID >> 8) & 0xff,
+      ]),
+      1000,
+      { ignoreImu: true },
+    );
+    expect(store.getImuOrientationPort()).toBe(0x61);
+
+    // 0x45 orientation frame is ignored while unsubscribed
+    store.ingest(encodeImuPacket(0x61, 45, 0, 0), 1050, { ignoreImu: true });
+    expect(store.getImuTelemetry()).toBeNull();
+    expect(store.getHeadingDeg()).toBeNull();
+
+    // Subscribed ingestion unwraps heading normally, then clearImu() resets IMU without forgetting port 0x61
+    store.ingest(encodeImuPacket(0x61, 170, 0, 0), 1100);
+    expect(store.getHeadingDeg()).toBe(170);
+
+    store.clearImu();
+    expect(store.getImuTelemetry()).toBeNull();
+    expect(store.getHeadingDeg()).toBeNull();
+    expect(store.getImuOrientationPort()).toBe(0x61);
+
+    // Next fresh subscribed sample after clearImu() starts unwrapping from its new angle (not prev 170)
+    store.ingest(encodeImuPacket(0x61, -10, 0, 0), 1200);
+    expect(store.getHeadingDeg()).toBe(-10);
+  });
 });

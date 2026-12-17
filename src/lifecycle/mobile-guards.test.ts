@@ -172,7 +172,7 @@ describe('installMobileLifecycleGuards (src/lifecycle/mobile-guards.ts)', () => 
   });
 
   describe('visibilitychange hidden behavior', () => {
-    it.each(['READY', 'DRIVING', 'CALIBRATING'] as const)(
+    it.each(['DRIVING', 'CALIBRATING'] as const)(
       'latches emergencyStop() synchronously without disconnecting when %s becomes hidden',
       async (initialState) => {
         const doc = new MockDocument('visible');
@@ -191,7 +191,7 @@ describe('installMobileLifecycleGuards (src/lifecycle/mobile-guards.ts)', () => 
       },
     );
 
-    it.each(['DISCONNECTED', 'CONNECTING', 'EMERGENCY_STOP'] as const)(
+    it.each(['READY', 'DISCONNECTED', 'CONNECTING', 'EMERGENCY_STOP'] as const)(
       'skips emergencyStop() and disconnect() when %s becomes hidden',
       async (initialState) => {
         const doc = new MockDocument('visible');
@@ -210,7 +210,7 @@ describe('installMobileLifecycleGuards (src/lifecycle/mobile-guards.ts)', () => 
   });
 
   describe('pagehide fail-safe', () => {
-    it.each(['READY', 'DRIVING', 'CALIBRATING'] as const)(
+    it.each(['DRIVING', 'CALIBRATING'] as const)(
       'runs emergencyStop() and waits for it to settle before disconnect() on pagehide from %s',
       async (initialState) => {
         const doc = new MockDocument('visible');
@@ -269,8 +269,8 @@ describe('installMobileLifecycleGuards (src/lifecycle/mobile-guards.ts)', () => 
       cleanup();
     });
 
-    it('calls disconnect() directly without emergencyStop() when CONNECTING or EMERGENCY_STOP on pagehide', async () => {
-      for (const state of ['CONNECTING', 'EMERGENCY_STOP'] as const) {
+    it('calls disconnect() directly without emergencyStop() when READY, CONNECTING, or EMERGENCY_STOP on pagehide', async () => {
+      for (const state of ['READY', 'CONNECTING', 'EMERGENCY_STOP'] as const) {
         const doc = new MockDocument('visible');
         const win = new MockWindow();
         const { session, emergencyStop, disconnect } = createMockSession(state);

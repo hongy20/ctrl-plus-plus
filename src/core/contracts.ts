@@ -32,10 +32,6 @@ export const IMU_AXES = [0, 1, 2] as const;
 
 export type ImuAxis = (typeof IMU_AXES)[number];
 
-export const STEERING_CALIBRATION_MODES = ['imu-roll', 'homing-fallback'] as const;
-
-export type SteeringCalibrationMode = (typeof STEERING_CALIBRATION_MODES)[number];
-
 export interface VehicleProfile {
   readonly legoSetId: string;
   readonly displayName: string;
@@ -95,11 +91,30 @@ export interface ImuOrientationTelemetry {
 export interface SteeringCalibrationResult {
   leftLimit: number;
   rightLimit: number;
-  mode: SteeringCalibrationMode;
-  rawCenterPos: number;
-  finalCenterPos: number;
-  measuredYawDeltaDeg: number | null;
-  attempts: number;
+  centerPos: number;
+}
+
+export const HEADING_HOLD_DISENGAGE_REASONS = [
+  'disabled',
+  'user_steer',
+  'stopped',
+  'stale_imu',
+  'diverging',
+  'emergency_stop',
+  'low_battery',
+  'drive_stall',
+  'disconnect',
+  'calibration',
+  'epoch',
+] as const;
+
+export type HeadingHoldDisengageReason = (typeof HEADING_HOLD_DISENGAGE_REASONS)[number];
+
+export interface HeadingHoldStatus {
+  active: true;
+  referenceHeadingDeg: number;
+  errorDeg: number;
+  correctionNorm: number;
 }
 
 export interface HubSendOptions {

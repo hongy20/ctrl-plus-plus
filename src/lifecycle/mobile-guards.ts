@@ -45,7 +45,7 @@ interface ActiveStop {
 }
 
 function shouldEmergencyStop(state: DriverState): boolean {
-  return state === 'READY' || state === 'CALIBRATING' || state === 'DRIVING';
+  return state === 'CALIBRATING' || state === 'DRIVING';
 }
 
 async function awaitWithinDeadline(promise: Promise<void>, timeoutMs: number): Promise<void> {

@@ -51,6 +51,46 @@ export function encodeHubProperty(property: number, operation: number): Uint8Arr
   return new Uint8Array([0x05, 0x00, 0x01, property, operation]);
 }
 
+const SESSION_ONLY_PORT_MESSAGE_TYPES = new Set([0x21, 0x41, 0x81]);
+
+/** Validate that an outbound LWP packet is strictly session-only (never persists Hub settings or resets firmware). */
+export function assertSessionOnlyPacket(packet: Uint8Array): void {
+  if (packet.length < 3) {
+    throw new Error('Invalid outbound LWP packet: packet is shorter than 3 bytes.');
+  }
+  const isTwoByteLength = (packet[0] & 0x80) !== 0;
+  const headerOffset = isTwoByteLength ? 1 : 0;
+  if (packet.length <= headerOffset + 2) {
+    throw new Error('Invalid outbound LWP packet: missing message type.');
+  }
+
+  const messageType = packet[headerOffset + 2];
+  if (messageType === 0x01) {
+    if (packet.length < headerOffset + 5) {
+      throw new Error('Invalid outbound Hub Property packet: missing property or operation byte.');
+    }
+    const operation = packet[headerOffset + 4];
+    if (!VOLATILE_HUB_PROPERTY_OPS.has(operation)) {
+      throw new Error(
+        `Disallowed Hub Property operation 0x${operation.toString(16)}: only volatile operations (0x02, 0x03, 0x05) are permitted.`,
+      );
+    }
+    return;
+  }
+
+  if (SESSION_ONLY_PORT_MESSAGE_TYPES.has(messageType)) {
+    const minLen = messageType === 0x81 ? headerOffset + 6 : headerOffset + 5;
+    if (packet.length < minLen) {
+      throw new Error(`Invalid outbound LWP packet for message type 0x${messageType.toString(16)}.`);
+    }
+    return;
+  }
+
+  throw new Error(
+    `Disallowed outbound LWP message type 0x${messageType.toString(16)}: only session-only commands are permitted.`,
+  );
+}
+
 /** Encode Port Input Format Setup (0x41) with little-endian uint32 delta interval. */
 export function encodePortInputFormatSetup(
   port: number,

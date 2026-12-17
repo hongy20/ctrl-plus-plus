@@ -14,19 +14,10 @@ export const CALIBRATION_STALL_TIMEOUT_MS = 5000;
 export const STEER_CAL_SPEED = 30;
 export const STEER_CAL_MAX_POWER = 40;
 export const MIN_STEER_SPAN_DEG = 20;
-export const STEER_ROLL_TRIM_METERS = 0.4;
-export const STEER_ROLL_TRIM_MIN_METERS = 0.2;
-export const STEER_ROLL_TRIM_SHRINK_RATIO = 0.75;
-export const STEER_ROLL_TRIM_MAX_STALL_RETRIES = 2;
-export const STEER_ROLL_TRIM_EARLY_YAW_DEG = 15;
-export const STEER_ROLL_TRIM_SPEED = 35;
-export const STEER_ROLL_TRIM_TIMEOUT_MS = 6000;
-export const STEER_ROLL_TRIM_SETTLE_MS = 250;
-export const STEER_ROLL_TRIM_DEADBAND_DEG = 2.0;
-export const STEER_ROLL_TRIM_GAIN = 0.35;
-export const STEER_ROLL_TRIM_MAX_STEP_DEG = 8;
-export const STEER_ROLL_TRIM_MAX_ATTEMPTS = 3;
-export const STEER_ROLL_TRIM_MAX_OFFSET_RATIO = 0.5;
+export const STEER_CAL_ROLL_SPEED = 25;
+export const STEER_CAL_MAX_ROLL_METERS = 0.6;
+export const STEER_CAL_RETURN_TIMEOUT_MS = 6000;
+export const STEER_CAL_SETTLE_MS = 250;
 export const SPEED_CAL_TARGET_METERS = 1.0;
 export const SPEED_CAL_DRIVE_SPEED = 40;
 export const SPEED_CAL_TIMEOUT_MS = 10000;
@@ -61,6 +52,18 @@ export const STEER_SPEED = 12;
 export const STEER_MAX_POWER = 75;
 export const STEER_END_STATE = 127;
 export const LWP_USE_PROFILE_BOTH = 0x03;
+
+// Heading Hold Constants
+export const HEADING_HOLD_STEER_DEADBAND = 0.05;
+export const HEADING_HOLD_KP = 0.03;
+export const HEADING_HOLD_KI = 0.02;
+export const HEADING_HOLD_MAX_CORRECTION_NORM = 0.5;
+export const HEADING_HOLD_DEADBAND_DEG = 1.0;
+export const HEADING_HOLD_MIN_SPEED_MPS = 0.05;
+export const HEADING_HOLD_SETTLE_MS = 300;
+export const HEADING_HOLD_IMU_STALE_MS = 300;
+export const HEADING_HOLD_MIN_STEP_DEG = 2;
+export const HEADING_HOLD_MAX_HZ = 10;
 
 // Drive Cockpit UI Constants
 export const BRAKE_TAP_MAX_MS = 250;

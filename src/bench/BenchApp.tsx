@@ -85,6 +85,8 @@ export function BenchApp({ session }: BenchAppProps) {
   const speedMps = session.drive.getCurrentSpeedMps();
   const maxSpeedMps = session.drive.getMaxSpeedMps();
   const lastSteerCal = session.calibration.getLastSteeringCalibrationResult();
+  const headingHoldEnabled = session.drive.isHeadingHoldEnabled();
+  const headingHoldStatus = session.drive.getHeadingHoldStatus();
   const theoreticalMeters = session.calibration.getSpeedTheoreticalMeters();
   const logEnabled = session.debugLog.isEnabled();
   const logEntries = session.debugLog.getEntries();
@@ -253,18 +255,9 @@ export function BenchApp({ session }: BenchAppProps) {
           data-testid="steering-cal-summary"
           className="truncate rounded border border-slate-700 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-300"
         >
-          {lastSteerCal ? (
-            <>
-              Steering Cal ({lastSteerCal.mode}): {lastSteerCal.rawCenterPos}° →{' '}
-              {lastSteerCal.finalCenterPos}° · Δyaw:{' '}
-              {lastSteerCal.measuredYawDeltaDeg !== null
-                ? `${lastSteerCal.measuredYawDeltaDeg.toFixed(1)}°`
-                : 'N/A'}{' '}
-              · attempts: {lastSteerCal.attempts}
-            </>
-          ) : (
-            'Steering Cal: --'
-          )}
+          {lastSteerCal
+            ? `Steering Cal: [${lastSteerCal.leftLimit}°, ${lastSteerCal.rightLimit}°] · center ${lastSteerCal.centerPos}°`
+            : 'Steering Cal: --'}
         </div>
         <div className="space-y-2">
           <SpeedCalRuler
@@ -288,6 +281,25 @@ export function BenchApp({ session }: BenchAppProps) {
 
       <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
         <h2 className="text-sm font-semibold">4. Drive & Safety</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 text-xs font-medium text-slate-200">
+            <input
+              data-testid="heading-hold-toggle"
+              type="checkbox"
+              checked={headingHoldEnabled}
+              onChange={(e) => session.drive.setHeadingHoldEnabled(e.target.checked)}
+            />
+            Heading Hold
+          </label>
+          <div
+            data-testid="heading-hold-status"
+            className="min-w-0 flex-1 truncate rounded border border-slate-700 bg-slate-900/70 px-2.5 py-1 text-xs text-slate-300"
+          >
+            {headingHoldStatus
+              ? `Heading Hold: ref ${headingHoldStatus.referenceHeadingDeg.toFixed(1)}° · err ${headingHoldStatus.errorDeg >= 0 ? '+' : ''}${headingHoldStatus.errorDeg.toFixed(1)}° · corr ${headingHoldStatus.correctionNorm >= 0 ? '+' : ''}${Math.round(headingHoldStatus.correctionNorm * 100)}%`
+              : 'Heading Hold: --'}
+          </div>
+        </div>
         <div className="flex flex-wrap gap-1.5">
           {SPEED_PRESETS.map((preset) => (
             <button
@@ -364,6 +376,7 @@ export function BenchApp({ session }: BenchAppProps) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="flex items-center gap-2 text-sm font-semibold">
             <input
+              data-testid="debug-log-toggle"
               type="checkbox"
               checked={logEnabled}
               onChange={(e) => session.debugLog.setEnabled(e.target.checked)}

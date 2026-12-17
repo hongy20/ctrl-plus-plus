@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { HUB_LED_COLORS } from '../core/contracts.ts';
 import {
   HUB_LED_COLOR_CODES,
+  assertSessionOnlyPacket,
   decodeLwpMessage,
   encodeGoToAbsolutePosition,
   encodeHubProperty,
@@ -24,6 +25,25 @@ describe('LWP v3 Codec (src/lwp/codec.ts)', () => {
     expect(() => encodeHubProperty(0x01, 0x01)).toThrow(/disallowed/i);
     expect(() => encodeHubProperty(0x01, 0x04)).toThrow(/disallowed/i);
     expect(() => encodeHubProperty(0x01, 0x99)).toThrow(/disallowed/i);
+
+    expect(() => assertSessionOnlyPacket(encodeHubProperty(0x06, 0x02))).not.toThrow();
+    expect(() => assertSessionOnlyPacket(encodeHubProperty(0x06, 0x03))).not.toThrow();
+    expect(() => assertSessionOnlyPacket(encodeHubProperty(0x01, 0x05))).not.toThrow();
+    expect(() => assertSessionOnlyPacket(encodePortValueRequest(0x00))).not.toThrow();
+    expect(() => assertSessionOnlyPacket(encodePortInputFormatSetup(0x00, 0x02, 1, true))).not.toThrow();
+    expect(() => assertSessionOnlyPacket(encodeStartSpeed(0x00, 40))).not.toThrow();
+    expect(() => assertSessionOnlyPacket(new Uint8Array([0x80, 0x01, 0x00, 0x21, 0x00, 0x00]))).not.toThrow();
+
+    // Persistent Hub Property Set (0x01) / Reset (0x04), Hub Action (0x02), firmware/unknown ops
+    expect(() => assertSessionOnlyPacket(new Uint8Array([0x06, 0x00, 0x01, 0x01, 0x01, 0x41]))).toThrow(/disallowed/i);
+    expect(() => assertSessionOnlyPacket(new Uint8Array([0x05, 0x00, 0x01, 0x01, 0x04]))).toThrow(/disallowed/i);
+    expect(() => assertSessionOnlyPacket(new Uint8Array([0x80, 0x01, 0x00, 0x01, 0x01, 0x01]))).toThrow(/disallowed/i);
+    expect(() => assertSessionOnlyPacket(new Uint8Array([0x04, 0x00, 0x02, 0x01]))).toThrow(/disallowed/i);
+    expect(() => assertSessionOnlyPacket(new Uint8Array([0x03, 0x00, 0x12]))).toThrow(/disallowed/i);
+    expect(() => assertSessionOnlyPacket(new Uint8Array([0x02, 0x00]))).toThrow(/shorter/i);
+    expect(() => assertSessionOnlyPacket(new Uint8Array([0x80, 0x01, 0x00]))).toThrow(/missing message type/i);
+    expect(() => assertSessionOnlyPacket(new Uint8Array([0x04, 0x00, 0x01, 0x01]))).toThrow(/missing property/i);
+    expect(() => assertSessionOnlyPacket(new Uint8Array([0x04, 0x00, 0x81, 0x00]))).toThrow(/invalid outbound/i);
   });
 
   it('encodes port setup, value request, motor outputs, and Hub LED packets', () => {

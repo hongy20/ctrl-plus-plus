@@ -44,19 +44,23 @@ While visible in the foreground, the app SHALL keep the screen awake with the br
 - **THEN** the app requests screen wake lock on startup and requests it again when visibility returns.
 
 ### Requirement: Background and page-exit fail-safe
-When moving to background in Ready, Driving, or Calibrating, the app SHALL trigger emergency stop while keeping Bluetooth open, skipping other states. On page unload while connected, it SHALL finish any stop or trigger emergency stop within one shared `1.5 s` deadline before disconnecting.
+When moving to background in Driving or Calibrating, the app SHALL trigger emergency stop while keeping Bluetooth open, skipping other states including Ready. On page unload while Driving or Calibrating, or while an emergency stop is already in progress, it SHALL finish or trigger emergency stop within one shared `1.5 s` deadline before disconnecting; when Ready or already in Emergency Stop on page unload, it SHALL disconnect directly without triggering a new emergency stop.
 
 #### Scenario: Backgrounding tab latches emergency stop while keeping Bluetooth connected
-- **WHEN** the vehicle is Ready, Driving, or Calibrating and the browser tab or app moves to the background.
+- **WHEN** the vehicle is Driving or Calibrating and the browser tab or app moves to the background.
 - **THEN** emergency stop brakes the drive motor and cuts steering power without closing Bluetooth, keeping the session and steering calibration.
 
-#### Scenario: Backgrounding tab skips disconnected, connecting, and already-stopped states
-- **WHEN** the vehicle is Disconnected, Connecting, or already in Emergency Stop and the browser tab moves to the background.
+#### Scenario: Backgrounding tab skips idle, disconnected, connecting, and already-stopped states
+- **WHEN** the vehicle is Ready, Disconnected, Connecting, or already in Emergency Stop and the browser tab moves to the background.
 - **THEN** neither emergency stop nor disconnect runs.
 
 #### Scenario: Page exit flushes emergency stop within overall deadline before disconnecting
-- **WHEN** the vehicle is Ready, Driving, or Calibrating and the page closes or unloads.
+- **WHEN** the vehicle is Driving or Calibrating and the page closes or unloads.
 - **THEN** emergency stop runs and sends its stop commands (braking drive and cutting steering power) within the `1.5 s` deadline before Bluetooth disconnects.
+
+#### Scenario: Page exit in Ready disconnects cleanly without emergency stop
+- **WHEN** the vehicle is Ready and the page closes or unloads.
+- **THEN** Bluetooth disconnects directly without sending emergency stop commands or latching Emergency Stop.
 
 #### Scenario: Page exit stop failure or overall deadline expiration still disconnects
 - **WHEN** the page closes or unloads and emergency stop fails or exceeds `1.5 s`.
