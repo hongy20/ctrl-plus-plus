@@ -4,6 +4,10 @@ import {
   DRIVE_ACC_TIME_MS,
   DRIVE_DEC_TIME_MS,
   GATT_WRITE_TIMEOUT_MS,
+  HEADING_HOLD_IMU_STALE_MS,
+  HEADING_HOLD_MAX_HZ,
+  HEADING_HOLD_MIN_STEP_DEG,
+  HEADING_HOLD_STEER_DEADBAND,
   HOLD_BRAKE_SPEED_MPS,
   HUB_IMU_DELTA_DEG,
   HUB_IMU_ORIENTATION_IO_TYPE_ID,
@@ -25,6 +29,8 @@ import { DebugLogger } from '../core/debug-logger.ts';
 import {
   type BrakeResult,
   type DriverState,
+  type HeadingHoldDisengageReason,
+  type HeadingHoldStatus,
   type HubAdapter,
   type HubProfile,
   type ImuOrientationTelemetry,
@@ -56,6 +62,7 @@ import {
   runSteeringCalibrationFlow,
 } from './calibration.ts';
 import { DriveStallMonitor } from './drive-stall.ts';
+import { HeadingHoldController } from './heading-hold.ts';
 import { assertActionAllowed, type DriverAction } from './state-machine.ts';
 import {
   TelemetryStore,
@@ -76,12 +83,14 @@ export class VehicleDriver {
   private readonly adapter: HubAdapter;
   private readonly logger?: DebugLogger;
   private readonly telemetry = new TelemetryStore();
-  private readonly watchdog = new WatchdogTimer();
+  private readonly portWatchdogs = new Map<number, WatchdogTimer>();
+  private readonly lastMonitoredTelemetryAt = new Map<number, number>();
   private readonly poller = new HeartbeatPoller();
   private readonly abortRegistry = new AbortRegistry();
   private readonly brakeController = new BrakeController();
   private readonly speedCal = new SpeedCalibrationSession();
   private readonly driveStall = new DriveStallMonitor();
+  private readonly headingHold = new HeadingHoldController();
 
   private readonly stateListeners = new Set<() => void>();
   private readonly telemetryListeners = new Set<(portId: number, tel: MotorTelemetry) => void>();
@@ -91,6 +100,16 @@ export class VehicleDriver {
   private vehicleProfile: VehicleProfile = getVehicleProfile(DEFAULT_LEGO_SET_ID);
   private sessionSteering: SteeringCalibrationLimits | null = null;
   private lastSteeringCalResult: SteeringCalibrationResult | null = null;
+  private userSteerNorm: number | null = null;
+  private steerCommandEpoch = 0;
+  private headingHoldEnabled = true;
+  private headingHoldMode: 'none' | 'driving' | 'speed-cal' = 'none';
+  private headingHoldLastSentPos: number | null = null;
+  private headingHoldLastWriteAt = 0;
+  private headingHoldWriteInFlight = false;
+  private headingHoldEngageLogged = false;
+  private headingHoldDivergedLatch = false;
+  private headingHoldStaleTimer: ReturnType<typeof setTimeout> | null = null;
   private activeCalibrationRunId = 0;
   private subscribedImuPort: number | null = null;
   private unexpectedDisconnect = false;
@@ -100,8 +119,7 @@ export class VehicleDriver {
   private disconnecting = false;
   private commandEpoch = 0;
   private commandedSpeedMps = 0;
-  private monitoredPort: number | null = null;
-  private lastMonitoredTelemetryAt = 0;
+  private monitoredPorts: number[] = [];
 
   private unsubMessage: (() => void) | null = null;
   private unsubDisconnect: (() => void) | null = null;
@@ -130,6 +148,38 @@ export class VehicleDriver {
 
   isSteeringReady(): boolean {
     return this.sessionSteering !== null;
+  }
+
+  setHeadingHoldEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (next === this.headingHoldEnabled) {
+      return;
+    }
+    this.headingHoldEnabled = next;
+    this.headingHoldDivergedLatch = false;
+    if (!next) {
+      if (this.headingHold.isEngaged()) {
+        this.steerCommandEpoch += 1;
+        this.disengageHeadingHold('disabled', true);
+      }
+    } else if (this.state === 'DRIVING' && this.commandedSpeedMps !== 0) {
+      this.maybeEngageDrivingHeadingHold(Date.now());
+    } else if (
+      this.state === 'CALIBRATING' &&
+      this.speedCal.hasPending() &&
+      !this.speedCal.isCompleted()
+    ) {
+      this.engageSpeedCalHeadingHold(Date.now());
+    }
+    this.notify();
+  }
+
+  isHeadingHoldEnabled(): boolean {
+    return this.headingHoldEnabled;
+  }
+
+  getHeadingHoldStatus(): HeadingHoldStatus | null {
+    return this.headingHold.getStatus();
   }
 
   getLastSteeringCalibrationResult(): SteeringCalibrationResult | null {
@@ -256,8 +306,11 @@ export class VehicleDriver {
     const prevLegoSetId = this.hubProfile.legoSetId;
     const found = listRememberedHubs().find((h) => h.hubId === this.hubProfile?.hubId);
     if (!found) {
+      this.steerCommandEpoch += 1;
+      this.disengageHeadingHold('epoch', false);
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
+      this.userSteerNorm = null;
       this.notify();
       return;
     }
@@ -268,8 +321,11 @@ export class VehicleDriver {
       this.vehicleProfile.imuYawPolarity,
     );
     if (found.legoSetId !== prevLegoSetId) {
+      this.steerCommandEpoch += 1;
+      this.disengageHeadingHold('epoch', false);
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
+      this.userSteerNorm = null;
     }
     this.notify();
   }
@@ -282,11 +338,15 @@ export class VehicleDriver {
 
     this.transitionState('CONNECTING');
     this.activeCalibrationRunId += 1;
+    this.steerCommandEpoch += 1;
+    this.headingHoldDivergedLatch = false;
+    this.disengageHeadingHold('disconnect', false);
     this.unexpectedDisconnect = false;
     this.lowBatteryCutoff = false;
     this.blocked = false;
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
+    this.userSteerNorm = null;
     this.subscribedImuPort = null;
     this.emergencyStopPending = false;
     this.commandedSpeedMps = 0;
@@ -368,6 +428,7 @@ export class VehicleDriver {
       this.hubProfile = null;
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
+      this.userSteerNorm = null;
       this.subscribedImuPort = null;
       this.lowBatteryCutoff = false;
       this.blocked = false;
@@ -385,9 +446,12 @@ export class VehicleDriver {
 
     this.disconnecting = true;
     this.commandEpoch += 1;
+    this.steerCommandEpoch += 1;
     this.activeCalibrationRunId += 1;
+    this.headingHoldDivergedLatch = false;
     this.brakeController.cancel();
     this.speedCal.abort('Disconnected.');
+    this.disengageHeadingHold('disconnect', false);
     this.abortRegistry.abortAll();
     this.stopWatchdog();
     this.commandedSpeedMps = 0;
@@ -420,6 +484,7 @@ export class VehicleDriver {
       this.hubProfile = null;
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
+      this.userSteerNorm = null;
       this.subscribedImuPort = null;
       this.lowBatteryCutoff = false;
       this.blocked = false;
@@ -441,15 +506,25 @@ export class VehicleDriver {
     this.blocked = false;
     this.brakeController.cancel();
     const epoch = ++this.commandEpoch;
+    const prevDir = this.commandedSpeedMps === 0 ? 0 : Math.sign(this.commandedSpeedMps);
     const speedPct = this.mapMpsToSpeedPct(targetMps);
     const effectiveCommanded = speedPct === 0 ? 0 : targetMps;
+    const nextDir = effectiveCommanded === 0 ? 0 : Math.sign(effectiveCommanded);
+    const directionReversed = prevDir !== 0 && nextDir !== 0 && nextDir !== prevDir;
     this.commandedSpeedMps = effectiveCommanded;
     this.driveStall.onCommandedSpeed(effectiveCommanded, Date.now());
+    if (speedPct === 0 || directionReversed) {
+      this.steerCommandEpoch += 1;
+      this.headingHoldDivergedLatch = false;
+      if (directionReversed) {
+        this.disengageHeadingHold('stopped', false);
+      }
+    }
     if (wasBlocked) {
       this.notify();
     }
 
-    if (speedPct !== 0 && !this.watchdog.isArmed()) {
+    if (speedPct !== 0 && !this.isWatchdogArmed()) {
       this.startWatchdog(this.vehicleProfile.drivePort);
     }
 
@@ -470,9 +545,15 @@ export class VehicleDriver {
       this.commandedSpeedMps = 0;
       this.driveStall.reset();
       this.stopWatchdog();
+      this.steerCommandEpoch += 1;
+      this.headingHoldDivergedLatch = false;
+      this.disengageHeadingHold('stopped', true);
       this.transitionState('READY');
     } else {
       this.transitionState('DRIVING');
+      if (prevDir === 0 || directionReversed || !this.headingHold.isEngaged()) {
+        this.maybeEngageDrivingHeadingHold(Date.now());
+      }
     }
     this.notify();
   }
@@ -489,12 +570,26 @@ export class VehicleDriver {
     }
 
     const clamped = Math.max(-1, Math.min(1, angleNorm));
-    const signedNorm = clamped * this.vehicleProfile.steerPolarity;
+    const normalizedInput = Object.is(clamped, -0) ? 0 : clamped;
+    this.userSteerNorm = normalizedInput;
+    this.headingHoldDivergedLatch = false;
+    const epoch = ++this.steerCommandEpoch;
+    const isStraight = Math.abs(normalizedInput) < HEADING_HOLD_STEER_DEADBAND;
 
-    const targetPos =
-      signedNorm >= 0
-        ? Math.round(cal.centerPos + signedNorm * (cal.rightLimit - cal.centerPos))
-        : Math.round(cal.centerPos + signedNorm * (cal.centerPos - cal.leftLimit));
+    if (!isStraight) {
+      this.disengageHeadingHold('user_steer', false);
+    } else if (this.state === 'DRIVING' && this.commandedSpeedMps !== 0) {
+      if (this.headingHold.isEngaged()) {
+        this.disengageHeadingHold('user_steer', false);
+      }
+      this.headingHoldEngageLogged = false;
+      this.maybeEngageDrivingHeadingHold(Date.now());
+    }
+
+    const targetPos = this.computeSteerTarget(normalizedInput, cal);
+    if (isStraight && this.headingHold.isEngaged()) {
+      this.headingHoldLastSentPos = targetPos;
+    }
 
     await this.sendOrdinary(
       encodeGoToAbsolutePosition(
@@ -506,6 +601,9 @@ export class VehicleDriver {
         0,
       ),
     );
+    if (this.steerCommandEpoch === epoch && isStraight && this.headingHold.isEngaged()) {
+      this.headingHoldLastSentPos = targetPos;
+    }
   }
 
   async brake(intensity?: number, targetSpeedMps = 0): Promise<BrakeResult> {
@@ -545,6 +643,9 @@ export class VehicleDriver {
         this.commandedSpeedMps = 0;
         this.driveStall.reset();
         this.stopWatchdog();
+        this.steerCommandEpoch += 1;
+        this.headingHoldDivergedLatch = false;
+        this.disengageHeadingHold('stopped', true);
         if (this.state === 'DRIVING' || this.state === 'READY') {
           this.transitionState('READY');
           this.notify();
@@ -567,12 +668,16 @@ export class VehicleDriver {
 
     const activeHub = this.hubProfile;
     const runId = ++this.activeCalibrationRunId;
+    this.steerCommandEpoch += 1;
+    this.headingHoldDivergedLatch = false;
+    this.disengageHeadingHold('calibration', false);
     this.driveStall.reset();
     this.transitionState('CALIBRATING');
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
+    this.userSteerNorm = null;
     this.notify();
-    this.startWatchdog(this.vehicleProfile.steerPort);
+    this.startWatchdog([this.vehicleProfile.steerPort, this.vehicleProfile.drivePort]);
 
     try {
       const result = await runSteeringCalibrationFlow({
@@ -585,7 +690,6 @@ export class VehicleDriver {
         driveGearRatio: this.vehicleProfile.driveGearRatio,
         send: (packet) => this.sendOrdinary(packet),
         getPortTelemetry: (portId) => this.telemetry.getPortTelemetry(portId),
-        getHeadingDeg: () => this.telemetry.getHeadingDeg(),
         subscribeTelemetry: (listener) => this.subscribeTelemetry(listener),
         registerAbort: (cleanup) => this.abortRegistry.register(cleanup),
         onPhaseChange: (phase) => {
@@ -596,12 +700,15 @@ export class VehicleDriver {
           ) {
             return;
           }
-          const nextPort =
-            phase === 'roll-trim'
-              ? this.vehicleProfile.drivePort
-              : this.vehicleProfile.steerPort;
-          if (this.monitoredPort !== nextPort) {
-            this.startWatchdog(nextPort);
+          const nextPorts =
+            phase === 'homing-forward'
+              ? [this.vehicleProfile.steerPort, this.vehicleProfile.drivePort]
+              : [this.vehicleProfile.drivePort];
+          const unchanged =
+            nextPorts.length === this.monitoredPorts.length &&
+            nextPorts.every((port, idx) => port === this.monitoredPorts[idx]);
+          if (!unchanged) {
+            this.startWatchdog(nextPorts);
           }
         },
         beforeCommit: () => {
@@ -617,6 +724,7 @@ export class VehicleDriver {
         },
         onCommitted: (limits) => {
           this.sessionSteering = limits;
+          this.userSteerNorm = 0;
         },
       });
       if (this.activeCalibrationRunId !== runId) {
@@ -672,6 +780,9 @@ export class VehicleDriver {
     }
 
     const runId = ++this.activeCalibrationRunId;
+    this.steerCommandEpoch += 1;
+    this.headingHoldDivergedLatch = false;
+    this.disengageHeadingHold('calibration', false);
     this.driveStall.reset();
     this.transitionState('CALIBRATING');
     this.notify();
@@ -704,17 +815,34 @@ export class VehicleDriver {
         throw new Error('Speed calibration aborted.');
       }
 
-      await this.speedCal.start({
-        hubId: activeHub.hubId,
-        drivePort: this.vehicleProfile.drivePort,
-        drivePolarity: this.vehicleProfile.drivePolarity,
-        tireDiameterMm: activeHub.tireDiameterMm,
-        driveGearRatio: this.vehicleProfile.driveGearRatio,
-        send: (packet) => this.sendOrdinary(packet),
-        getPortTelemetry: (portId) => this.telemetry.getPortTelemetry(portId),
-        subscribeTelemetry: (listener) => this.subscribeTelemetry(listener),
-        registerAbort: (cleanup) => this.abortRegistry.register(cleanup),
-      });
+      this.userSteerNorm = 0;
+      this.headingHoldDivergedLatch = false;
+      this.steerCommandEpoch += 1;
+      this.engageSpeedCalHeadingHold(Date.now());
+
+      try {
+        await this.speedCal.start({
+          hubId: activeHub.hubId,
+          drivePort: this.vehicleProfile.drivePort,
+          drivePolarity: this.vehicleProfile.drivePolarity,
+          tireDiameterMm: activeHub.tireDiameterMm,
+          driveGearRatio: this.vehicleProfile.driveGearRatio,
+          send: (packet) => this.sendOrdinary(packet),
+          getPortTelemetry: (portId) => this.telemetry.getPortTelemetry(portId),
+          subscribeTelemetry: (listener) => this.subscribeTelemetry(listener),
+          registerAbort: (cleanup) => this.abortRegistry.register(cleanup),
+        });
+      } catch (err) {
+        this.steerCommandEpoch += 1;
+        this.disengageHeadingHold('calibration', false);
+        throw err;
+      }
+
+      if (this.activeCalibrationRunId === runId) {
+        this.stopWatchdog();
+      }
+      this.steerCommandEpoch += 1;
+      this.disengageHeadingHold('stopped', true);
       if (this.activeCalibrationRunId === runId) {
         this.notify();
       }
@@ -775,11 +903,17 @@ export class VehicleDriver {
   }
 
   async emergencyStop(): Promise<void> {
+    const reason: HeadingHoldDisengageReason = this.lowBatteryCutoff
+      ? 'low_battery'
+      : 'emergency_stop';
     this.commandEpoch += 1;
+    this.steerCommandEpoch += 1;
     this.activeCalibrationRunId += 1;
+    this.headingHoldDivergedLatch = false;
     this.brakeController.cancel();
     this.speedCal.abort('Emergency stop.');
     this.driveStall.reset();
+    this.disengageHeadingHold(reason, false);
     this.abortRegistry.abortAll();
     this.stopWatchdog();
     this.commandedSpeedMps = 0;
@@ -838,6 +972,282 @@ export class VehicleDriver {
     }
   }
 
+  private computeSteerTarget(angleNorm: number, cal: SteeringCalibrationLimits): number {
+    const clamped = Math.max(-1, Math.min(1, angleNorm));
+    const signedNorm = clamped * this.vehicleProfile.steerPolarity;
+    const targetPos =
+      signedNorm >= 0
+        ? Math.round(cal.centerPos + signedNorm * (cal.rightLimit - cal.centerPos))
+        : Math.round(cal.centerPos + signedNorm * (cal.centerPos - cal.leftLimit));
+    return Object.is(targetPos, -0) ? 0 : targetPos;
+  }
+
+  private isStraightIntention(): boolean {
+    return (
+      this.sessionSteering !== null &&
+      this.userSteerNorm !== null &&
+      Math.abs(this.userSteerNorm) < HEADING_HOLD_STEER_DEADBAND
+    );
+  }
+
+  private isImuFresh(now = Date.now()): boolean {
+    const imu = this.telemetry.getImuTelemetry();
+    return imu !== null && now - imu.updatedAt <= HEADING_HOLD_IMU_STALE_MS;
+  }
+
+  private maybeEngageDrivingHeadingHold(now: number): void {
+    if (
+      !this.headingHoldEnabled ||
+      this.headingHoldDivergedLatch ||
+      this.disconnecting ||
+      this.lowBatteryCutoff ||
+      this.state !== 'DRIVING' ||
+      this.commandedSpeedMps === 0 ||
+      !this.isStraightIntention() ||
+      !this.isImuFresh(now)
+    ) {
+      return;
+    }
+    const cal = this.sessionSteering;
+    if (!cal) {
+      return;
+    }
+    const dir: 1 | -1 = this.commandedSpeedMps >= 0 ? 1 : -1;
+    this.headingHoldMode = 'driving';
+    this.headingHoldLastSentPos = cal.centerPos;
+    this.headingHoldLastWriteAt = 0;
+    this.headingHoldWriteInFlight = false;
+    this.headingHoldEngageLogged = false;
+    this.headingHold.engage(now, dir);
+    this.armHeadingHoldStaleTimer();
+  }
+
+  private engageSpeedCalHeadingHold(now: number): void {
+    if (
+      !this.headingHoldEnabled ||
+      this.headingHoldDivergedLatch ||
+      this.disconnecting ||
+      this.lowBatteryCutoff ||
+      this.state !== 'CALIBRATING' ||
+      !this.isStraightIntention() ||
+      !this.isImuFresh(now)
+    ) {
+      return;
+    }
+    const imu = this.telemetry.getImuTelemetry();
+    const cal = this.sessionSteering;
+    if (!imu || !cal) {
+      return;
+    }
+    this.headingHoldMode = 'speed-cal';
+    this.headingHoldLastSentPos = cal.centerPos;
+    this.headingHoldLastWriteAt = 0;
+    this.headingHoldWriteInFlight = false;
+    this.headingHold.engage(now, 1, imu.headingDeg);
+    this.headingHoldEngageLogged = true;
+    this.logger?.record({
+      dir: 'state',
+      tag: 'HeadingHold',
+      detail: `engage ref=${imu.headingDeg.toFixed(1)}° dir=fwd`,
+    });
+    this.armHeadingHoldStaleTimer();
+    this.notify();
+  }
+
+  private disengageHeadingHold(
+    reason: HeadingHoldDisengageReason,
+    recenterIfStraight: boolean,
+  ): void {
+    if (this.headingHoldStaleTimer !== null) {
+      clearTimeout(this.headingHoldStaleTimer);
+      this.headingHoldStaleTimer = null;
+    }
+    if (!this.headingHold.isEngaged()) {
+      return;
+    }
+
+    const cal = this.sessionSteering;
+    const shouldRecenter =
+      recenterIfStraight &&
+      cal !== null &&
+      this.isStraightIntention() &&
+      this.adapter.isConnected() &&
+      !this.disconnecting &&
+      !this.lowBatteryCutoff &&
+      this.state !== 'EMERGENCY_STOP' &&
+      this.state !== 'DISCONNECTED';
+
+    this.headingHold.reset();
+    this.headingHoldMode = 'none';
+    this.headingHoldLastSentPos = null;
+    this.headingHoldLastWriteAt = 0;
+    this.headingHoldWriteInFlight = false;
+
+    if (this.headingHoldEngageLogged) {
+      this.headingHoldEngageLogged = false;
+      this.logger?.record({
+        dir: 'state',
+        tag: 'HeadingHold',
+        detail: `disengage reason=${reason}`,
+      });
+    }
+
+    if (shouldRecenter && cal) {
+      void this.sendOrdinary(
+        encodeGoToAbsolutePosition(
+          this.vehicleProfile.steerPort,
+          cal.centerPos,
+          STEER_SPEED,
+          STEER_MAX_POWER,
+          STEER_END_STATE,
+          0,
+        ),
+      ).catch(() => undefined);
+    }
+  }
+
+  private armHeadingHoldStaleTimer(): void {
+    if (this.headingHoldStaleTimer !== null) {
+      clearTimeout(this.headingHoldStaleTimer);
+      this.headingHoldStaleTimer = null;
+    }
+    if (!this.headingHold.isEngaged()) {
+      return;
+    }
+    const imu = this.telemetry.getImuTelemetry();
+    if (!imu) {
+      this.steerCommandEpoch += 1;
+      this.disengageHeadingHold('stale_imu', true);
+      this.notify();
+      return;
+    }
+    const remainingMs = Math.max(
+      1,
+      HEADING_HOLD_IMU_STALE_MS + 1 - (Date.now() - imu.updatedAt),
+    );
+    this.headingHoldStaleTimer = setTimeout(() => {
+      this.headingHoldStaleTimer = null;
+      if (!this.headingHold.isEngaged()) {
+        return;
+      }
+      const latest = this.telemetry.getImuTelemetry();
+      if (!latest || Date.now() - latest.updatedAt > HEADING_HOLD_IMU_STALE_MS) {
+        this.steerCommandEpoch += 1;
+        this.disengageHeadingHold('stale_imu', true);
+        this.notify();
+      } else {
+        this.armHeadingHoldStaleTimer();
+      }
+    }, remainingMs);
+  }
+
+  private stepHeadingHoldOnImu(now: number): void {
+    if (!this.headingHold.isEngaged()) {
+      return;
+    }
+    if (!this.headingHoldEnabled) {
+      this.steerCommandEpoch += 1;
+      this.disengageHeadingHold('disabled', true);
+      return;
+    }
+    if (this.disconnecting || this.lowBatteryCutoff || !this.isStraightIntention()) {
+      return;
+    }
+    if (this.headingHoldMode === 'driving') {
+      if (this.state !== 'DRIVING') {
+        this.steerCommandEpoch += 1;
+        this.disengageHeadingHold('stopped', true);
+        return;
+      }
+      if (this.commandedSpeedMps === 0) {
+        return;
+      }
+    } else if (this.headingHoldMode === 'speed-cal' && this.state !== 'CALIBRATING') {
+      this.steerCommandEpoch += 1;
+      this.disengageHeadingHold('calibration', false);
+      return;
+    }
+
+    this.armHeadingHoldStaleTimer();
+
+    const imu = this.telemetry.getImuTelemetry();
+    const result = this.headingHold.update(
+      now,
+      imu?.headingDeg ?? null,
+      imu?.updatedAt ?? null,
+      this.getCurrentSpeedMps(),
+    );
+    if (result === null) {
+      return;
+    }
+    if ('stale' in result) {
+      this.steerCommandEpoch += 1;
+      this.disengageHeadingHold('stale_imu', true);
+      return;
+    }
+    if ('diverging' in result) {
+      this.steerCommandEpoch += 1;
+      this.headingHoldDivergedLatch = true;
+      this.disengageHeadingHold('diverging', false);
+      return;
+    }
+
+    if (result.lockedNow) {
+      const status = this.headingHold.getStatus();
+      if (status) {
+        this.headingHoldEngageLogged = true;
+        this.logger?.record({
+          dir: 'state',
+          tag: 'HeadingHold',
+          detail: `engage ref=${status.referenceHeadingDeg.toFixed(1)}° dir=${this.headingHold.getDirectionSign() > 0 ? 'fwd' : 'rev'}`,
+        });
+      }
+    }
+
+    const cal = this.sessionSteering;
+    if (!cal || this.headingHoldWriteInFlight) {
+      return;
+    }
+
+    const targetPos = this.computeSteerTarget(result.correctionNorm, cal);
+    const stepMoved =
+      this.headingHoldLastSentPos === null ||
+      Math.abs(targetPos - this.headingHoldLastSentPos) >= HEADING_HOLD_MIN_STEP_DEG;
+    const minIntervalMs = 1000 / HEADING_HOLD_MAX_HZ;
+    const rateOk =
+      this.headingHoldLastWriteAt === 0 || now - this.headingHoldLastWriteAt >= minIntervalMs;
+
+    if (!stepMoved || !rateOk) {
+      return;
+    }
+
+    const epoch = this.steerCommandEpoch;
+    this.headingHoldWriteInFlight = true;
+    void this.sendOrdinary(
+      encodeGoToAbsolutePosition(
+        this.vehicleProfile.steerPort,
+        targetPos,
+        STEER_SPEED,
+        STEER_MAX_POWER,
+        STEER_END_STATE,
+        0,
+      ),
+    )
+      .then(() => {
+        if (this.steerCommandEpoch !== epoch || !this.headingHold.isEngaged()) {
+          return;
+        }
+        this.headingHoldLastSentPos = targetPos;
+        this.headingHoldLastWriteAt = now;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.steerCommandEpoch === epoch) {
+          this.headingHoldWriteInFlight = false;
+        }
+      });
+  }
+
   private mapMpsToSpeedPct(targetMps: number): number {
     const maxSpeedMps = this.getMaxSpeedMps();
     if (maxSpeedMps <= 0 || targetMps === 0) {
@@ -847,8 +1257,31 @@ export class VehicleDriver {
     return Math.round(ratio * 100) * this.vehicleProfile.drivePolarity;
   }
 
+  private getRemainingWatchdogBudgetMs(): number | null {
+    let minRemaining: number | null = null;
+    for (const timer of this.portWatchdogs.values()) {
+      if (!timer.isArmed()) {
+        continue;
+      }
+      const remaining = timer.getRemainingBudgetMs();
+      if (remaining !== null) {
+        minRemaining = minRemaining === null ? remaining : Math.min(minRemaining, remaining);
+      }
+    }
+    return minRemaining;
+  }
+
+  private isWatchdogArmed(): boolean {
+    for (const timer of this.portWatchdogs.values()) {
+      if (timer.isArmed()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private sendOrdinary(packet: Uint8Array): Promise<void> {
-    const remainingBudget = this.watchdog.getRemainingBudgetMs();
+    const remainingBudget = this.getRemainingWatchdogBudgetMs();
     const timeoutMs =
       remainingBudget !== null
         ? Math.min(GATT_WRITE_TIMEOUT_MS, remainingBudget)
@@ -860,31 +1293,48 @@ export class VehicleDriver {
     return this.adapter.send(packet, { priority: 'emergency', timeoutMs: GATT_WRITE_TIMEOUT_MS });
   }
 
-  private startWatchdog(portId: number): void {
-    this.monitoredPort = portId;
-    this.lastMonitoredTelemetryAt = 0;
-    this.watchdog.arm(WATCHDOG_TIMEOUT_MS, () => {
-      void this.emergencyStop();
-    });
-    this.poller.start(1000 / WATCHDOG_POLL_HZ, () => {
+  private startWatchdog(ports: number | readonly number[]): void {
+    const nextPorts = Array.isArray(ports) ? [...ports] : [ports];
+    this.stopWatchdog();
+    this.monitoredPorts = nextPorts;
+    for (const portId of nextPorts) {
+      const timer = new WatchdogTimer();
+      timer.arm(WATCHDOG_TIMEOUT_MS, () => {
+        void this.emergencyStop();
+      });
+      this.portWatchdogs.set(portId, timer);
+      this.lastMonitoredTelemetryAt.set(portId, 0);
+    }
+    this.poller.start(1000 / WATCHDOG_POLL_HZ, async () => {
       if (!this.adapter.isConnected() || this.state === 'DISCONNECTED' || this.disconnecting) {
         return;
       }
       this.driveStall.expireStale(Date.now());
-      if (
-        this.lastMonitoredTelemetryAt > 0 &&
-        Date.now() - this.lastMonitoredTelemetryAt < WATCHDOG_POLL_SKIP_WINDOW_MS
-      ) {
-        return;
+      for (const portId of [...this.monitoredPorts]) {
+        if (
+          !this.adapter.isConnected() ||
+          this.getState() === 'DISCONNECTED' ||
+          this.disconnecting ||
+          !this.isWatchdogArmed()
+        ) {
+          return;
+        }
+        const lastAt = this.lastMonitoredTelemetryAt.get(portId) ?? 0;
+        if (lastAt > 0 && Date.now() - lastAt < WATCHDOG_POLL_SKIP_WINDOW_MS) {
+          continue;
+        }
+        await this.sendOrdinary(encodePortValueRequest(portId));
       }
-      return this.sendOrdinary(encodePortValueRequest(portId));
     });
   }
 
   private stopWatchdog(): void {
-    this.monitoredPort = null;
-    this.lastMonitoredTelemetryAt = 0;
-    this.watchdog.disarm();
+    this.monitoredPorts = [];
+    for (const timer of this.portWatchdogs.values()) {
+      timer.disarm();
+    }
+    this.portWatchdogs.clear();
+    this.lastMonitoredTelemetryAt.clear();
     this.poller.stop();
   }
 
@@ -902,10 +1352,13 @@ export class VehicleDriver {
       }
       const wasCalibrating = this.state === 'CALIBRATING';
       this.activeCalibrationRunId += 1;
+      this.steerCommandEpoch += 1;
       if (scope === 'full') {
         this.sessionSteering = null;
         this.lastSteeringCalResult = null;
+        this.userSteerNorm = null;
       }
+      this.disengageHeadingHold('epoch', false);
       this.speedCal.abort('Calibration invalidated by profile reset or change.');
       this.abortRegistry.abortAll();
 
@@ -945,7 +1398,8 @@ export class VehicleDriver {
   }
 
   private handleInboundPacket(packet: Uint8Array): void {
-    const decoded = this.telemetry.ingest(packet);
+    const now = Date.now();
+    const decoded = this.telemetry.ingest(packet, now);
 
     if (
       decoded.messageType === 0x04 &&
@@ -993,15 +1447,33 @@ export class VehicleDriver {
     if (
       decoded.messageType === 0x45 &&
       'port' in decoded &&
+      decoded.port === this.telemetry.getImuOrientationPort() &&
+      decoded.int16Tuple
+    ) {
+      if (
+        this.state === 'DRIVING' &&
+        !this.headingHold.isEngaged() &&
+        this.commandedSpeedMps !== 0
+      ) {
+        this.maybeEngageDrivingHeadingHold(now);
+      } else if (this.headingHold.isEngaged()) {
+        this.stepHeadingHoldOnImu(now);
+      }
+    }
+
+    if (
+      decoded.messageType === 0x45 &&
+      'port' in decoded &&
       decoded.port !== HUB_TEMP_PORT &&
       decoded.port !== HUB_VOLTAGE_PORT &&
       decoded.port !== this.telemetry.getImuOrientationPort()
     ) {
-      if (decoded.port === this.monitoredPort && this.watchdog.isArmed()) {
-        this.lastMonitoredTelemetryAt = Date.now();
-        this.watchdog.feed();
+      const portWatchdog = this.portWatchdogs.get(decoded.port);
+      if (portWatchdog?.isArmed()) {
+        this.lastMonitoredTelemetryAt.set(decoded.port, now);
+        portWatchdog.feed();
       }
-      const tel = this.telemetry.getPortTelemetry(decoded.port);
+      const tel = this.telemetry.getPortTelemetry(decoded.port, now);
       if (tel) {
         for (const listener of Array.from(this.telemetryListeners)) {
           listener(decoded.port, tel);
@@ -1033,8 +1505,11 @@ export class VehicleDriver {
   private handleDriveStall(measuredSpeedMps: number): void {
     const prevCommanded = this.commandedSpeedMps;
     this.commandEpoch += 1;
+    this.steerCommandEpoch += 1;
+    this.headingHoldDivergedLatch = false;
     this.brakeController.cancel();
     this.driveStall.reset();
+    this.disengageHeadingHold('drive_stall', false);
     this.commandedSpeedMps = 0;
     this.blocked = true;
     this.stopWatchdog();
@@ -1057,10 +1532,13 @@ export class VehicleDriver {
     }
     const wasActive = this.state === 'DRIVING' || this.state === 'CALIBRATING';
     this.commandEpoch += 1;
+    this.steerCommandEpoch += 1;
     this.activeCalibrationRunId += 1;
+    this.headingHoldDivergedLatch = false;
     this.brakeController.cancel();
     this.speedCal.abort('BLE disconnected.');
     this.driveStall.reset();
+    this.disengageHeadingHold('disconnect', false);
     this.abortRegistry.abortAll();
     this.stopWatchdog();
     this.rejectBatteryWaiter(new Error('BLE disconnected during handshake.'));
@@ -1069,6 +1547,7 @@ export class VehicleDriver {
     this.hubProfile = null;
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
+    this.userSteerNorm = null;
     this.subscribedImuPort = null;
     this.lowBatteryCutoff = false;
     this.blocked = false;

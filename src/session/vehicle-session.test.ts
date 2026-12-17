@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { HUB_IMU_ORIENTATION_PORT, STALL_HOLD_MS } from '../core/constants.ts';
+import {
+  HEADING_HOLD_SETTLE_MS,
+  HUB_IMU_ORIENTATION_PORT,
+  STALL_HOLD_MS,
+  STEER_CAL_SETTLE_MS,
+} from '../core/constants.ts';
 import type { HubLedColor } from '../core/contracts.ts';
 import { DebugLogger } from '../core/debug-logger.ts';
 import { computeSpeedCalTargetDeg } from '../driver/telemetry.ts';
@@ -141,7 +146,7 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     expect(session.hub.getProfile()?.name).toBe('Crawler');
     expect(session.hub.listRemembered().length).toBe(1);
 
-    // Steering calibration (homing-fallback when IMU disconnected/absent -> disconnect & reconnect cleanly without IMU)
+    // Steering calibration via rolling homing + reverse return without IMU
     await session.hub.disconnect();
     const adapterNoImu = new MockHubAdapter('hub-sess-1', 'Buggy');
     const sessionNoImu = new VehicleSession(adapterNoImu);
@@ -153,14 +158,29 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     await flushMicrotasks();
     expect(sessionNoImu.getCapabilities().canDrive).toBe(false);
     expect(sessionNoImu.getCapabilities().canStartSpeedCalibration).toBe(false);
+    adapterNoImu.emitMessage(encodePosPacket(0x00, -100));
     adapterNoImu.emitMessage(encodePosPacket(0x01, -90));
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapterNoImu.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapterNoImu.emitMessage(encodePosPacket(0x00, -100));
     adapterNoImu.emitMessage(encodePosPacket(0x01, 90));
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapterNoImu.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapterNoImu.emitMessage(encodePosPacket(0x01, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     const calResult = await calPromise;
 
-    expect(calResult.mode).toBe('homing-fallback');
+    expect(calResult).toEqual({ leftLimit: -90, rightLimit: 90, centerPos: 0 });
     expect(sessionNoImu.calibration.getLastSteeringCalibrationResult()).toEqual(calResult);
     expect(sessionNoImu.getCapabilities().canSteer).toBe(true);
     expect(sessionNoImu.getCapabilities().canStartSpeedCalibration).toBe(true);
@@ -169,12 +189,12 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     const targetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
     const speedPromise = sessionNoImu.calibration.startSpeed();
     await flushMicrotasks();
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await flushMicrotasks();
     expect(sessionNoImu.getState()).toBe('CALIBRATING');
     adapterNoImu.emitMessage(encodePosPacket(0x00, -targetDeg));
     await flushMicrotasks();
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await speedPromise;
     expect(sessionNoImu.calibration.isSpeedRunCompleted()).toBe(true);
     expect(sessionNoImu.getCapabilities().canSaveSpeedCalibration).toBe(true);
@@ -282,6 +302,98 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     expect(session.drive.isBlocked()).toBe(true);
     await session.hub.disconnect();
     expect(session.drive.isBlocked()).toBe(false);
+
+    unsub();
+  });
+
+  it('exposes session-scoped Heading Hold toggle and live status with subscriber notifications', async () => {
+    const adapter = new MockHubAdapter('hub-sess-hh', 'Buggy');
+    const session = new VehicleSession(adapter);
+    session.debugLog.setEnabled(true);
+    await connectSession(session, adapter, 90);
+
+    expect(session.drive.isHeadingHoldEnabled()).toBe(true);
+    expect(session.drive.getHeadingHoldStatus()).toBeNull();
+
+    // Rolling homing completes and establishes straight intention
+    const calPromise = session.calibration.runSteering();
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, -100));
+    adapter.emitMessage(encodePosPacket(0x01, -90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, -100));
+    adapter.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await calPromise;
+
+    const listener = vi.fn();
+    const unsub = session.subscribe(listener);
+
+    // Forward drive with fresh IMU captures reference after settle and reports active status
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    await session.drive.setSpeed(0.6);
+    adapter.emitMessage(encodePosPacket(0x00, -40));
+    await vi.advanceTimersByTimeAsync(HEADING_HOLD_SETTLE_MS);
+    adapter.emitMessage(encodePosPacket(0x00, -80));
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    expect(session.drive.getHeadingHoldStatus()).toEqual({
+      active: true,
+      referenceHeadingDeg: 0,
+      errorDeg: 0,
+      correctionNorm: 0,
+    });
+
+    await vi.advanceTimersByTimeAsync(120);
+    adapter.emitMessage(encodePosPacket(0x00, -110));
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 10, 0, 0));
+    const status = session.drive.getHeadingHoldStatus();
+    expect(status?.active).toBe(true);
+    expect(status?.referenceHeadingDeg).toBe(0);
+    expect(status?.errorDeg).toBe(10);
+    expect(status?.correctionNorm).toBeGreaterThan(0);
+
+    // Disabling notifies subscribers, logs command/state, clears status, and re-centers to 0
+    listener.mockClear();
+    adapter.clearSentPackets();
+    session.drive.setHeadingHoldEnabled(false);
+    await flushMicrotasks();
+    expect(session.drive.isHeadingHoldEnabled()).toBe(false);
+    expect(session.drive.getHeadingHoldStatus()).toBeNull();
+    expect(listener).toHaveBeenCalled();
+    expect(
+      adapter.sentPackets.some(
+        (p) =>
+          p[2] === 0x81 &&
+          p[3] === 0x01 &&
+          p[5] === 0x0d &&
+          new DataView(p.buffer).getInt32(6, true) === 0,
+      ),
+    ).toBe(true);
+    expect(
+      session.debugLog
+        .getEntries()
+        .some((e) => e.dir === 'cmd' && e.tag === 'drive.setHeadingHoldEnabled' && e.detail === 'false'),
+    ).toBe(true);
+
+    // Toggle is session-scoped and never persisted in localStorage
+    const rawStored = globalThis.localStorage.getItem('ctrlpp:hub:hub-sess-hh') ?? '';
+    expect(rawStored).not.toContain('headingHold');
+    const freshSession = new VehicleSession(new MockHubAdapter('hub-sess-hh', 'Buggy'));
+    expect(freshSession.drive.isHeadingHoldEnabled()).toBe(true);
 
     unsub();
   });

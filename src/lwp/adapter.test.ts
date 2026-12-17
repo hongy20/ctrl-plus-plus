@@ -124,34 +124,34 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
     await expect(adapter.send(encodeSetHubLed('pink'))).rejects.toThrow(/not connected/i);
   });
 
-  it('rolls back device listeners and GATT handle on partial connect failure', async () => {
-    const { device, gatt } = createFakeBluetooth({
+  it('rolls back device listeners, characteristic listeners, and GATT handle on partial connect failure', async () => {
+    const { device, gatt, characteristic } = createFakeBluetooth({
       startNotificationsError: new Error('GATT notification error'),
     });
     const removeDeviceListenerSpy = vi.spyOn(device, 'removeEventListener');
+    const removeCharListenerSpy = vi.spyOn(characteristic, 'removeEventListener');
     const adapter = new WebBleHubAdapter();
 
     await expect(adapter.connect()).rejects.toThrow('GATT notification error');
     expect(gatt.disconnect).toHaveBeenCalledTimes(1);
     expect(removeDeviceListenerSpy).toHaveBeenCalledWith('gattserverdisconnected', expect.any(Function));
+    expect(removeCharListenerSpy).toHaveBeenCalledWith('characteristicvaluechanged', expect.any(Function));
     expect(adapter.isConnected()).toBe(false);
     expect(adapter.getHubId()).toBeNull();
   });
 
-  it('serializes ordinary writes in FIFO order', async () => {
+  it('serializes three concurrent ordinary writes one at a time in FIFO arrival order', async () => {
     const events: string[] = [];
-    let releaseFirst!: () => void;
+    const resolvers: Array<() => void> = [];
     let callIdx = 0;
 
     createFakeBluetooth({
       writeImpl: async (packet) => {
         const idx = ++callIdx;
         events.push(`start-${idx}-cmd-${packet[3]}`);
-        if (idx === 1) {
-          await new Promise<void>((resolve) => {
-            releaseFirst = resolve;
-          });
-        }
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        });
         events.push(`end-${idx}`);
       },
     });
@@ -160,15 +160,31 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
     await adapter.connect();
 
     const p1 = adapter.send(encodeStartSpeed(0x00, 40));
-    const p2 = adapter.send(encodeSetHubLed('purple'));
+    const p2 = adapter.send(encodeGoToAbsolutePosition(0x01, 20, 50));
+    const p3 = adapter.send(encodeSetHubLed('purple'));
 
     await vi.waitFor(() => {
       expect(events).toEqual(['start-1-cmd-0']);
     });
+    resolvers[0]();
+    await vi.waitFor(() => {
+      expect(events).toEqual(['start-1-cmd-0', 'end-1', 'start-2-cmd-1']);
+    });
+    resolvers[1]();
+    await vi.waitFor(() => {
+      expect(events).toEqual(['start-1-cmd-0', 'end-1', 'start-2-cmd-1', 'end-2', 'start-3-cmd-50']);
+    });
+    resolvers[2]();
 
-    releaseFirst();
-    await Promise.all([p1, p2]);
-    expect(events).toEqual(['start-1-cmd-0', 'end-1', 'start-2-cmd-50', 'end-2']);
+    await Promise.all([p1, p2, p3]);
+    expect(events).toEqual([
+      'start-1-cmd-0',
+      'end-1',
+      'start-2-cmd-1',
+      'end-2',
+      'start-3-cmd-50',
+      'end-3',
+    ]);
   });
 
   it('supersedes queued ordinary motor writes when emergency-stop writes arrive', async () => {
@@ -209,7 +225,7 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
     expect(writtenPorts).toEqual([0x00, 0x00, 0x01, 0x32]);
   });
 
-  it('invalidates session, disconnects GATT, and rejects queued writes on write timeout', async () => {
+  it('disconnects immediately and rejects further writes when default 500 ms ordinary timeout fires', async () => {
     vi.useFakeTimers();
     const { gatt } = createFakeBluetooth({
       writeImpl: () => new Promise<void>(() => undefined),
@@ -220,21 +236,118 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
     const onDisconnect = vi.fn();
     adapter.onDisconnect(onDisconnect);
 
-    const p1 = adapter.send(encodeStartSpeed(0x00, 50), { timeoutMs: 100 });
+    const p1 = adapter.send(encodeStartSpeed(0x00, 50));
     const p2 = adapter.send(encodeSetHubLed('light-blue'));
-    const p1Assert = expect(p1).rejects.toThrow(/timed out/i);
-    const p2Assert = expect(p2).rejects.toThrow(/timed out/i);
+    const p1Assert = expect(p1).rejects.toThrow(/timed out after 500 ms/i);
+    const p2Assert = expect(p2).rejects.toThrow(/timed out after 500 ms/i);
 
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(GATT_WRITE_TIMEOUT_MS - 1);
+    expect(adapter.isConnected()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1);
     await p1Assert;
     await p2Assert;
 
-    expect(gatt.disconnect).toHaveBeenCalled();
+    expect(gatt.disconnect).toHaveBeenCalledTimes(1);
+    expect(adapter.isConnected()).toBe(false);
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+    await expect(adapter.send(encodeSetHubLed('pink'))).rejects.toThrow(/not connected/i);
+  });
+
+  it('enforces enqueue-anchored deadline for shortened ordinary writes queued behind an active write', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10000);
+    let releaseFirst!: () => void;
+    let writeCount = 0;
+
+    const { gatt } = createFakeBluetooth({
+      writeImpl: async () => {
+        writeCount += 1;
+        if (writeCount === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          return;
+        }
+        await new Promise<void>(() => undefined);
+      },
+    });
+
+    const adapter = new WebBleHubAdapter();
+    await adapter.connect();
+
+    const first = adapter.send(encodeStartSpeed(0x00, 20));
+    // Shortened budget (250 ms) queued while first write is in-flight for 100 ms -> expires at +150 ms after dequeue
+    const shortened = adapter.send(encodeStartSpeed(0x00, 40), { timeoutMs: 250 });
+    const shortenedAssert = expect(shortened).rejects.toThrow(/timed out after 150 ms/i);
+
+    await vi.advanceTimersByTimeAsync(100);
+    releaseFirst();
+    await first;
+
+    await vi.advanceTimersByTimeAsync(149);
+    expect(adapter.isConnected()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await shortenedAssert;
+    expect(gatt.disconnect).toHaveBeenCalledTimes(1);
+    expect(adapter.isConnected()).toBe(false);
+
+    // Zero or expired remaining budget at dequeue immediately disconnects without calling characteristic write
+    writeCount = 0;
+    const { gatt: gatt2 } = createFakeBluetooth({
+      writeImpl: async () => {
+        writeCount += 1;
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      },
+    });
+    const adapter2 = new WebBleHubAdapter();
+    await adapter2.connect();
+    const active2 = adapter2.send(encodeStartSpeed(0x00, 20));
+    const expiredQueued = adapter2.send(encodeStartSpeed(0x00, 40), { timeoutMs: 100 });
+    const expiredAssert = expect(expiredQueued).rejects.toThrow(/0 ms remaining/i);
+
+    await vi.advanceTimersByTimeAsync(150);
+    releaseFirst();
+    await active2;
+    await expiredAssert;
+    expect(writeCount).toBe(1);
+    expect(gatt2.disconnect).toHaveBeenCalledTimes(1);
+    expect(adapter2.isConnected()).toBe(false);
+  });
+
+  it('gives emergency-stop writes full 500 ms timeout even when timeoutMs <= 0 and disconnects on timeout', async () => {
+    vi.useFakeTimers();
+    const { gatt } = createFakeBluetooth({
+      writeImpl: () => new Promise<void>(() => undefined),
+    });
+
+    const adapter = new WebBleHubAdapter();
+    await adapter.connect();
+    const onDisconnect = vi.fn();
+    adapter.onDisconnect(onDisconnect);
+
+    const eBrake = adapter.send(encodeStartPower(0x00, 127), {
+      priority: 'emergency',
+      timeoutMs: 0,
+    });
+    const queuedLed = adapter.send(encodeSetHubLed('yellow'));
+    const eBrakeAssert = expect(eBrake).rejects.toThrow(/timed out after 500 ms/i);
+    const queuedAssert = expect(queuedLed).rejects.toThrow(/timed out after 500 ms/i);
+
+    await vi.advanceTimersByTimeAsync(GATT_WRITE_TIMEOUT_MS - 1);
+    expect(adapter.isConnected()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await eBrakeAssert;
+    await queuedAssert;
+    expect(gatt.disconnect).toHaveBeenCalledTimes(1);
     expect(adapter.isConnected()).toBe(false);
     expect(onDisconnect).toHaveBeenCalledTimes(1);
   });
 
-  it('invalidates session and disconnects GATT when an emergency-stop write rejects', async () => {
+  it('invalidates session, disconnects GATT, and rejects all queued writes when an emergency-stop write rejects', async () => {
     const { gatt } = createFakeBluetooth({
       writeImpl: async () => {
         throw new Error('GATT write rejected');
@@ -250,10 +363,12 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
       priority: 'emergency',
       timeoutMs: GATT_WRITE_TIMEOUT_MS,
     });
-    const pendingFollowUp = adapter.send(encodeStartPower(0x01, 0), { priority: 'emergency' });
+    const pendingSteer = adapter.send(encodeStartPower(0x01, 0), { priority: 'emergency' });
+    const pendingLed = adapter.send(encodeSetHubLed('orange'));
 
     await expect(eBrake).rejects.toThrow('GATT write rejected');
-    await expect(pendingFollowUp).rejects.toThrow('GATT write rejected');
+    await expect(pendingSteer).rejects.toThrow('GATT write rejected');
+    await expect(pendingLed).rejects.toThrow('GATT write rejected');
     expect(gatt.disconnect).toHaveBeenCalled();
     expect(adapter.isConnected()).toBe(false);
     expect(onDisconnect).toHaveBeenCalledTimes(1);
@@ -283,6 +398,30 @@ describe('WebBleHubAdapter & MockHubAdapter (src/lwp/adapter.ts)', () => {
     expect(gatt.disconnect).not.toHaveBeenCalled();
     expect(adapter.isConnected()).toBe(true);
     expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it('rejects persistent hub property and non-session packets before GATT write while staying connected', async () => {
+    const { gatt, characteristic } = createFakeBluetooth();
+    const adapter = new WebBleHubAdapter();
+    await adapter.connect();
+
+    await expect(
+      adapter.send(new Uint8Array([0x06, 0x00, 0x01, 0x01, 0x01, 0x41])),
+    ).rejects.toThrow(/disallowed/i);
+    await expect(adapter.send(new Uint8Array([0x05, 0x00, 0x01, 0x01, 0x04]))).rejects.toThrow(
+      /disallowed/i,
+    );
+    await expect(adapter.send(new Uint8Array([0x04, 0x00, 0x02, 0x01]))).rejects.toThrow(
+      /disallowed/i,
+    );
+
+    expect(characteristic.writeValueWithResponse).not.toHaveBeenCalled();
+    expect(gatt.disconnect).not.toHaveBeenCalled();
+    expect(adapter.isConnected()).toBe(true);
+
+    // Ordinary session-only write still works afterward
+    await expect(adapter.send(encodeSetHubLed('blue'))).resolves.toBeUndefined();
+    expect(characteristic.writeValueWithResponse).toHaveBeenCalledTimes(1);
   });
 
   it('handles unexpected gattserverdisconnected events', async () => {

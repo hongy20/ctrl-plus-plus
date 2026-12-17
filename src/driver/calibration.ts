@@ -7,21 +7,13 @@ import {
   STALL_HOLD_MS,
   STALL_SPEED_DEG_S,
   STEER_CAL_MAX_POWER,
+  STEER_CAL_MAX_ROLL_METERS,
+  STEER_CAL_RETURN_TIMEOUT_MS,
+  STEER_CAL_ROLL_SPEED,
+  STEER_CAL_SETTLE_MS,
   STEER_CAL_SPEED,
   STEER_END_STATE,
-  STEER_ROLL_TRIM_DEADBAND_DEG,
-  STEER_ROLL_TRIM_EARLY_YAW_DEG,
-  STEER_ROLL_TRIM_GAIN,
-  STEER_ROLL_TRIM_MAX_ATTEMPTS,
-  STEER_ROLL_TRIM_MAX_OFFSET_RATIO,
-  STEER_ROLL_TRIM_MAX_STALL_RETRIES,
-  STEER_ROLL_TRIM_MAX_STEP_DEG,
-  STEER_ROLL_TRIM_METERS,
-  STEER_ROLL_TRIM_MIN_METERS,
-  STEER_ROLL_TRIM_SETTLE_MS,
-  STEER_ROLL_TRIM_SHRINK_RATIO,
-  STEER_ROLL_TRIM_SPEED,
-  STEER_ROLL_TRIM_TIMEOUT_MS,
+  STEER_MAX_POWER,
 } from '../core/constants.ts';
 import type {
   HubProfile,
@@ -223,7 +215,7 @@ export async function moveSteerAndWait(
       if (!sawFresh) {
         finish();
       }
-    }, STEER_ROLL_TRIM_SETTLE_MS);
+    }, STEER_CAL_SETTLE_MS);
 
     hardTimeoutTimer = setTimeout(() => {
       finish();
@@ -243,7 +235,7 @@ interface DriveStopWaitContext {
   isAborted?: () => Error | null;
 }
 
-/** Wait at least STEER_ROLL_TRIM_SETTLE_MS and until fresh drive coast telemetry settles or times out. */
+/** Wait at least STEER_CAL_SETTLE_MS and until fresh drive coast telemetry settles or times out. */
 function waitDriveStopped(ctx: DriveStopWaitContext): Promise<void> {
   const preAbort = ctx.isAborted?.();
   if (preAbort) {
@@ -335,7 +327,7 @@ function waitDriveStopped(ctx: DriveStopWaitContext): Promise<void> {
       if (!sawFresh || driveSettled) {
         finish();
       }
-    }, STEER_ROLL_TRIM_SETTLE_MS);
+    }, STEER_CAL_SETTLE_MS);
 
     hardTimeoutTimer = setTimeout(() => {
       finish();
@@ -357,10 +349,9 @@ export interface SteeringCalibrationContext {
   driveGearRatio: number;
   send: (packet: Uint8Array) => Promise<void>;
   getPortTelemetry: (portId: number) => MotorTelemetry | null;
-  getHeadingDeg: () => number | null;
   subscribeTelemetry: (listener: (portId: number, telemetry: MotorTelemetry) => void) => () => void;
   registerAbort: (cleanup: () => void) => () => void;
-  onPhaseChange?: (phase: 'homing' | 'roll-trim') => void;
+  onPhaseChange?: (phase: 'homing-forward' | 'homing-return') => void;
   beforeCommit?: () => void;
   onCommitted: (limits: SteeringCalibrationLimits) => void;
 }
@@ -377,7 +368,7 @@ export interface SpeedCalibrationContext {
   registerAbort: (cleanup: () => void) => () => void;
 }
 
-/** Run 2-pass steering homing plus optional closed-loop IMU straight-roll trim and atomic commit. */
+/** Run 2-pass forward-rolling steering homing with exact reverse-to-start passes and atomic commit. */
 export async function runSteeringCalibrationFlow(
   ctx: SteeringCalibrationContext,
 ): Promise<SteeringCalibrationResult> {
@@ -402,20 +393,61 @@ export async function runSteeringCalibrationFlow(
     triggerAbort(new Error('Steering calibration aborted.'));
   });
 
-  const seekMechanicalStop = async (signedSpeed: number): Promise<number> => {
+  const registerPassAbort = (cleanupFn: () => void) => {
+    const handler = () => cleanupFn();
+    activePassAbort = handler;
+    return () => {
+      if (activePassAbort === handler) {
+        activePassAbort = null;
+      }
+    };
+  };
+
+  const driveStopCtx: DriveStopWaitContext = {
+    drivePort: ctx.drivePort,
+    getPortTelemetry: ctx.getPortTelemetry,
+    subscribeTelemetry: ctx.subscribeTelemetry,
+    registerAbort: registerPassAbort,
+    isAborted: () => abortReason,
+  };
+
+  const stopMotorsOnFailure = async () => {
+    await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+    await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
+    await ctx.send(encodeStartPower(ctx.steerPort, 0)).catch(() => undefined);
+  };
+
+  const maxRollDeg = computeSpeedCalTargetDeg(
+    ctx.tireDiameterMm,
+    ctx.driveGearRatio,
+    STEER_CAL_MAX_ROLL_METERS,
+  );
+
+  const rollingSeekStop = async (
+    signedSteerSpeed: number,
+  ): Promise<{ stopAngleDeg: number; startDriveDeg: number }> => {
+    ctx.onPhaseChange?.('homing-forward');
     if (abortReason) {
       throw abortReason;
     }
 
+    const startDriveDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? 0;
     const passStartAt = Date.now();
-    await ctx.send(encodeStartSpeed(ctx.steerPort, signedSpeed, STEER_CAL_MAX_POWER));
+    await ctx.send(
+      encodeStartSpeed(ctx.drivePort, STEER_CAL_ROLL_SPEED * ctx.drivePolarity, 100, 0),
+    );
+    if (abortReason) {
+      throw abortReason;
+    }
+    await ctx.send(encodeStartSpeed(ctx.steerPort, signedSteerSpeed, STEER_CAL_MAX_POWER));
     if (abortReason) {
       throw abortReason;
     }
 
-    return new Promise<number>((resolve, reject) => {
+    return new Promise<{ stopAngleDeg: number; startDriveDeg: number }>((resolve, reject) => {
       let settled = false;
-      const stallTracker = new StallTracker(passStartAt);
+      const steerStall = new StallTracker(passStartAt);
+      const driveStall = new StallTracker(passStartAt);
 
       const cleanup = () => {
         clearInterval(pollTimer);
@@ -436,107 +468,123 @@ export async function runSteeringCalibrationFlow(
       };
       activePassAbort = abortPass;
 
-      const finishStop = (angleDeg: number) => {
+      const failPass = (err: Error) => {
         if (settled) {
           return;
         }
         settled = true;
         cleanup();
-        resolve(angleDeg);
+        void stopMotorsOnFailure().finally(() => {
+          reject(err);
+        });
       };
 
-      const evaluateSample = (tel: MotorTelemetry, now: number) => {
+      const finishStop = (stopAngleDeg: number) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve({ stopAngleDeg, startDriveDeg });
+      };
+
+      const evaluateSteer = (tel: MotorTelemetry, now: number) => {
         if (settled || tel.updatedAt < passStartAt) {
           return;
         }
-        if (stallTracker.evaluate(tel, now)) {
+        if (steerStall.evaluate(tel, now)) {
           finishStop(tel.angleDeg);
         }
       };
 
+      const evaluateDrive = (tel: MotorTelemetry, now: number) => {
+        if (settled || tel.updatedAt < passStartAt) {
+          return;
+        }
+        if (Math.abs(tel.angleDeg - startDriveDeg) >= maxRollDeg) {
+          failPass(
+            new Error(
+              `Steering calibration exceeded ${STEER_CAL_MAX_ROLL_METERS} m forward roll limit.`,
+            ),
+          );
+          return;
+        }
+        if (driveStall.evaluate(tel, now)) {
+          failPass(new Error('Steering calibration aborted due to drive motor stall.'));
+        }
+      };
+
       const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
+        const now = Date.now();
         if (portId === ctx.steerPort) {
-          evaluateSample(tel, Date.now());
+          evaluateSteer(tel, now);
+        } else if (portId === ctx.drivePort) {
+          evaluateDrive(tel, now);
         }
       });
 
       const pollTimer = setInterval(() => {
-        const current = ctx.getPortTelemetry(ctx.steerPort);
-        if (current) {
-          evaluateSample(current, Date.now());
+        const now = Date.now();
+        const steerTel = ctx.getPortTelemetry(ctx.steerPort);
+        if (steerTel) {
+          evaluateSteer(steerTel, now);
+        }
+        const driveTel = ctx.getPortTelemetry(ctx.drivePort);
+        if (driveTel) {
+          evaluateDrive(driveTel, now);
         }
       }, STALL_POLL_INTERVAL_MS);
 
       const timeoutTimer = setTimeout(() => {
-        void ctx.send(encodeStartPower(ctx.steerPort, 0)).catch(() => undefined);
-        abortPass(
+        failPass(
           new Error(`Steering calibration timed out after ${CALIBRATION_STALL_TIMEOUT_MS} ms.`),
         );
       }, CALIBRATION_STALL_TIMEOUT_MS);
 
-      const initial = ctx.getPortTelemetry(ctx.steerPort);
-      if (initial && initial.updatedAt >= passStartAt) {
-        evaluateSample(initial, Date.now());
+      const initialNow = Date.now();
+      const initialSteer = ctx.getPortTelemetry(ctx.steerPort);
+      if (initialSteer && initialSteer.updatedAt >= passStartAt) {
+        evaluateSteer(initialSteer, initialNow);
+      }
+      const initialDrive = ctx.getPortTelemetry(ctx.drivePort);
+      if (initialDrive && initialDrive.updatedAt >= passStartAt) {
+        evaluateDrive(initialDrive, initialNow);
       }
     });
   };
 
-  const registerPassAbort = (cleanupFn: () => void) => {
-    const handler = () => cleanupFn();
-    activePassAbort = handler;
-    return () => {
-      if (activePassAbort === handler) {
-        activePassAbort = null;
-      }
-    };
-  };
-
-  const driveStopCtx: DriveStopWaitContext = {
-    drivePort: ctx.drivePort,
-    getPortTelemetry: ctx.getPortTelemetry,
-    subscribeTelemetry: ctx.subscribeTelemetry,
-    registerAbort: registerPassAbort,
-    isAborted: () => abortReason,
-  };
-
-  const executeRoll = async (
-    signedSpeed: number,
-    targetDeg: number,
-    options?: { headingStart?: number; allowStall?: boolean },
-  ): Promise<{
-    outcome: 'completed' | 'early-yaw' | 'stalled';
-    actualDeg: number;
-    startAngleDeg: number;
-  }> => {
+  const reverseReturn = async (targetDeg: number): Promise<void> => {
+    if (targetDeg < 1) {
+      return;
+    }
+    ctx.onPhaseChange?.('homing-return');
     if (abortReason) {
       throw abortReason;
     }
 
-    const startAngleDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? 0;
-    const rollStartAt = Date.now();
-    await ctx.send(encodeStartSpeed(ctx.drivePort, signedSpeed, 100, 0));
+    const startDriveDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? 0;
+    const returnStartAt = Date.now();
+    await ctx.send(
+      encodeStartSpeed(ctx.drivePort, -STEER_CAL_ROLL_SPEED * ctx.drivePolarity, 100, 0),
+    );
     if (abortReason) {
       throw abortReason;
     }
 
-    return new Promise<{
-      outcome: 'completed' | 'early-yaw' | 'stalled';
-      actualDeg: number;
-      startAngleDeg: number;
-    }>((resolve, reject) => {
+    return new Promise<void>((resolve, reject) => {
       let settled = false;
-      const stallTracker = new StallTracker(rollStartAt);
+      const driveStall = new StallTracker(returnStartAt);
 
       const cleanup = () => {
         clearInterval(pollTimer);
         clearTimeout(timeoutTimer);
         unsubscribeTelemetry();
-        if (activePassAbort === abortRoll) {
+        if (activePassAbort === abortPass) {
           activePassAbort = null;
         }
       };
 
-      const abortRoll = (err: Error) => {
+      const abortPass = (err: Error) => {
         if (settled) {
           return;
         }
@@ -544,28 +592,23 @@ export async function runSteeringCalibrationFlow(
         cleanup();
         reject(err);
       };
-      activePassAbort = abortRoll;
+      activePassAbort = abortPass;
 
-      const brakeAndAbort = (err: Error) => {
+      const failReturn = (err: Error) => {
         if (settled) {
           return;
         }
         settled = true;
         cleanup();
-        void ctx
-          .send(encodeStartPower(ctx.drivePort, 127))
-          .catch(() => undefined)
-          .then(() => ctx.send(encodeStartPower(ctx.drivePort, 0)))
-          .catch(() => undefined)
-          .finally(() => {
-            reject(err);
-          });
+        void stopMotorsOnFailure().finally(() => {
+          reject(err);
+        });
       };
 
-      const finishRoll = (
-        outcome: 'completed' | 'early-yaw' | 'stalled',
-        actualDeg: number,
-      ) => {
+      const finishReturn = () => {
+        if (settled) {
+          return;
+        }
         settled = true;
         cleanup();
         void ctx
@@ -575,282 +618,67 @@ export async function runSteeringCalibrationFlow(
             if (abortReason) {
               reject(abortReason);
             } else {
-              resolve({ outcome, actualDeg, startAngleDeg });
+              resolve();
             }
           });
       };
 
-      const evaluateSample = (tel: MotorTelemetry, now: number) => {
-        if (settled || tel.updatedAt < rollStartAt) {
+      const evaluateDrive = (tel: MotorTelemetry, now: number) => {
+        if (settled || tel.updatedAt < returnStartAt) {
           return;
         }
-
-        const actualDeg = Math.abs(tel.angleDeg - startAngleDeg);
-
-        if (actualDeg >= targetDeg) {
-          finishRoll('completed', actualDeg);
+        if (Math.abs(tel.angleDeg - startDriveDeg) >= targetDeg) {
+          finishReturn();
           return;
         }
-
-        if (options?.headingStart !== undefined) {
-          const liveHeading = ctx.getHeadingDeg();
-          if (
-            liveHeading !== null &&
-            Math.abs(liveHeading - options.headingStart) >= STEER_ROLL_TRIM_EARLY_YAW_DEG
-          ) {
-            finishRoll('early-yaw', actualDeg);
-            return;
-          }
-        }
-
-        if (stallTracker.evaluate(tel, now)) {
-          if (options?.allowStall) {
-            finishRoll('stalled', actualDeg);
-          } else {
-            brakeAndAbort(new Error('Steering roll-trim aborted due to drive motor stall.'));
-          }
+        if (driveStall.evaluate(tel, now)) {
+          failReturn(new Error('Steering homing return pass aborted due to drive motor stall.'));
         }
       };
 
       const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
         if (portId === ctx.drivePort) {
-          evaluateSample(tel, Date.now());
+          evaluateDrive(tel, Date.now());
         }
       });
 
       const pollTimer = setInterval(() => {
         const current = ctx.getPortTelemetry(ctx.drivePort);
         if (current) {
-          evaluateSample(current, Date.now());
+          evaluateDrive(current, Date.now());
         }
       }, STALL_POLL_INTERVAL_MS);
 
       const timeoutTimer = setTimeout(() => {
-        brakeAndAbort(
-          new Error(`Steering roll-trim timed out after ${STEER_ROLL_TRIM_TIMEOUT_MS} ms.`),
+        failReturn(
+          new Error(
+            `Steering homing return pass timed out after ${STEER_CAL_RETURN_TIMEOUT_MS} ms.`,
+          ),
         );
-      }, STEER_ROLL_TRIM_TIMEOUT_MS);
+      }, STEER_CAL_RETURN_TIMEOUT_MS);
     });
   };
 
   try {
-    ctx.onPhaseChange?.('homing');
-    const firstStop = await seekMechanicalStop(-STEER_CAL_SPEED * ctx.steerPolarity);
-    const secondStop = await seekMechanicalStop(STEER_CAL_SPEED * ctx.steerPolarity);
+    if (!Number.isFinite(maxRollDeg) || maxRollDeg < 1) {
+      throw new Error(`Invalid steering rolling-homing displacement: ${maxRollDeg}°.`);
+    }
 
+    const pass1 = await rollingSeekStop(-STEER_CAL_SPEED * ctx.steerPolarity);
     if (abortReason) {
       throw abortReason;
     }
 
-    const leftLimit = Math.min(firstStop, secondStop);
-    const rightLimit = Math.max(firstStop, secondStop);
-    if (Math.abs(rightLimit - leftLimit) < MIN_STEER_SPAN_DEG) {
-      await ctx.send(encodeStartPower(ctx.steerPort, 0)).catch(() => undefined);
-      throw new Error(
-        `Steering calibration span too small (${rightLimit - leftLimit}° < ${MIN_STEER_SPAN_DEG}°).`,
-      );
-    }
-
-    const midpoint = Math.round((leftLimit + rightLimit) / 2);
-    const rawCenterPos = Object.is(midpoint, -0) ? 0 : midpoint;
-
-    if (ctx.getHeadingDeg() === null) {
-      await ctx.send(
-        encodeGoToAbsolutePosition(
-          ctx.steerPort,
-          rawCenterPos,
-          STEER_CAL_SPEED,
-          STEER_CAL_MAX_POWER,
-          STEER_END_STATE,
-          0,
-        ),
-      );
-      if (abortReason) {
-        throw abortReason;
-      }
-
-      const limits: SteeringCalibrationLimits = {
-        leftLimit,
-        rightLimit,
-        centerPos: rawCenterPos,
-      };
-      await verifyHubCalibrationCommit(ctx.hubId, expectedEpoch, () => {
-        ctx.beforeCommit?.();
-        ctx.onCommitted(limits);
-      });
-      return {
-        leftLimit,
-        rightLimit,
-        mode: 'homing-fallback',
-        rawCenterPos,
-        finalCenterPos: rawCenterPos,
-        measuredYawDeltaDeg: null,
-        attempts: 0,
-      };
-    }
-
-    ctx.onPhaseChange?.('roll-trim');
-    const rollTargetDeg = computeSpeedCalTargetDeg(
-      ctx.tireDiameterMm,
-      ctx.driveGearRatio,
-      STEER_ROLL_TRIM_METERS,
-    );
-    const minRollTargetDeg = computeSpeedCalTargetDeg(
-      ctx.tireDiameterMm,
-      ctx.driveGearRatio,
-      STEER_ROLL_TRIM_MIN_METERS,
-    );
-    if (
-      !Number.isFinite(rollTargetDeg) ||
-      rollTargetDeg < 1 ||
-      !Number.isFinite(minRollTargetDeg) ||
-      minRollTargetDeg < 1
-    ) {
-      throw new Error(`Invalid steering roll-trim displacement: ${rollTargetDeg}°.`);
-    }
-
-    const halfLeft = rawCenterPos - leftLimit;
-    const halfRight = rightLimit - rawCenterPos;
-    const minCenter = Math.max(
-      leftLimit + 1,
-      rawCenterPos - Math.floor(halfLeft * STEER_ROLL_TRIM_MAX_OFFSET_RATIO),
-    );
-    const maxCenter = Math.min(
-      rightLimit - 1,
-      rawCenterPos + Math.floor(halfRight * STEER_ROLL_TRIM_MAX_OFFSET_RATIO),
-    );
-
-    let currentRollTargetDeg = rollTargetDeg;
-    let lastForwardDeg = 0;
-    let stallRetries = 0;
-    let currentCenter = rawCenterPos;
-    let best: { centerPos: number; deltaYaw: number } | null = null;
-    let attempts = 0;
-
-    for (let attempt = 1; attempt <= STEER_ROLL_TRIM_MAX_ATTEMPTS; ) {
-      if (abortReason) {
-        throw abortReason;
-      }
-
-      await moveSteerAndWait(
-        {
-          steerPort: ctx.steerPort,
-          send: ctx.send,
-          getPortTelemetry: ctx.getPortTelemetry,
-          subscribeTelemetry: ctx.subscribeTelemetry,
-          registerAbort: registerPassAbort,
-          isAborted: () => abortReason,
-        },
-        currentCenter,
-        STEER_CAL_SPEED,
-        STEER_CAL_MAX_POWER,
-      );
-      if (abortReason) {
-        throw abortReason;
-      }
-
-      if (lastForwardDeg >= 1) {
-        await executeRoll(-STEER_ROLL_TRIM_SPEED * ctx.drivePolarity, lastForwardDeg);
-        lastForwardDeg = 0;
-        await waitDriveStopped(driveStopCtx);
-        if (abortReason) {
-          throw abortReason;
-        }
-      }
-
-      const headingStart = ctx.getHeadingDeg();
-      if (headingStart === null) {
-        if (attempt > 1 || stallRetries > 0) {
-          await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
-        }
-        throw new Error('IMU heading became unavailable during steering roll-trim.');
-      }
-
-      const rollResult = await executeRoll(
-        STEER_ROLL_TRIM_SPEED * ctx.drivePolarity,
-        currentRollTargetDeg,
-        { headingStart, allowStall: true },
-      );
-
-      if (abortReason) {
-        throw abortReason;
-      }
-
-      if (rollResult.outcome === 'stalled') {
-        const nextTargetDeg = Math.floor(rollResult.actualDeg * STEER_ROLL_TRIM_SHRINK_RATIO);
-        if (stallRetries >= STEER_ROLL_TRIM_MAX_STALL_RETRIES || nextTargetDeg < minRollTargetDeg) {
-          await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
-          throw new Error(
-            'Steering roll-trim aborted due to drive motor stall: not enough clear space.',
-          );
-        }
-        stallRetries += 1;
-        currentRollTargetDeg = nextTargetDeg;
-        await waitDriveStopped(driveStopCtx);
-        if (abortReason) {
-          throw abortReason;
-        }
-        const stoppedAngle = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg;
-        lastForwardDeg =
-          stoppedAngle !== undefined
-            ? Math.abs(stoppedAngle - rollResult.startAngleDeg)
-            : rollResult.actualDeg;
-        continue;
-      }
-
-      await waitDriveStopped(driveStopCtx);
-      if (abortReason) {
-        throw abortReason;
-      }
-
-      const stoppedAngle = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg;
-      lastForwardDeg =
-        stoppedAngle !== undefined
-          ? Math.abs(stoppedAngle - rollResult.startAngleDeg)
-          : rollResult.actualDeg;
-
-      const headingEnd = ctx.getHeadingDeg() ?? headingStart;
-      const rawDeltaYaw = headingEnd - headingStart;
-      const deltaYaw = Object.is(rawDeltaYaw, -0) ? 0 : rawDeltaYaw;
-      attempts = attempt;
-
-      if (!best || Math.abs(deltaYaw) < Math.abs(best.deltaYaw)) {
-        best = { centerPos: currentCenter, deltaYaw };
-      }
-
-      if (Math.abs(deltaYaw) <= STEER_ROLL_TRIM_DEADBAND_DEG) {
-        break;
-      }
-
-      const step = Math.max(
-        -STEER_ROLL_TRIM_MAX_STEP_DEG,
-        Math.min(STEER_ROLL_TRIM_MAX_STEP_DEG, Math.round(-deltaYaw * STEER_ROLL_TRIM_GAIN)),
-      );
-      const nextCenter = Math.max(
-        minCenter,
-        Math.min(maxCenter, currentCenter + step * ctx.steerPolarity),
-      );
-      if (nextCenter === currentCenter) {
-        break;
-      }
-      currentCenter = nextCenter;
-      attempt += 1;
-    }
-
-    const finalCenterPos = best?.centerPos ?? rawCenterPos;
-    const measuredYawDeltaDeg = best?.deltaYaw ?? null;
-
-    await ctx.send(encodeStartPower(ctx.drivePort, 0));
+    await ctx.send(encodeStartPower(ctx.drivePort, 127));
     if (abortReason) {
       throw abortReason;
     }
-
     await ctx.send(
       encodeGoToAbsolutePosition(
         ctx.steerPort,
-        finalCenterPos,
+        pass1.stopAngleDeg,
         STEER_CAL_SPEED,
-        STEER_CAL_MAX_POWER,
+        STEER_MAX_POWER,
         STEER_END_STATE,
         0,
       ),
@@ -859,10 +687,102 @@ export async function runSteeringCalibrationFlow(
       throw abortReason;
     }
 
+    await waitDriveStopped(driveStopCtx);
+    if (abortReason) {
+      throw abortReason;
+    }
+
+    const stop1DriveAngle = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg;
+    const forwardDeg1 =
+      stop1DriveAngle !== undefined ? Math.abs(stop1DriveAngle - pass1.startDriveDeg) : 0;
+    if (forwardDeg1 >= 1) {
+      await reverseReturn(forwardDeg1);
+      await waitDriveStopped(driveStopCtx);
+      if (abortReason) {
+        throw abortReason;
+      }
+    }
+
+    const pass2 = await rollingSeekStop(STEER_CAL_SPEED * ctx.steerPolarity);
+    if (abortReason) {
+      throw abortReason;
+    }
+
+    await ctx.send(encodeStartPower(ctx.drivePort, 127));
+    if (abortReason) {
+      throw abortReason;
+    }
+
+    const leftLimit = Math.min(pass1.stopAngleDeg, pass2.stopAngleDeg);
+    const rightLimit = Math.max(pass1.stopAngleDeg, pass2.stopAngleDeg);
+    if (Math.abs(rightLimit - leftLimit) < MIN_STEER_SPAN_DEG) {
+      await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
+      await ctx.send(encodeStartPower(ctx.steerPort, 0)).catch(() => undefined);
+      throw new Error(
+        `Steering calibration span too small (${rightLimit - leftLimit}° < ${MIN_STEER_SPAN_DEG}°).`,
+      );
+    }
+
+    const midpoint = Math.round((leftLimit + rightLimit) / 2);
+    const centerPos = Object.is(midpoint, -0) ? 0 : midpoint;
+
+    await waitDriveStopped(driveStopCtx);
+    if (abortReason) {
+      throw abortReason;
+    }
+
+    const stop2DriveAngle = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg;
+    const forwardDeg2 =
+      stop2DriveAngle !== undefined ? Math.abs(stop2DriveAngle - pass2.startDriveDeg) : 0;
+
+    await ctx.send(
+      encodeGoToAbsolutePosition(
+        ctx.steerPort,
+        centerPos,
+        STEER_CAL_SPEED,
+        STEER_MAX_POWER,
+        STEER_END_STATE,
+        0,
+      ),
+    );
+    if (abortReason) {
+      throw abortReason;
+    }
+
+    if (forwardDeg2 >= 1) {
+      await reverseReturn(forwardDeg2);
+      await waitDriveStopped(driveStopCtx);
+      if (abortReason) {
+        throw abortReason;
+      }
+    }
+
+    await moveSteerAndWait(
+      {
+        steerPort: ctx.steerPort,
+        send: ctx.send,
+        getPortTelemetry: ctx.getPortTelemetry,
+        subscribeTelemetry: ctx.subscribeTelemetry,
+        registerAbort: registerPassAbort,
+        isAborted: () => abortReason,
+      },
+      centerPos,
+      STEER_CAL_SPEED,
+      STEER_MAX_POWER,
+    );
+    if (abortReason) {
+      throw abortReason;
+    }
+
+    await ctx.send(encodeStartPower(ctx.drivePort, 0));
+    if (abortReason) {
+      throw abortReason;
+    }
+
     const limits: SteeringCalibrationLimits = {
       leftLimit,
       rightLimit,
-      centerPos: finalCenterPos,
+      centerPos,
     };
     await verifyHubCalibrationCommit(ctx.hubId, expectedEpoch, () => {
       ctx.beforeCommit?.();
@@ -871,11 +791,7 @@ export async function runSteeringCalibrationFlow(
     return {
       leftLimit,
       rightLimit,
-      mode: 'imu-roll',
-      rawCenterPos,
-      finalCenterPos,
-      measuredYawDeltaDeg,
-      attempts,
+      centerPos,
     };
   } finally {
     unsubscribeEpoch();

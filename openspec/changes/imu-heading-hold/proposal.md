@@ -2,42 +2,42 @@
 
 ## Why
 
-On the floor, `Steer 0%` does not guarantee straight driving. A physical `42124` bench trace (2026-12-08, forward run at `0.72 m/s` right after `Steer 0%`) showed:
-- The steering encoder (port `0x01`) stayed at `-1…0°` the whole time, so the steering motor reached and held its target.
-- Hub IMU raw yaw (`0x63`, axis 0) still moved `19° → 6° → 58°`, a net drift of about `39°` over roughly 1.6 m of encoder travel (`-3178°`).
+Physical `42124` testing on the floor uncovered two related steering problems:
 
-So the error comes from play in the steering linkage and tyre scrub after the floor resisted the re-centre, not from the motor stopping short. Sending the steering command again cannot fix that. Only a closed loop on the measured body yaw can, and the vehicle already streams yaw from the Hub IMU (`imu-calibration-flow`).
+1. **Stationary homing stalls early on tire scrub.** Sweeping steering while the vehicle sits still builds floor resistance against the tires and can stop before hitting the real left/right mechanical limits. Driving slowly forward during each sweep avoids static scrub so both limits reflect actual hardware stops, and reversing the matched travel distance after each limit returns the vehicle to its starting spot ready for subsequent operations.
+2. **`Steer 0%` does not hold a straight course.** A physical `42124` bench trace (2026-12-08, forward run at `0.72 m/s` right after `Steer 0%`) showed the steering encoder (port `0x01`) holding within `-1…0°` while Hub IMU raw yaw (`0x63`, axis 0) still drifted `19° → 6° → 58°` (~`39°` over ~1.6 m). Steering calibration traces from 2026-12-12 also showed `STEER_CAL_MAX_POWER = 40` centering stopped short (`11` vs `7`) and rolled off center (`10 → 1`) compared to driving `STEER_MAX_POWER = 75`, while forward and reverse drifts differed.
 
-Steering calibration traces from 2026-12-12 add more evidence:
-- Homing finds the same stops lifted (`-29 / +42`) and on the floor (`-27 / +41`), so the limits are correct.
-- Calibration then centres and holds steering at `STEER_CAL_MAX_POWER = 40`, while driving holds it at `STEER_MAX_POWER = 75`. On the floor, centring stopped at `11` instead of `7`, and the rolling wheels pushed the steering from `10` to `1` during the IMU straight roll.
-- The trim therefore measures under a weaker hold than real driving uses. Forward rolls drifted strongly while reverse rolls barely changed heading, which confirms that the correction must depend on direction.
+Remembering the straight/home steering intention across calibration, stops, and direction changes and closing a direction-aware IMU heading-hold loop during driving and 1-meter speed calibration keeps the vehicle tracking straight on the floor directly, eliminating the slower multi-pass static straight-roll center trim.
 
 ## What Changes
 
-- Add an IMU **heading hold**. When the user's steering command is centred (`|angleNorm| < HEADING_HOLD_STEER_DEADBAND`), the commanded drive speed is non-zero, steering is calibrated, and IMU heading is fresh, the driver records a reference heading and continuously trims the steering position around `centerPos` to keep the body yaw on that reference.
-- The correction sign follows the commanded drive direction (it flips when reversing). The controller resets and records a new reference on every engagement: a start from standstill, a change of direction, or steering returning to centre.
-- The correction is bounded (`HEADING_HOLD_MAX_CORRECTION_NORM`), rate-limited (`HEADING_HOLD_MAX_HZ`, minimum step), and only acts while the vehicle is actually moving.
-- The heading hold turns off at once on any of these: user steering outside the deadband, zero speed or the end of a brake ramp, stale or missing IMU data, emergency stop, low-battery cutoff, disconnect, calibration, or a hub epoch change. When it turns off because the vehicle stopped, steering goes back to exactly `centerPos`. When it turns off because the user steered, the user's command wins and the hold sends no further steering.
-- Expose `session.drive.setHeadingHoldEnabled()`, `isHeadingHoldEnabled()` (session-scoped, on by default) and `getHeadingHoldStatus()`. Add `state` debug log entries when the hold engages or disengages.
-- Bench UI: a `Heading Hold` toggle and a live readout (reference, error, correction).
-- Calibration hold power: after homing, every calibration steering `GoToAbsolutePosition` uses `STEER_MAX_POWER`, the same as runtime steering. That covers the fallback centre, roll-trim re-centring, the final centre, and speed-calibration centring. Only the homing stop-seeking pushes stay at `STEER_CAL_MAX_POWER`. The IMU trim then measures centre under the same hold as real driving.
+- **Rolling steering auto-homing (replaces stationary homing and removes static straight-roll trim):**
+  - Pass 1 rolls slowly forward (`STEER_CAL_ROLL_SPEED = 25`) while gently sweeping steering (`STEER_CAL_MAX_POWER = 40`) to stop 1, brakes drive, holds stop 1, and reverses exact post-coast travel back toward start.
+  - Pass 2 rolls slowly forward while gently sweeping steering to stop 2, validates `>= 20°` span, and centers steering to the midpoint with `STEER_MAX_POWER` while reversing exact post-coast travel back toward start (rolling tires avoid static scrub and unwind the arc).
+  - Releases the drive motor, commits session limits and midpoint center, initializes the remembered steering intention to straight/home (`0`), and returns to Ready.
+  - Aborts cleanly without applying limits on drive stall, exceeding `0.6 m` forward homing travel, homing/return timeout, `< 20°` span, or profile reset/forget/preset change.
+- **Remembered straight/home intention & IMU heading hold:**
+  - Calibration initializes steering intention to straight (`0`); stops, brakes, and direction reversals preserve straight intention until the user commands steering outside the center deadband (`HEADING_HOLD_STEER_DEADBAND = 0.05`).
+  - When enabled, steering is calibrated, steering intention is straight, and fresh IMU heading exists (`<= 300 ms`), the driver engages a direction-aware PI controller around `centerPos` during non-zero driving (locking reference after a `300 ms` settle window) and during 1-meter speed calibration (locking starting heading immediately from freshly centered wheels).
+  - Correction flips sign in reverse, stays bounded (`HEADING_HOLD_MAX_CORRECTION_NORM = 0.5`), ignores `±1°` deadband, gates steady-bias integral above `0.05 m/s`, rate-limits writes (`HEADING_HOLD_MAX_HZ = 10`, `>= 2°` step), and turns off immediately on user steering outside deadband, stop/brake completion, 1-meter speed calibration finish/abort, stale IMU, disable, diverging error, emergency stop, low-battery cutoff, drive stall, disconnect, steering calibration, or hub epoch change. Exits for stop, completed speed cal, stale IMU, or disable while straight send one command back to `centerPos`.
+- **Calibration hold power:** Post-homing steering positioning (pass-2 midpoint return centering and 1-meter speed calibration centering) uses `STEER_MAX_POWER` (`75`), while stop-seeking pushes stay at `STEER_CAL_MAX_POWER` (`40`).
+- **BREAKING — Simplify `SteeringCalibrationResult`:** Narrow `SteeringCalibrationResult` to `{ leftLimit, rightLimit, centerPos }` and remove straight-roll trim fields (`mode`, `rawCenterPos`, `finalCenterPos`, `measuredYawDeltaDeg`, `attempts`) and `SteeringCalibrationMode`; update Bench UI's steering summary slot to show calibrated limits and center.
+- **Session & Bench UI:** Expose `session.drive.setHeadingHoldEnabled()`, `isHeadingHoldEnabled()` (session-scoped, on by default), and `getHeadingHoldStatus()`; record `HeadingHold` `state` debug log entries on engage/disengage; add a `Heading Hold` toggle and live readout (reference, error, correction) in Bench UI without shifting layout.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `heading-hold`: Closed-loop, IMU-based straight-line keeping while the user's steering command is centred. Covers engage/disengage rules, the direction-aware bounded correction, safety overrides, the session API, and the Bench readout.
+- `heading-hold`: Remembered straight steering intention and closed-loop, IMU-based heading keeping while driving or running 1-meter speed calibration with straight intention, including engage/disengage rules, direction-aware bounded correction, safety overrides, session API, and Bench readout.
 
 ### Modified Capabilities
 
-- `vehicle-calibration`: Adds a requirement that calibration steering positioning after homing uses the driving hold power (`STEER_MAX_POWER`).
-
-Like `drive-stall-detection`, the hold is layered on the driver, and the session and bench requirements are added inside the new capability. The existing `setSteering` mapping is unchanged: a centred user command still maps to `centerPos` whenever the hold is inactive.
+- `vehicle-calibration`: Replace stationary steering homing and static straight-roll trim with forward-rolling homing + reverse-to-start return passes, use driving hold power for post-homing centering, initialize straight steering intention on completion, and enable IMU heading hold during 1-meter speed calibration.
+- `bench-test-ui`: Update the steering calibration summary requirement from trim summary to homing limits and center summary.
 
 ## Impact
 
-- **Code**: `src/core/constants.ts` (tuning constants), `src/driver/heading-hold.ts` (new pure controller), `src/driver/vehicle-driver.ts` (hooks into `setSteering`, `setSpeed`, brake, IMU telemetry and safety paths, plus speed-cal centring power), `src/driver/calibration.ts` (post-homing hold power), `src/session/vehicle-session.ts`, `src/bench/BenchApp.tsx`.
-- **Tests**: co-located unit tests (`heading-hold.test.ts`, `vehicle-driver.test.ts`, `calibration-braking.test.ts`, `vehicle-session.test.ts`, `BenchApp.test.tsx`) and a `src/__integration__/` regression based on the drift pattern in the 2026-12-08 bench trace.
-- **Hardware/protocol**: only existing volatile `GoToAbsolutePosition` steering writes. No new LWP messages and nothing persisted on the hub.
-- **Sequencing/dependencies**: requires `imu-calibration-flow`'s IMU heading, plus physical confirmation of `imuYawPolarity` (its task 5.2). `autonomous-u-turn` must suspend the hold while a maneuver owns steering.
+- **Code**: `src/core/constants.ts`, `src/core/contracts.ts`, `src/driver/heading-hold.ts` (new pure controller), `src/driver/calibration.ts`, `src/driver/vehicle-driver.ts`, `src/session/vehicle-session.ts`, `src/bench/BenchApp.tsx`.
+- **Tests**: Co-located unit/component tests (`src/driver/heading-hold.test.ts`, `src/driver/calibration-braking.test.ts`, `src/driver/vehicle-driver.test.ts`, `src/session/vehicle-session.test.ts`, `src/bench/BenchApp.test.tsx`) and `src/__integration__/driver-lifecycle.test.ts` regressions (rolling homing + reverse return + 2026-12-08 floor drift replay).
+- **Hardware/protocol**: Session-only LWP `StartSpeed` / `StartPower` / `GoToAbsolutePosition` writes only; nothing persisted on the hub.
+- **Sequencing/dependencies**: Builds on `imu-calibration-flow` IMU heading telemetry and requires physical confirmation of `imuYawPolarity` on `42124`. Follow-up reconciliations needed for `autonomous-u-turn` (suspend heading hold during maneuver), `battery-curves-and-estop-guard` (`bench-test-ui` summary text), and `openspec/glossary.md` on archive.

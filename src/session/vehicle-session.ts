@@ -3,6 +3,7 @@ import {
   HUB_LED_COLORS,
   type BrakeResult,
   type DriverState,
+  type HeadingHoldStatus,
   type HubAdapter,
   type HubLedColor,
   type HubParametersPatch,
@@ -167,6 +168,9 @@ export class VehicleSession {
     brake: (intensity?: number, targetSpeedMps?: number) => Promise<BrakeResult>;
     emergencyStop: () => Promise<void>;
     resetEmergencyStop: () => Promise<void>;
+    setHeadingHoldEnabled: (enabled: boolean) => void;
+    isHeadingHoldEnabled: () => boolean;
+    getHeadingHoldStatus: () => HeadingHoldStatus | null;
     isSteeringReady: () => boolean;
     isBlocked: () => boolean;
     isLowBatteryCutoff: () => boolean;
@@ -266,6 +270,18 @@ export class VehicleSession {
         this.runLogged('drive.emergencyStop', () => this.driver.emergencyStop()),
       resetEmergencyStop: () =>
         this.runLogged('drive.resetEmergencyStop', () => this.driver.resetEmergencyStop()),
+      setHeadingHoldEnabled: (enabled) => {
+        if (this.logger.isEnabled()) {
+          this.logger.record({
+            dir: 'cmd',
+            tag: 'drive.setHeadingHoldEnabled',
+            detail: String(enabled),
+          });
+        }
+        this.driver.setHeadingHoldEnabled(enabled);
+      },
+      isHeadingHoldEnabled: () => this.driver.isHeadingHoldEnabled(),
+      getHeadingHoldStatus: () => this.driver.getHeadingHoldStatus(),
       isSteeringReady: () => this.driver.isSteeringReady(),
       isBlocked: () => this.driver.isBlocked(),
       isLowBatteryCutoff: () => this.driver.isLowBatteryCutoff(),

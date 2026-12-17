@@ -4,7 +4,7 @@ import {
   LWP_SERVICE_UUID,
 } from '../core/constants.ts';
 import type { HubAdapter, HubSendOptions } from '../core/contracts.ts';
-import { isMotorOutputPacket } from './codec.ts';
+import { assertSessionOnlyPacket, isMotorOutputPacket } from './codec.ts';
 
 interface BluetoothRemoteGATTCharacteristicLike extends EventTarget {
   uuid: string;
@@ -45,6 +45,7 @@ interface PendingWrite {
   packet: Uint8Array;
   priority: 'ordinary' | 'emergency';
   timeoutMs: number;
+  deadlineAt: number | null;
   resolve: () => void;
   reject: (error: Error) => void;
 }
@@ -187,6 +188,12 @@ export class WebBleHubAdapter implements HubAdapter {
       return Promise.reject(new Error('Cannot send packet: BLE hub is not connected.'));
     }
 
+    try {
+      assertSessionOnlyPacket(packet);
+    } catch (error) {
+      return Promise.reject(toError(error));
+    }
+
     const priority = options?.priority ?? 'ordinary';
     const timeoutMs =
       priority === 'emergency'
@@ -194,6 +201,12 @@ export class WebBleHubAdapter implements HubAdapter {
           ? options.timeoutMs
           : GATT_WRITE_TIMEOUT_MS
         : (options?.timeoutMs ?? GATT_WRITE_TIMEOUT_MS);
+    const deadlineAt =
+      priority === 'ordinary' &&
+      options?.timeoutMs !== undefined &&
+      options.timeoutMs < GATT_WRITE_TIMEOUT_MS
+        ? Date.now() + options.timeoutMs
+        : null;
 
     if (priority === 'emergency') {
       const remaining: PendingWrite[] = [];
@@ -208,7 +221,7 @@ export class WebBleHubAdapter implements HubAdapter {
     }
 
     return new Promise<void>((resolve, reject) => {
-      const item: PendingWrite = { packet, priority, timeoutMs, resolve, reject };
+      const item: PendingWrite = { packet, priority, timeoutMs, deadlineAt, resolve, reject };
       if (priority === 'emergency') {
         this.emergencyQueue.push(item);
       } else {
@@ -249,13 +262,15 @@ export class WebBleHubAdapter implements HubAdapter {
         const writeEpoch = this.sessionEpoch;
         this.activeWrite = item;
 
-        if (item.timeoutMs <= 0) {
+        const effectiveTimeoutMs =
+          item.deadlineAt !== null ? item.deadlineAt - Date.now() : item.timeoutMs;
+        if (effectiveTimeoutMs <= 0) {
           this.invalidateSession(new Error('BLE write deadline exceeded (0 ms remaining).'), true);
           break;
         }
 
         try {
-          await this.executeWriteWithTimeout(char, item.packet, item.timeoutMs);
+          await this.executeWriteWithTimeout(char, item.packet, effectiveTimeoutMs);
           if (this.sessionEpoch !== writeEpoch) {
             break;
           }

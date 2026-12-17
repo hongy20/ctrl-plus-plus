@@ -3,12 +3,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
+  HEADING_HOLD_SETTLE_MS,
   HUB_IMU_ORIENTATION_PORT,
   HUB_VOLTAGE_PORT,
   STALL_HOLD_MS,
   STATUS_TOAST_MS,
-  STEER_ROLL_TRIM_METERS,
-  STEER_ROLL_TRIM_SETTLE_MS,
+  STEER_CAL_SETTLE_MS,
 } from '../core/constants.ts';
 import { computeSpeedCalTargetDeg } from '../driver/telemetry.ts';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
@@ -145,7 +145,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(ledButtons.every((b) => b.querySelector('span[aria-hidden="true"]') !== null)).toBe(true);
 
     // Enable Debug Logging
-    const checkbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    const checkbox = container.querySelector('[data-testid="debug-log-toggle"]') as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     await act(async () => {
       checkbox.click();
@@ -174,24 +174,37 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(session.hub.getProfile()?.ledColor).toBe('cyan');
     expect(findButton('Cyan').className).toContain('bg-sky-700');
 
-    // Steering calibration
+    // Rolling steering homing calibration
     await act(async () => {
       findButton('Run Steering Cal').click();
       await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -100));
       adapter.emitMessage(encodePosPacket(0x01, -90));
       await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
       await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -100));
       adapter.emitMessage(encodePosPacket(0x01, 90));
       await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x01, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
       await flushMicrotasks();
     });
     expect(session.drive.isSteeringReady()).toBe(true);
     expect(findButton('Start 1m Speed Cal').disabled).toBe(false);
-    const summaryText = container.querySelector('[data-testid="steering-cal-summary"]')?.textContent;
-    expect(summaryText).toContain('homing-fallback');
-    expect(summaryText).toContain('0° → 0°');
-    expect(summaryText).toContain('Δyaw: N/A');
-    expect(summaryText).toContain('attempts: 0');
+    expect(container.querySelector('[data-testid="steering-cal-summary"]')?.textContent).toBe(
+      'Steering Cal: [-90°, 90°] · center 0°',
+    );
 
     // Drive & Steer & E-STOP & Resume
     await act(async () => {
@@ -238,7 +251,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       root.render(<BenchApp session={session} />);
     });
 
-    const checkbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    const checkbox = container.querySelector('[data-testid="debug-log-toggle"]') as HTMLInputElement;
     expect(checkbox.checked).toBe(true);
     expect(session.debugLog.isEnabled()).toBe(true);
 
@@ -323,7 +336,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     }
   });
 
-  it('displays live IMU heading, runs IMU-trimmed steering cal, adjusts 1m speed via SpeedCalRuler, and saves kCal', async () => {
+  it('displays live IMU heading, runs rolling steering cal, adjusts 1m speed via SpeedCalRuler, and saves kCal', async () => {
     const adapter = new MockHubAdapter('hub-bench-imu', 'Buggy');
     const session = new VehicleSession(adapter);
 
@@ -348,47 +361,37 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
     expect(container.textContent).toContain('Heading: 0.0°');
 
-    // Run IMU-trimmed steering calibration (homing -36..44 => rawCenterPos 4, 2 attempts => 0)
-    const rollTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, STEER_ROLL_TRIM_METERS);
+    // Run rolling steering homing (-36..44 => centerPos 4)
     await act(async () => {
       findButton('Run Steering Cal').click();
       await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -100));
       adapter.emitMessage(encodePosPacket(0x01, -36));
       await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
       await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -100));
       adapter.emitMessage(encodePosPacket(0x01, 44));
       await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
       await flushMicrotasks();
-
-      // Attempt 1 (raw -12 => +12 deg clockwise)
-      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
-      await flushMicrotasks();
-      adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg));
-      await flushMicrotasks();
-      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -12, 0, 0));
-      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
-      await flushMicrotasks();
-
-      // Attempt 2: wait for steering center -> return reverse -> drive stop settle -> forward roll (+13)
-      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
       await flushMicrotasks();
       adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
       await flushMicrotasks();
-      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
-      await flushMicrotasks();
-      adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg));
-      await flushMicrotasks();
-      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -13, 0, 0));
-      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      adapter.emitMessage(encodePosPacket(0x01, 4));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
       await flushMicrotasks();
     });
 
-    expect(container.textContent).toContain('Heading: 13.0°');
-    const summaryText = container.querySelector('[data-testid="steering-cal-summary"]')?.textContent;
-    expect(summaryText).toContain('imu-roll');
-    expect(summaryText).toContain('4° → 0°');
-    expect(summaryText).toContain('Δyaw: 1.0°');
-    expect(summaryText).toContain('attempts: 2');
+    expect(container.textContent).toContain('Heading: 0.0°');
+    expect(container.querySelector('[data-testid="steering-cal-summary"]')?.textContent).toBe(
+      'Steering Cal: [-36°, 44°] · center 4°',
+    );
     expect(findButton('Start 1m Speed Cal').disabled).toBe(false);
 
     // Start 1m speed calibration -> wait steering center -> completes drive -> wait stop -> adjust via SpeedCalRuler -> Save
@@ -396,11 +399,11 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     await act(async () => {
       findButton('Start 1m Speed Cal').click();
       await flushMicrotasks();
-      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
       await flushMicrotasks();
-      adapter.emitMessage(encodePosPacket(0x00, -rollTargetDeg - speedTargetDeg));
+      adapter.emitMessage(encodePosPacket(0x00, -speedTargetDeg));
       await flushMicrotasks();
-      await vi.advanceTimersByTimeAsync(STEER_ROLL_TRIM_SETTLE_MS);
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
       await flushMicrotasks();
     });
 
@@ -508,6 +511,9 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(container.querySelector('[data-testid="steering-cal-summary"]')?.textContent).toBe(
       'Steering Cal: --',
     );
+    expect(container.querySelector('[data-testid="heading-hold-status"]')?.textContent).toBe(
+      'Heading Hold: --',
+    );
 
     await act(async () => {
       findButton('Connect').click();
@@ -525,5 +531,91 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
     expect(container.querySelector('[data-testid="status-toast"]')).toBeNull();
     expect(flowSnapshot()).toBe(before);
+  });
+
+  it('binds Heading Hold toggle and updates reserved live readout without shifting layout', async () => {
+    const adapter = new MockHubAdapter('hub-bench-hh', 'Buggy');
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    const driveSection = Array.from(container.querySelectorAll('section')).find(
+      (sec) => sec.querySelector('h2')?.textContent?.trim() === '4. Drive & Safety',
+    )!;
+    const driveSectionSnapshot = () =>
+      Array.from(driveSection.querySelectorAll('*'))
+        .map((el) => `${el.tagName}:${el.getAttribute('data-testid') ?? ''}`)
+        .join('|');
+
+    const toggle = container.querySelector('[data-testid="heading-hold-toggle"]') as HTMLInputElement;
+    const statusSlot = container.querySelector('[data-testid="heading-hold-status"]')!;
+    expect(toggle.checked).toBe(true);
+    expect(statusSlot.textContent).toBe('Heading Hold: --');
+    const initialSnapshot = driveSectionSnapshot();
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(90));
+      await flushMicrotasks();
+    });
+
+    // Calibrate steering via rolling homing
+    await act(async () => {
+      findButton('Run Steering Cal').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -100));
+      adapter.emitMessage(encodePosPacket(0x01, -36));
+      await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -100));
+      adapter.emitMessage(encodePosPacket(0x01, 44));
+      await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x01, 4));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+    });
+
+    // Drive straight with fresh IMU and drift -> live readout shows ref, err, and corr % without shifting layout
+    await act(async () => {
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+      findButton('Speed +30%').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -40));
+      await vi.advanceTimersByTimeAsync(HEADING_HOLD_SETTLE_MS);
+      adapter.emitMessage(encodePosPacket(0x00, -80));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+      await vi.advanceTimersByTimeAsync(120);
+      adapter.emitMessage(encodePosPacket(0x00, -120));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 10, 0, 0));
+      await flushMicrotasks();
+    });
+
+    expect(toggle.checked).toBe(true);
+    expect(statusSlot.textContent).toMatch(/^Heading Hold: ref 0\.0° · err \+10\.0° · corr \+\d+%$/);
+    expect(driveSectionSnapshot()).toBe(initialSnapshot);
+
+    // Turning Heading Hold OFF via toggle disables hold and restores '--' readout cleanly
+    await act(async () => {
+      toggle.click();
+      await flushMicrotasks();
+    });
+    expect(toggle.checked).toBe(false);
+    expect(session.drive.isHeadingHoldEnabled()).toBe(false);
+    expect(statusSlot.textContent).toBe('Heading Hold: --');
+    expect(driveSectionSnapshot()).toBe(initialSnapshot);
   });
 });
