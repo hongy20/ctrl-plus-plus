@@ -875,10 +875,12 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     commandedSpeed = 1.0;
     const defaultStartIdx = speeds.length;
     const defaultIntensityPromise = controller.brake(undefined, 0.4, ctx);
-    await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 26);
+    await vi.advanceTimersByTimeAsync(500);
     expect(await defaultIntensityPromise).toEqual({ completed: true });
-    expect(speeds[defaultStartIdx]).toBeCloseTo(0.976, 6);
-    expect(speeds[speeds.length - 1]).toBeCloseTo(0.4, 6);
+    const partialSteps = speeds.slice(defaultStartIdx);
+    expect(partialSteps.length).toBeLessThanOrEqual(10);
+    expect(partialSteps[0]).toBeLessThan(0.9);
+    expect(partialSteps[partialSteps.length - 1]).toBeCloseTo(0.4, 6);
 
     liveSpeed = 0.2;
     commandedSpeed = 1.0;
@@ -902,6 +904,90 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(await first).toEqual({ completed: false });
     await vi.advanceTimersByTimeAsync(1500);
     expect(await second).toEqual({ completed: true });
+  });
+
+  it('ramps full stops within 800 ms using cubic ease-out and scales partial and intensity durations', async () => {
+    const controller = new BrakeController();
+    let liveSpeed = 1.0;
+    let commandedSpeed = 1.0;
+    let speeds: number[] = [];
+    let holdCount = 0;
+
+    const ctx = {
+      getLiveSpeedMps: () => liveSpeed,
+      getCommandedSpeedMps: () => commandedSpeed,
+      sendDriveSpeed: async (mps: number) => {
+        speeds.push(mps);
+        liveSpeed = mps;
+        commandedSpeed = mps;
+      },
+      sendBrakeHold: async () => {
+        holdCount += 1;
+        liveSpeed = 0;
+        commandedSpeed = 0;
+      },
+      onStopped: () => undefined,
+    };
+
+    // 1. Default 60% full stop from 1.0 m/s stops within 800 ms with decreasing step magnitudes
+    const fullDefault = controller.brake(undefined, 0, ctx);
+    let defaultElapsedMs = 0;
+    for (let tick = 0; tick < 16; tick += 1) {
+      await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
+      defaultElapsedMs += 1000 / BRAKE_TICK_HZ;
+      if (holdCount === 1) {
+        break;
+      }
+    }
+    expect(await fullDefault).toEqual({ completed: true });
+    expect(defaultElapsedMs).toBeLessThanOrEqual(800);
+    expect(speeds.length).toBeGreaterThanOrEqual(4);
+    const defaultDrops = speeds.map((s, idx) => (idx === 0 ? 1.0 : speeds[idx - 1]) - s);
+    for (let i = 1; i < defaultDrops.length; i += 1) {
+      expect(defaultDrops[i]).toBeLessThan(defaultDrops[i - 1]);
+    }
+
+    // 2. Partial brake 1.0 -> 0.5 at 60% uses shorter proportional duration (<= 400 ms) with cubic ease-out
+    liveSpeed = 1.0;
+    commandedSpeed = 1.0;
+    speeds = [];
+    const partialDefault = controller.brake(0.6, 0.5, ctx);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(await partialDefault).toEqual({ completed: true });
+    expect(speeds.length).toBe(8);
+    expect(speeds[speeds.length - 1]).toBeCloseTo(0.5, 6);
+    const partialDrops = speeds.map((s, idx) => (idx === 0 ? 1.0 : speeds[idx - 1]) - s);
+    for (let i = 1; i < partialDrops.length; i += 1) {
+      expect(partialDrops[i]).toBeLessThan(partialDrops[i - 1]);
+    }
+
+    // 3. Intensity scaling: 100% stops faster than default, 30% takes longer than 800 ms
+    liveSpeed = 1.0;
+    commandedSpeed = 1.0;
+    speeds = [];
+    holdCount = 0;
+    const fastStop = controller.brake(1.0, 0, ctx);
+    let fastElapsedMs = 0;
+    for (let tick = 0; tick < 16; tick += 1) {
+      await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
+      fastElapsedMs += 1000 / BRAKE_TICK_HZ;
+      if (holdCount === 1) {
+        break;
+      }
+    }
+    expect(await fastStop).toEqual({ completed: true });
+    expect(fastElapsedMs).toBeLessThan(defaultElapsedMs);
+
+    liveSpeed = 1.0;
+    commandedSpeed = 1.0;
+    speeds = [];
+    holdCount = 0;
+    const gentleStop = controller.brake(0.3, 0, ctx);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(holdCount).toBe(0);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(await gentleStop).toEqual({ completed: true });
+    expect(holdCount).toBe(1);
   });
 
   it('snaps partial brake targets below HOLD_BRAKE_SPEED_MPS cleanly to full stop', async () => {
@@ -935,8 +1021,10 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(await fwdStop).toEqual({ completed: true });
     expect(holdCount).toBe(1);
     expect(stoppedCount).toBe(1);
-    expect(speeds).toEqual([]);
+    expect(speeds.length).toBe(1);
+    expect(speeds[0]).toBeCloseTo(0.065 * (1 - 50 / 800) ** 3, 6);
 
+    speeds.length = 0;
     liveSpeed = -0.09;
     commandedSpeed = -0.09;
     const revStop = controller.brake(0.6, -0.032, ctx);
@@ -944,7 +1032,9 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(await revStop).toEqual({ completed: true });
     expect(holdCount).toBe(2);
     expect(stoppedCount).toBe(2);
-    expect(speeds).toEqual([-0.066]);
+    expect(speeds.length).toBe(2);
+    expect(speeds[0]).toBeCloseTo(-0.09 * (1 - 50 / 800) ** 3, 6);
+    expect(speeds[1]).toBeCloseTo(-0.09 * (1 - 100 / 800) ** 3, 6);
 
     liveSpeed = 0.04;
     commandedSpeed = 0.065;

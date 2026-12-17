@@ -1,5 +1,6 @@
 import {
-  BRAKE_MAX_DECEL_MPS2,
+  BRAKE_FULL_STOP_DURATION_MS,
+  BRAKE_MIN_DURATION_MS,
   BRAKE_TICK_HZ,
   DEFAULT_BRAKE_INTENSITY,
   HOLD_BRAKE_SPEED_MPS,
@@ -81,10 +82,17 @@ export class BrakeController {
 
     return new Promise<BrakeResult>((resolve) => {
       const tickMs = 1000 / BRAKE_TICK_HZ;
-      const decelStep = (effectiveIntensity * BRAKE_MAX_DECEL_MPS2) / BRAKE_TICK_HZ;
       const directionSign = Math.sign(liveSpeedMps);
+      const startMag = Math.abs(liveSpeedMps);
       const targetMag = effectiveTargetMag;
-      let currentMag = Math.abs(liveSpeedMps);
+      const dropRatio = (startMag - targetMag) / startMag;
+      const intensityScale = DEFAULT_BRAKE_INTENSITY / effectiveIntensity;
+      const durationMs = Math.max(
+        BRAKE_MIN_DURATION_MS,
+        BRAKE_FULL_STOP_DURATION_MS * dropRatio * intensityScale,
+      );
+      const startAt = Date.now();
+      let stepCount = 0;
       let stepping = false;
 
       const finish = (completed: boolean) => {
@@ -110,9 +118,13 @@ export class BrakeController {
         }
         stepping = true;
 
-        currentMag = Math.max(targetMag, currentMag - decelStep);
-        const reachedStop = targetMag === 0 && currentMag < HOLD_BRAKE_SPEED_MPS;
-        const reachedPartialTarget = targetMag > 0 && currentMag <= targetMag + 1e-9;
+        stepCount += 1;
+        const elapsedMs = Math.max(stepCount * tickMs, Date.now() - startAt);
+        const u = Math.min(1, elapsedMs / durationMs);
+        const remaining = Math.max(0, 1 - u);
+        const currentMag = targetMag + (startMag - targetMag) * remaining ** 3;
+        const reachedStop = targetMag === 0 && (u >= 1 || currentMag < HOLD_BRAKE_SPEED_MPS);
+        const reachedPartialTarget = targetMag > 0 && (u >= 1 || currentMag <= targetMag + 1e-9);
 
         if (reachedStop) {
           if (this.activeTimer !== null) {

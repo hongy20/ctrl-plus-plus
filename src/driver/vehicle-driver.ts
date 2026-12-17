@@ -21,6 +21,7 @@ import {
   SPEED_ZERO_DEADBAND_MPS,
   STEER_END_STATE,
   STEER_MAX_POWER,
+  STEER_RELEASE_POWER,
   STEER_SPEED,
   WATCHDOG_POLL_HZ,
   WATCHDOG_TIMEOUT_MS,
@@ -64,6 +65,7 @@ import {
 import { DriveStallMonitor } from './drive-stall.ts';
 import { HeadingHoldController } from './heading-hold.ts';
 import { assertActionAllowed, type DriverAction } from './state-machine.ts';
+import { SteeringReleaseController } from './steering-release.ts';
 import {
   TelemetryStore,
   computeMaxSpeedMps,
@@ -91,6 +93,7 @@ export class VehicleDriver {
   private readonly speedCal = new SpeedCalibrationSession();
   private readonly driveStall = new DriveStallMonitor();
   private readonly headingHold = new HeadingHoldController();
+  private readonly steerRelease = new SteeringReleaseController();
 
   private readonly stateListeners = new Set<() => void>();
   private readonly telemetryListeners = new Set<(portId: number, tel: MotorTelemetry) => void>();
@@ -102,6 +105,7 @@ export class VehicleDriver {
   private lastSteeringCalResult: SteeringCalibrationResult | null = null;
   private userSteerNorm: number | null = null;
   private steerCommandEpoch = 0;
+  private steerReleaseEpoch = 0;
   private headingHoldEnabled = true;
   private headingHoldMode: 'none' | 'driving' | 'speed-cal' = 'none';
   private headingHoldLastSentPos: number | null = null;
@@ -312,6 +316,7 @@ export class VehicleDriver {
     const found = listRememberedHubs().find((h) => h.hubId === this.hubProfile?.hubId);
     if (!found) {
       this.steerCommandEpoch += 1;
+      this.cancelSteerSettleRelease();
       this.disengageHeadingHold('epoch', false);
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
@@ -327,6 +332,7 @@ export class VehicleDriver {
     );
     if (found.legoSetId !== prevLegoSetId) {
       this.steerCommandEpoch += 1;
+      this.cancelSteerSettleRelease();
       this.disengageHeadingHold('epoch', false);
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
@@ -344,6 +350,7 @@ export class VehicleDriver {
     this.transitionState('CONNECTING');
     this.activeCalibrationRunId += 1;
     this.steerCommandEpoch += 1;
+    this.cancelSteerSettleRelease();
     this.headingHoldDivergedLatch = false;
     this.disengageHeadingHold('disconnect', false);
     this.unexpectedDisconnect = false;
@@ -421,6 +428,7 @@ export class VehicleDriver {
       this.transitionState('READY');
       this.notify();
     } catch (error) {
+      this.cancelSteerSettleRelease();
       this.rejectBatteryWaiter(error instanceof Error ? error : new Error(String(error)));
       this.detachAllListeners();
       this.speedCal.abort('Disconnected during handshake.');
@@ -452,6 +460,7 @@ export class VehicleDriver {
     this.disconnecting = true;
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
+    this.cancelSteerSettleRelease();
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
     this.speedCalDrivePhase = false;
@@ -587,6 +596,8 @@ export class VehicleDriver {
     this.userSteerNorm = normalizedInput;
     this.headingHoldDivergedLatch = false;
     const epoch = ++this.steerCommandEpoch;
+    this.cancelSteerSettleRelease();
+    const releaseEpoch = this.steerReleaseEpoch;
     const isStraight = Math.abs(normalizedInput) < HEADING_HOLD_STEER_DEADBAND;
 
     if (!isStraight) {
@@ -616,6 +627,9 @@ export class VehicleDriver {
     );
     if (this.steerCommandEpoch === epoch && isStraight && this.headingHold.isEngaged()) {
       this.headingHoldLastSentPos = targetPos;
+    }
+    if (this.steerCommandEpoch === epoch && !this.headingHold.isEngaged()) {
+      this.armSteerSettleRelease(releaseEpoch);
     }
   }
 
@@ -684,6 +698,7 @@ export class VehicleDriver {
     const activeHub = this.hubProfile;
     const runId = ++this.activeCalibrationRunId;
     this.steerCommandEpoch += 1;
+    this.cancelSteerSettleRelease();
     this.headingHoldDivergedLatch = false;
     this.speedCalDrivePhase = false;
     this.disengageHeadingHold('calibration', false);
@@ -798,6 +813,7 @@ export class VehicleDriver {
 
     const runId = ++this.activeCalibrationRunId;
     this.steerCommandEpoch += 1;
+    this.cancelSteerSettleRelease();
     this.headingHoldDivergedLatch = false;
     this.speedCalDrivePhase = false;
     this.disengageHeadingHold('calibration', false);
@@ -933,6 +949,7 @@ export class VehicleDriver {
       : 'emergency_stop';
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
+    this.cancelSteerSettleRelease();
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
     this.speedCalDrivePhase = false;
@@ -1027,6 +1044,50 @@ export class VehicleDriver {
     return imu !== null && now - imu.updatedAt <= HEADING_HOLD_IMU_STALE_MS;
   }
 
+  private cancelSteerSettleRelease(): void {
+    this.steerReleaseEpoch += 1;
+    this.steerRelease.cancel();
+  }
+
+  private armSteerSettleRelease(releaseEpoch: number): void {
+    if (
+      this.steerReleaseEpoch !== releaseEpoch ||
+      !this.adapter.isConnected() ||
+      this.disconnecting ||
+      this.lowBatteryCutoff ||
+      (this.state !== 'READY' && this.state !== 'DRIVING') ||
+      this.headingHold.isEngaged()
+    ) {
+      return;
+    }
+
+    this.steerRelease.arm({
+      steerPort: this.vehicleProfile.steerPort,
+      getPortTelemetry: (portId) => this.telemetry.getPortTelemetry(portId),
+      subscribeTelemetry: (listener) => this.subscribeTelemetry(listener),
+      isStillValid: () =>
+        this.steerReleaseEpoch === releaseEpoch &&
+        this.adapter.isConnected() &&
+        !this.disconnecting &&
+        !this.lowBatteryCutoff &&
+        (this.state === 'READY' || this.state === 'DRIVING') &&
+        !this.headingHold.isEngaged(),
+      sendRelease: async () => {
+        if (this.steerReleaseEpoch !== releaseEpoch) {
+          return;
+        }
+        await this.sendOrdinary(
+          encodeStartPower(this.vehicleProfile.steerPort, STEER_RELEASE_POWER),
+        );
+        this.logger?.record({
+          dir: 'state',
+          tag: 'steer:release',
+          detail: `power=${STEER_RELEASE_POWER}`,
+        });
+      },
+    });
+  }
+
   private maybeEngageDrivingHeadingHold(now: number): void {
     if (
       !this.headingHoldEnabled ||
@@ -1044,6 +1105,7 @@ export class VehicleDriver {
     if (!cal) {
       return;
     }
+    this.cancelSteerSettleRelease();
     const dir: 1 | -1 = this.commandedSpeedMps >= 0 ? 1 : -1;
     this.headingHoldMode = 'driving';
     this.headingHoldLastSentPos = cal.centerPos;
@@ -1071,6 +1133,7 @@ export class VehicleDriver {
     if (!imu || !cal) {
       return;
     }
+    this.cancelSteerSettleRelease();
     this.headingHoldMode = 'speed-cal';
     this.headingHoldLastSentPos = cal.centerPos;
     this.headingHoldLastWriteAt = 0;
@@ -1098,6 +1161,8 @@ export class VehicleDriver {
       return;
     }
 
+    this.cancelSteerSettleRelease();
+    const releaseEpoch = this.steerReleaseEpoch;
     const cal = this.sessionSteering;
     const shouldRecenter =
       recenterIfStraight &&
@@ -1134,7 +1199,11 @@ export class VehicleDriver {
           STEER_END_STATE,
           0,
         ),
-      ).catch(() => undefined);
+      )
+        .then(() => {
+          this.armSteerSettleRelease(releaseEpoch);
+        })
+        .catch(() => undefined);
     }
   }
 
@@ -1374,6 +1443,7 @@ export class VehicleDriver {
     }
 
     const epoch = this.steerCommandEpoch;
+    this.cancelSteerSettleRelease();
     this.headingHoldWriteInFlight = true;
     void this.sendOrdinary(
       encodeGoToAbsolutePosition(
@@ -1507,9 +1577,12 @@ export class VehicleDriver {
       this.steerCommandEpoch += 1;
       this.speedCalDrivePhase = false;
       if (scope === 'full') {
+        this.cancelSteerSettleRelease();
         this.sessionSteering = null;
         this.lastSteeringCalResult = null;
         this.userSteerNorm = null;
+      } else if (wasCalibrating) {
+        this.cancelSteerSettleRelease();
       }
       this.disengageHeadingHold('epoch', false);
       this.disableImuNotifications();
@@ -1695,6 +1768,7 @@ export class VehicleDriver {
     const wasActive = this.state === 'DRIVING' || this.state === 'CALIBRATING';
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
+    this.cancelSteerSettleRelease();
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
     this.speedCalDrivePhase = false;
