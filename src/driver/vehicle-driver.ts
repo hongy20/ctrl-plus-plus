@@ -111,7 +111,12 @@ export class VehicleDriver {
   private headingHoldDivergedLatch = false;
   private headingHoldStaleTimer: ReturnType<typeof setTimeout> | null = null;
   private activeCalibrationRunId = 0;
-  private subscribedImuPort: number | null = null;
+  private imuSubscribedPort: number | null = null;
+  private imuSubscriptionEpoch = 0;
+  private imuKeepaliveTimer: ReturnType<typeof setTimeout> | null = null;
+  private imuKeepaliveInFlight = false;
+  private lastImuPollAt = 0;
+  private speedCalDrivePhase = false;
   private unexpectedDisconnect = false;
   private lowBatteryCutoff = false;
   private blocked = false;
@@ -347,7 +352,11 @@ export class VehicleDriver {
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
     this.userSteerNorm = null;
-    this.subscribedImuPort = null;
+    this.imuSubscribedPort = null;
+    this.imuSubscriptionEpoch += 1;
+    this.lastImuPollAt = 0;
+    this.clearImuKeepaliveTimer();
+    this.speedCalDrivePhase = false;
     this.emergencyStopPending = false;
     this.commandedSpeedMps = 0;
     this.driveStall.reset();
@@ -393,14 +402,6 @@ export class VehicleDriver {
         encodePortInputFormatSetup(HUB_VOLTAGE_PORT, 0x00, HUB_VOLTAGE_DELTA_RAW, true),
       );
       await this.sendOrdinary(encodePortValueRequest(HUB_VOLTAGE_PORT));
-      const imuPort = this.telemetry.getImuOrientationPort();
-      if (this.subscribedImuPort !== imuPort) {
-        this.subscribedImuPort = imuPort;
-        await this.sendOrdinary(
-          encodePortInputFormatSetup(imuPort, 0x00, HUB_IMU_DELTA_DEG, true),
-        );
-        await this.sendOrdinary(encodePortValueRequest(imuPort));
-      }
       await this.sendOrdinary(
         encodeSetAccTime(this.vehicleProfile.drivePort, DRIVE_ACC_TIME_MS),
       );
@@ -429,7 +430,11 @@ export class VehicleDriver {
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
       this.userSteerNorm = null;
-      this.subscribedImuPort = null;
+      this.imuSubscribedPort = null;
+      this.imuSubscriptionEpoch += 1;
+      this.lastImuPollAt = 0;
+      this.clearImuKeepaliveTimer();
+      this.speedCalDrivePhase = false;
       this.lowBatteryCutoff = false;
       this.blocked = false;
       await this.adapter.disconnect().catch(() => undefined);
@@ -449,9 +454,11 @@ export class VehicleDriver {
     this.steerCommandEpoch += 1;
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
+    this.speedCalDrivePhase = false;
     this.brakeController.cancel();
     this.speedCal.abort('Disconnected.');
     this.disengageHeadingHold('disconnect', false);
+    this.disableImuNotifications(false);
     this.abortRegistry.abortAll();
     this.stopWatchdog();
     this.commandedSpeedMps = 0;
@@ -485,7 +492,11 @@ export class VehicleDriver {
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
       this.userSteerNorm = null;
-      this.subscribedImuPort = null;
+      this.imuSubscribedPort = null;
+      this.imuSubscriptionEpoch += 1;
+      this.lastImuPollAt = 0;
+      this.clearImuKeepaliveTimer();
+      this.speedCalDrivePhase = false;
       this.lowBatteryCutoff = false;
       this.blocked = false;
       this.emergencyStopPending = false;
@@ -548,9 +559,11 @@ export class VehicleDriver {
       this.steerCommandEpoch += 1;
       this.headingHoldDivergedLatch = false;
       this.disengageHeadingHold('stopped', true);
+      this.disableImuNotifications();
       this.transitionState('READY');
     } else {
       this.transitionState('DRIVING');
+      this.enableImuNotifications();
       if (prevDir === 0 || directionReversed || !this.headingHold.isEngaged()) {
         this.maybeEngageDrivingHeadingHold(Date.now());
       }
@@ -633,6 +646,7 @@ export class VehicleDriver {
         }
         if (this.commandEpoch === epoch && this.state === 'READY' && speedPct !== 0) {
           this.transitionState('DRIVING');
+          this.enableImuNotifications();
           this.notify();
         }
       },
@@ -646,6 +660,7 @@ export class VehicleDriver {
         this.steerCommandEpoch += 1;
         this.headingHoldDivergedLatch = false;
         this.disengageHeadingHold('stopped', true);
+        this.disableImuNotifications();
         if (this.state === 'DRIVING' || this.state === 'READY') {
           this.transitionState('READY');
           this.notify();
@@ -670,7 +685,9 @@ export class VehicleDriver {
     const runId = ++this.activeCalibrationRunId;
     this.steerCommandEpoch += 1;
     this.headingHoldDivergedLatch = false;
+    this.speedCalDrivePhase = false;
     this.disengageHeadingHold('calibration', false);
+    this.disableImuNotifications();
     this.driveStall.reset();
     this.transitionState('CALIBRATING');
     this.sessionSteering = null;
@@ -782,11 +799,13 @@ export class VehicleDriver {
     const runId = ++this.activeCalibrationRunId;
     this.steerCommandEpoch += 1;
     this.headingHoldDivergedLatch = false;
+    this.speedCalDrivePhase = false;
     this.disengageHeadingHold('calibration', false);
     this.driveStall.reset();
     this.transitionState('CALIBRATING');
     this.notify();
     this.startWatchdog(this.vehicleProfile.drivePort);
+    this.enableImuNotifications();
 
     try {
       await moveSteerAndWait(
@@ -818,6 +837,7 @@ export class VehicleDriver {
       this.userSteerNorm = 0;
       this.headingHoldDivergedLatch = false;
       this.steerCommandEpoch += 1;
+      this.speedCalDrivePhase = true;
       this.engageSpeedCalHeadingHold(Date.now());
 
       try {
@@ -833,16 +853,19 @@ export class VehicleDriver {
           registerAbort: (cleanup) => this.abortRegistry.register(cleanup),
         });
       } catch (err) {
+        this.speedCalDrivePhase = false;
         this.steerCommandEpoch += 1;
         this.disengageHeadingHold('calibration', false);
         throw err;
       }
 
+      this.speedCalDrivePhase = false;
       if (this.activeCalibrationRunId === runId) {
         this.stopWatchdog();
       }
       this.steerCommandEpoch += 1;
       this.disengageHeadingHold('stopped', true);
+      this.disableImuNotifications();
       if (this.activeCalibrationRunId === runId) {
         this.notify();
       }
@@ -858,7 +881,9 @@ export class VehicleDriver {
       throw error;
     } finally {
       if (this.activeCalibrationRunId === runId) {
+        this.speedCalDrivePhase = false;
         this.stopWatchdog();
+        this.disableImuNotifications();
       }
     }
   }
@@ -910,10 +935,12 @@ export class VehicleDriver {
     this.steerCommandEpoch += 1;
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
+    this.speedCalDrivePhase = false;
     this.brakeController.cancel();
     this.speedCal.abort('Emergency stop.');
     this.driveStall.reset();
     this.disengageHeadingHold(reason, false);
+    const prevImuPort = this.disableImuNotifications(false);
     this.abortRegistry.abortAll();
     this.stopWatchdog();
     this.commandedSpeedMps = 0;
@@ -933,6 +960,11 @@ export class VehicleDriver {
       await this.sendEmergency(encodeStartPower(this.vehicleProfile.drivePort, 127));
       if (this.adapter.isConnected()) {
         await this.sendEmergency(encodeStartPower(this.vehicleProfile.steerPort, 0));
+      }
+      if (prevImuPort !== null && this.adapter.isConnected() && !this.disconnecting) {
+        void this.sendOrdinary(
+          encodePortInputFormatSetup(prevImuPort, 0x00, HUB_IMU_DELTA_DEG, false),
+        ).catch(() => undefined);
       }
     } catch {
       // Link loss / emergency write timeout triggers disconnect cleanup via adapter.onDisconnect.
@@ -1104,6 +1136,126 @@ export class VehicleDriver {
         ),
       ).catch(() => undefined);
     }
+  }
+
+  private clearImuKeepaliveTimer(): void {
+    if (this.imuKeepaliveTimer !== null) {
+      clearTimeout(this.imuKeepaliveTimer);
+      this.imuKeepaliveTimer = null;
+    }
+    this.imuKeepaliveInFlight = false;
+  }
+
+  private armImuKeepaliveTimer(): void {
+    if (this.imuKeepaliveTimer !== null) {
+      clearTimeout(this.imuKeepaliveTimer);
+      this.imuKeepaliveTimer = null;
+    }
+    if (
+      this.imuSubscribedPort === null ||
+      this.imuKeepaliveInFlight ||
+      !this.adapter.isConnected() ||
+      this.disconnecting ||
+      this.state === 'DISCONNECTED' ||
+      this.state === 'EMERGENCY_STOP'
+    ) {
+      return;
+    }
+    const imuPort = this.imuSubscribedPort;
+    const epoch = this.imuSubscriptionEpoch;
+    const lastActivityAt = Math.max(
+      this.telemetry.getImuTelemetry()?.updatedAt ?? 0,
+      this.lastImuPollAt,
+    );
+    const delayMs = Math.max(1, WATCHDOG_POLL_SKIP_WINDOW_MS - (Date.now() - lastActivityAt));
+    this.imuKeepaliveTimer = setTimeout(() => {
+      this.imuKeepaliveTimer = null;
+      if (
+        this.imuSubscriptionEpoch !== epoch ||
+        this.imuSubscribedPort !== imuPort ||
+        !this.adapter.isConnected() ||
+        this.disconnecting ||
+        this.state === 'DISCONNECTED' ||
+        this.state === 'EMERGENCY_STOP'
+      ) {
+        return;
+      }
+      const latest = this.telemetry.getImuTelemetry();
+      const latestActivityAt = Math.max(latest?.updatedAt ?? 0, this.lastImuPollAt);
+      if (Date.now() - latestActivityAt < WATCHDOG_POLL_SKIP_WINDOW_MS) {
+        this.armImuKeepaliveTimer();
+        return;
+      }
+      this.imuKeepaliveInFlight = true;
+      this.lastImuPollAt = Date.now();
+      void this.sendOrdinary(encodePortValueRequest(imuPort))
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.imuSubscriptionEpoch !== epoch) {
+            return;
+          }
+          this.imuKeepaliveInFlight = false;
+          this.lastImuPollAt = Math.max(this.lastImuPollAt, Date.now());
+          if (this.imuSubscribedPort === imuPort) {
+            this.armImuKeepaliveTimer();
+          }
+        });
+    }, delayMs);
+  }
+
+  private enableImuNotifications(): void {
+    if (!this.adapter.isConnected() || this.disconnecting || this.state === 'EMERGENCY_STOP') {
+      return;
+    }
+    const imuPort = this.telemetry.getImuOrientationPort();
+    if (this.imuSubscribedPort === imuPort) {
+      return;
+    }
+    this.clearImuKeepaliveTimer();
+    this.imuSubscribedPort = imuPort;
+    this.lastImuPollAt = Date.now();
+    const epoch = ++this.imuSubscriptionEpoch;
+    void this.sendOrdinary(
+      encodePortInputFormatSetup(imuPort, 0x00, HUB_IMU_DELTA_DEG, true),
+    )
+      .then(() => {
+        if (
+          this.imuSubscriptionEpoch !== epoch ||
+          this.imuSubscribedPort !== imuPort ||
+          !this.adapter.isConnected() ||
+          this.disconnecting
+        ) {
+          return;
+        }
+        return this.sendOrdinary(encodePortValueRequest(imuPort));
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.imuSubscriptionEpoch === epoch && this.imuSubscribedPort === imuPort) {
+          this.lastImuPollAt = Math.max(this.lastImuPollAt, Date.now());
+          this.armImuKeepaliveTimer();
+        }
+      });
+  }
+
+  private disableImuNotifications(sendDisableWrite = true): number | null {
+    const prevPort = this.imuSubscribedPort;
+    this.imuSubscribedPort = null;
+    this.imuSubscriptionEpoch += 1;
+    this.lastImuPollAt = 0;
+    this.clearImuKeepaliveTimer();
+    this.telemetry.clearImu();
+    if (
+      sendDisableWrite &&
+      prevPort !== null &&
+      this.adapter.isConnected() &&
+      !this.disconnecting
+    ) {
+      void this.sendOrdinary(
+        encodePortInputFormatSetup(prevPort, 0x00, HUB_IMU_DELTA_DEG, false),
+      ).catch(() => undefined);
+    }
+    return prevPort;
   }
 
   private armHeadingHoldStaleTimer(): void {
@@ -1353,12 +1505,14 @@ export class VehicleDriver {
       const wasCalibrating = this.state === 'CALIBRATING';
       this.activeCalibrationRunId += 1;
       this.steerCommandEpoch += 1;
+      this.speedCalDrivePhase = false;
       if (scope === 'full') {
         this.sessionSteering = null;
         this.lastSteeringCalResult = null;
         this.userSteerNorm = null;
       }
       this.disengageHeadingHold('epoch', false);
+      this.disableImuNotifications();
       this.speedCal.abort('Calibration invalidated by profile reset or change.');
       this.abortRegistry.abortAll();
 
@@ -1399,23 +1553,22 @@ export class VehicleDriver {
 
   private handleInboundPacket(packet: Uint8Array): void {
     const now = Date.now();
-    const decoded = this.telemetry.ingest(packet, now);
+    const decoded = this.telemetry.ingest(packet, now, {
+      ignoreImu: this.imuSubscribedPort === null,
+    });
 
     if (
       decoded.messageType === 0x04 &&
       'port' in decoded &&
       decoded.attached &&
       decoded.ioTypeId === HUB_IMU_ORIENTATION_IO_TYPE_ID &&
-      decoded.port !== this.subscribedImuPort &&
+      this.imuSubscribedPort !== null &&
+      decoded.port !== this.imuSubscribedPort &&
       this.adapter.isConnected() &&
       !this.disconnecting
     ) {
-      this.subscribedImuPort = decoded.port;
-      void this.sendOrdinary(
-        encodePortInputFormatSetup(decoded.port, 0x00, HUB_IMU_DELTA_DEG, true),
-      )
-        .then(() => this.sendOrdinary(encodePortValueRequest(decoded.port)))
-        .catch(() => undefined);
+      this.imuSubscribedPort = null;
+      this.enableImuNotifications();
     }
 
     if (
@@ -1445,17 +1598,25 @@ export class VehicleDriver {
     }
 
     if (
+      this.imuSubscribedPort !== null &&
       decoded.messageType === 0x45 &&
       'port' in decoded &&
       decoded.port === this.telemetry.getImuOrientationPort() &&
       decoded.int16Tuple
     ) {
+      this.armImuKeepaliveTimer();
       if (
         this.state === 'DRIVING' &&
         !this.headingHold.isEngaged() &&
         this.commandedSpeedMps !== 0
       ) {
         this.maybeEngageDrivingHeadingHold(now);
+      } else if (
+        this.state === 'CALIBRATING' &&
+        this.speedCalDrivePhase &&
+        !this.headingHold.isEngaged()
+      ) {
+        this.engageSpeedCalHeadingHold(now);
       } else if (this.headingHold.isEngaged()) {
         this.stepHeadingHoldOnImu(now);
       }
@@ -1510,6 +1671,7 @@ export class VehicleDriver {
     this.brakeController.cancel();
     this.driveStall.reset();
     this.disengageHeadingHold('drive_stall', false);
+    this.disableImuNotifications();
     this.commandedSpeedMps = 0;
     this.blocked = true;
     this.stopWatchdog();
@@ -1535,6 +1697,7 @@ export class VehicleDriver {
     this.steerCommandEpoch += 1;
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
+    this.speedCalDrivePhase = false;
     this.brakeController.cancel();
     this.speedCal.abort('BLE disconnected.');
     this.driveStall.reset();
@@ -1548,7 +1711,10 @@ export class VehicleDriver {
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
     this.userSteerNorm = null;
-    this.subscribedImuPort = null;
+    this.imuSubscribedPort = null;
+    this.imuSubscriptionEpoch += 1;
+    this.lastImuPollAt = 0;
+    this.clearImuKeepaliveTimer();
     this.lowBatteryCutoff = false;
     this.blocked = false;
     this.emergencyStopPending = false;

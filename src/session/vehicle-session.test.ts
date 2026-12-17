@@ -127,10 +127,20 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
       canSteer: false,
     });
 
+    // IMU frames stay ignored while parked in READY; DRIVING enables on-demand unwrapping and stopping clears heading
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -178, 0, 0));
+    expect(session.hub.getHeadingDeg()).toBeNull();
+    expect(session.hub.getImuTelemetry()).toBeNull();
+
+    await session.drive.setSpeed(0.5);
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -178, 0, 0));
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 177, 0, 0));
     expect(session.hub.getHeadingDeg()).toBe(183);
     expect(session.hub.getImuTelemetry()?.rawAxes).toEqual([177, 0, 0]);
+
+    await session.drive.setSpeed(0);
+    expect(session.hub.getHeadingDeg()).toBeNull();
+    expect(session.hub.getImuTelemetry()).toBeNull();
 
     await session.hub.setLed('cyan');
     expect(session.hub.getProfile()?.ledColor).toBe('cyan');
@@ -343,9 +353,9 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     const listener = vi.fn();
     const unsub = session.subscribe(listener);
 
-    // Forward drive with fresh IMU captures reference after settle and reports active status
-    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    // Forward drive subscribes IMU and captures reference after settle and reports active status
     await session.drive.setSpeed(0.6);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
     adapter.emitMessage(encodePosPacket(0x00, -40));
     await vi.advanceTimersByTimeAsync(HEADING_HOLD_SETTLE_MS);
     adapter.emitMessage(encodePosPacket(0x00, -80));

@@ -152,7 +152,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     vi.restoreAllMocks();
   });
 
-  it('completes volatile handshake, subscribes IMU, waits for fresh battery, and handles rollback', async () => {
+  it('completes volatile handshake without subscribing IMU, waits for fresh battery, and handles rollback', async () => {
     const adapter = new MockHubAdapter('hub-1', 'Buggy Hub');
     const driver = new VehicleDriver(adapter);
 
@@ -177,7 +177,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
       }
     }
 
-    // Hub Temp, Voltage, and IMU Mode 0 subscribed + initial reads + SetAccTime/SetDecTime profiles
+    // Hub Temp & Voltage Mode 0 subscribed + initial reads, while IMU stays unsubscribed in READY
     expect(
       adapter.sentPackets.some(
         (p) =>
@@ -199,22 +199,16 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     ).toBe(true);
     expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === HUB_VOLTAGE_PORT)).toBe(true);
     expect(
-      adapter.sentPackets.some(
-        (p) =>
-          p[2] === 0x41 &&
-          p[3] === HUB_IMU_ORIENTATION_PORT &&
-          p[4] === 0x00 &&
-          p[5] === HUB_IMU_DELTA_DEG,
-      ),
-    ).toBe(true);
+      adapter.sentPackets.some((p) => p[2] === 0x41 && p[3] === HUB_IMU_ORIENTATION_PORT),
+    ).toBe(false);
     expect(
       adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === HUB_IMU_ORIENTATION_PORT),
-    ).toBe(true);
+    ).toBe(false);
 
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -175, 2, -4));
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 175, 2, -4));
-    expect(driver.getHeadingDeg()).toBe(185);
-    expect(driver.getImuTelemetry()?.rawAxes).toEqual([175, 2, -4]);
+    expect(driver.getHeadingDeg()).toBeNull();
+    expect(driver.getImuTelemetry()).toBeNull();
 
     adapter.emitMessage(new Uint8Array([0x06, 0x00, 0x45, HUB_VOLTAGE_PORT, 0x48, 0x0d]));
     expect(driver.getVoltageMv()).toBe(8384);
@@ -658,18 +652,44 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     const driver = new VehicleDriver(adapter);
     await connectDriver(driver, adapter, 85);
 
-    // Custom late 0x04 attach on port 0x61 triggers subscription automatically
+    // Passive 0x04 attach on port 0x61 in READY records port without subscribing
     adapter.clearSentPackets();
     adapter.emitMessage(new Uint8Array([0x07, 0x00, 0x04, 0x61, 0x01, 0x3b, 0x00]));
     await flushMicrotasks();
-    expect(adapter.sentPackets.some((p) => p[2] === 0x41 && p[3] === 0x61 && p[4] === 0x00)).toBe(
-      true,
-    );
-    expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === 0x61)).toBe(true);
+    expect(adapter.sentPackets.some((p) => p[2] === 0x41 && p[3] === 0x61)).toBe(false);
+    expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === 0x61)).toBe(false);
+    adapter.emitMessage(encodeImuPacket(0x61, 0, 0, 0));
+    expect(driver.getHeadingDeg()).toBeNull();
 
-    // Feed live IMU heading on port 0x61
+    // Entering DRIVING subscribes discovered port 0x61 and returning to READY unsubscribes & clears IMU
+    await driver.setSpeed(0.5);
+    await flushMicrotasks();
+    expect(
+      adapter.sentPackets.some(
+        (p) =>
+          p[2] === 0x41 &&
+          p[3] === 0x61 &&
+          p[4] === 0x00 &&
+          p[5] === HUB_IMU_DELTA_DEG &&
+          p[9] === 0x01,
+      ),
+    ).toBe(true);
+    expect(adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === 0x61)).toBe(true);
     adapter.emitMessage(encodeImuPacket(0x61, 0, 0, 0));
     expect(driver.getHeadingDeg()).toBe(0);
+    await driver.setSpeed(0);
+    await flushMicrotasks();
+    expect(
+      adapter.sentPackets.some(
+        (p) =>
+          p[2] === 0x41 &&
+          p[3] === 0x61 &&
+          p[4] === 0x00 &&
+          p[5] === HUB_IMU_DELTA_DEG &&
+          p[9] === 0x00,
+      ),
+    ).toBe(true);
+    expect(driver.getHeadingDeg()).toBeNull();
 
     // 1. During homing-forward, feeding ONLY steerPort while drivePort stays silent triggers EMERGENCY_STOP at 1000 ms
     const pSilentDrive = driver.runSteeringCalibration();
@@ -914,7 +934,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(driver.isBlocked()).toBe(true);
   });
 
-  it('deduplicates IMU subscribe when 0x04 attach arrives during connect and waits for steer centering in startSpeedCalibration', async () => {
+  it('defers IMU subscribe on 0x04 attach during connect, enables once when driving starts, and waits for steer centering in startSpeedCalibration', async () => {
     const adapter = new MockHubAdapter('hub-imu-dedup-steer-wait', 'Buggy');
     const driver = new VehicleDriver(adapter);
 
@@ -926,13 +946,25 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     adapter.emitMessage(encodeBatteryPacket(90));
     await connectP;
 
-    const imuSetupPkts = adapter.sentPackets.filter(
-      (p) => p[2] === 0x41 && p[3] === 0x63 && p[4] === 0x00,
-    );
-    expect(imuSetupPkts.length).toBe(1);
+    const imuSetupPkts = () =>
+      adapter.sentPackets.filter(
+        (p) => p[2] === 0x41 && p[3] === 0x63 && p[4] === 0x00,
+      );
+    expect(imuSetupPkts().length).toBe(0);
 
     await completeSteeringHoming(driver, adapter);
     expect(driver.isSteeringReady()).toBe(true);
+    expect(imuSetupPkts().length).toBe(0);
+
+    // Entering DRIVING enables IMU once across consecutive speed changes; stopping disables once
+    adapter.clearSentPackets();
+    await driver.setSpeed(0.5);
+    await driver.setSpeed(0.6);
+    await flushMicrotasks();
+    expect(imuSetupPkts().filter((p) => p[9] === 0x01).length).toBe(1);
+    await driver.setSpeed(0);
+    await flushMicrotasks();
+    expect(imuSetupPkts().filter((p) => p[9] === 0x00).length).toBe(1);
 
     // Case 1: startSpeedCalibration waits while steerPort streams moving frames from +90 to centerPos (-10)
     await driver.setSteering(1.0);
@@ -945,6 +977,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     const runWait = driver.startSpeedCalibration();
     await flushMicrotasks();
     expect(driveStartCmds().length).toBe(0);
+    expect(imuSetupPkts().filter((p) => p[9] === 0x01).length).toBe(1);
 
     await vi.advanceTimersByTimeAsync(200);
     adapter.emitMessage(encodePosPacket(0x00, 0)); // Keep drive watchdog alive while steering moves
@@ -965,6 +998,8 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await runWait;
+    expect(imuSetupPkts().filter((p) => p[9] === 0x00).length).toBe(1);
+    expect(driver.getHeadingDeg()).toBeNull();
     await resetHubCalibration('hub-imu-dedup-steer-wait');
 
     // Case 2: when steerPort is already settled at centerPos (-10), startSpeedCalibration starts driving without waiting
@@ -976,12 +1011,15 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     const runImmediate = driver.startSpeedCalibration();
     await flushMicrotasks();
     expect(driveStartCmds().length).toBe(1);
+    expect(imuSetupPkts().filter((p) => p[9] === 0x01).length).toBe(1);
 
     const baseAngle = driver.getDriveTelemetry()?.angleDeg ?? 0;
     adapter.emitMessage(encodePosPacket(0x00, baseAngle - targetDeg));
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await runImmediate;
+    expect(imuSetupPkts().filter((p) => p[9] === 0x00).length).toBe(1);
+    expect(driver.getHeadingDeg()).toBeNull();
   });
 
   it('caps ordinary command timeouts to remaining watchdog budget while keeping 500 ms for emergency stops', async () => {
@@ -1051,10 +1089,10 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
         .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
         .map((p) => new DataView(p.buffer).getInt32(6, true));
 
-    // Seed fresh IMU heading and drive forward WITHOUT calling setSteering(0) first
-    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    // Drive forward WITHOUT calling setSteering(0) first; IMU activates on DRIVING entry
     adapter.clearSentPackets();
     await driver.setSpeed(0.6);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
 
     // During 300 ms settle window: no hold writes and status stays null
     await vi.advanceTimersByTimeAsync(HEADING_HOLD_SETTLE_MS - 50);
@@ -1102,12 +1140,13 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(revTargets.length).toBe(1);
     expect(revTargets[0]).toBeLessThan(0);
 
-    // Stopping sends one command back to exact centerPos (0) and logs disengage reason=stopped
+    // Stopping sends one command back to exact centerPos (0), disables IMU, and logs disengage reason=stopped
     adapter.clearSentPackets();
     await driver.setSpeed(0);
     await flushMicrotasks();
     expect(getSteerTargets()).toEqual([0]);
     expect(driver.getHeadingHoldStatus()).toBeNull();
+    expect(driver.getHeadingDeg()).toBeNull();
     expect(
       logger.getEntries().some((e) => e.dir === 'state' && e.tag === 'HeadingHold' && e.detail === 'disengage reason=stopped'),
     ).toBe(true);
@@ -1133,15 +1172,15 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(driver.getHeadingHoldStatus()?.referenceHeadingDeg).toBe(-30);
     await driver.setSpeed(0);
 
-    // 1-meter speed calibration locks heading immediately on launch, trims steering during drive, and centers once on completion
+    // 1-meter speed calibration activates IMU on launch, locks heading immediately on first frame, trims steering, and centers/disables on finish
     adapter.emitMessage(encodePosPacket(0x01, 0));
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
-    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
     adapter.clearSentPackets();
 
     const speedStartDeg = driver.getDriveTelemetry()?.angleDeg ?? 0;
     const speedPromise = driver.startSpeedCalibration();
     await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
     expect(driver.getHeadingHoldStatus()).toEqual({
       active: true,
       referenceHeadingDeg: 0,
@@ -1161,6 +1200,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await speedPromise;
     expect(driver.getHeadingHoldStatus()).toBeNull();
+    expect(driver.getHeadingDeg()).toBeNull();
     expect(getSteerTargets()[getSteerTargets().length - 1]).toBe(0);
     await driver.saveSpeedCalibration(1.0);
 
@@ -1168,11 +1208,11 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await driver.setSteering(0.6);
     adapter.emitMessage(encodePosPacket(0x01, 60));
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
-    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
     adapter.clearSentPackets();
     const speedStartDeg2 = driver.getDriveTelemetry()?.angleDeg ?? 0;
     const speedPromise2 = driver.startSpeedCalibration();
     await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
     adapter.emitMessage(encodePosPacket(0x00, speedStartDeg2));
     adapter.emitMessage(encodePosPacket(0x01, 0));
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
@@ -1188,6 +1228,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await speedPromise2;
     expect(driver.getHeadingHoldStatus()).toBeNull();
+    expect(driver.getHeadingDeg()).toBeNull();
     expect(getSteerTargets()[getSteerTargets().length - 1]).toBe(0);
   });
 
@@ -1206,8 +1247,8 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
 
     let driveAngle = driver.getDriveTelemetry()?.angleDeg ?? 0;
     const engageAndDrift = async () => {
-      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
       await driver.setSpeed(0.6);
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
       driveAngle -= 50;
       adapter.emitMessage(encodePosPacket(0x00, driveAngle));
       await vi.advanceTimersByTimeAsync(HEADING_HOLD_SETTLE_MS);
@@ -1221,13 +1262,16 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
       await flushMicrotasks();
     };
 
-    // 1. Stale IMU (> 300 ms) disengages and sends one centerPos (0)
+    // 1. Stale IMU (> 300 ms) triggers quiet keepalive poll then disengages and sends one centerPos (0)
     await engageAndDrift();
     adapter.clearSentPackets();
     await vi.advanceTimersByTimeAsync(HEADING_HOLD_IMU_STALE_MS + 1);
     await flushMicrotasks();
     expect(driver.getHeadingHoldStatus()).toBeNull();
     expect(getSteerPositions()).toEqual([0]);
+    expect(
+      adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === HUB_IMU_ORIENTATION_PORT),
+    ).toBe(true);
     expect(
       logger.getEntries().some((e) => e.dir === 'state' && e.tag === 'HeadingHold' && e.detail === 'disengage reason=stale_imu'),
     ).toBe(true);
@@ -1297,6 +1341,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await vi.advanceTimersByTimeAsync(500);
     expect(await brakeDone).toEqual({ completed: true });
     expect(driver.getHeadingHoldStatus()).toBeNull();
+    expect(driver.getHeadingDeg()).toBeNull();
     expect(getSteerPositions()).toEqual([0]);
 
     // 5. User steering override during in-flight hold write drops stale state and sends no trailing hold write
@@ -1326,7 +1371,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(getSteerPositions()).toEqual([-80]);
     await driver.setSpeed(0);
 
-    // 6. Emergency stop disengages with reason=emergency_stop and sends no trailing hold/re-center writes
+    // 6. Emergency stop disengages with reason=emergency_stop, writes emergency stops before IMU disable, and clears heading
     await driver.setSteering(0);
     await engageAndDrift();
     adapter.clearSentPackets();
@@ -1334,7 +1379,14 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await flushMicrotasks();
     expect(driver.getState()).toBe('EMERGENCY_STOP');
     expect(driver.getHeadingHoldStatus()).toBeNull();
+    expect(driver.getHeadingDeg()).toBeNull();
     expect(getSteerPositions()).toEqual([]);
+    const estopIdx = adapter.sentCalls.findIndex((c) => c.options?.priority === 'emergency');
+    const imuDisableIdx = adapter.sentPackets.findIndex(
+      (p) => p[2] === 0x41 && p[3] === HUB_IMU_ORIENTATION_PORT && p[9] === 0x00,
+    );
+    expect(estopIdx).toBe(0);
+    expect(imuDisableIdx).toBeGreaterThanOrEqual(2);
     expect(
       logger.getEntries().some((e) => e.dir === 'state' && e.tag === 'HeadingHold' && e.detail === 'disengage reason=emergency_stop'),
     ).toBe(true);
@@ -1347,9 +1399,76 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await flushMicrotasks();
     expect(driver.getState()).toBe('EMERGENCY_STOP');
     expect(driver.getHeadingHoldStatus()).toBeNull();
+    expect(driver.getHeadingDeg()).toBeNull();
     expect(getSteerPositions()).toEqual([]);
     expect(
       logger.getEntries().some((e) => e.dir === 'state' && e.tag === 'HeadingHold' && e.detail === 'disengage reason=low_battery'),
     ).toBe(true);
+  });
+
+  it('polls quiet IMU orientation at >= 120 ms while driving straight and ignores delayed notifications after E-STOP', async () => {
+    const adapter = new MockHubAdapter('hub-imu-poll-keepalive', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 90);
+    await completeSteeringHoming(driver, adapter, -100, 100);
+
+    let driveAngle = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    await driver.setSpeed(0.6);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    driveAngle -= 50;
+    adapter.emitMessage(encodePosPacket(0x00, driveAngle));
+    await vi.advanceTimersByTimeAsync(HEADING_HOLD_SETTLE_MS);
+    driveAngle -= 50;
+    adapter.emitMessage(encodePosPacket(0x00, driveAngle));
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    expect(driver.getHeadingHoldStatus()?.referenceHeadingDeg).toBe(0);
+
+    // At +100 ms (< 120 ms quiet): no IMU keepalive poll yet
+    adapter.clearSentPackets();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(
+      adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === HUB_IMU_ORIENTATION_PORT),
+    ).toBe(false);
+
+    // At +120 ms (>= 120 ms quiet): dedicated timer sends 0x21 IMU request; steady reply keeps hold alive past 400 ms
+    await vi.advanceTimersByTimeAsync(20);
+    await flushMicrotasks();
+    expect(
+      adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === HUB_IMU_ORIENTATION_PORT),
+    ).toBe(true);
+    driveAngle -= 50;
+    adapter.emitMessage(encodePosPacket(0x00, driveAngle));
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+
+    // Second 120 ms quiet interval polls again cleanly and prevents stale_imu past 400 ms total steady driving
+    adapter.clearSentPackets();
+    await vi.advanceTimersByTimeAsync(120);
+    await flushMicrotasks();
+    expect(
+      adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === HUB_IMU_ORIENTATION_PORT),
+    ).toBe(true);
+    driveAngle -= 50;
+    adapter.emitMessage(encodePosPacket(0x00, driveAngle));
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    await vi.advanceTimersByTimeAsync(160);
+    expect(driver.getHeadingHoldStatus()?.active).toBe(true);
+
+    // Emergency stop sends 2 emergency writes first, queues IMU disable after, and ignores delayed 0x45 frames
+    adapter.clearSentPackets();
+    await driver.emergencyStop();
+    await flushMicrotasks();
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+    expect(driver.getHeadingDeg()).toBeNull();
+    expect(adapter.sentCalls[0].options?.priority).toBe('emergency');
+    expect(adapter.sentCalls[1].options?.priority).toBe('emergency');
+    expect(
+      adapter.sentPackets.some(
+        (p) => p[2] === 0x41 && p[3] === HUB_IMU_ORIENTATION_PORT && p[9] === 0x00,
+      ),
+    ).toBe(true);
+
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 5, 0, 0));
+    expect(driver.getHeadingDeg()).toBeNull();
   });
 });

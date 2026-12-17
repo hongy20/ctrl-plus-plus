@@ -24,6 +24,12 @@ Remembering the straight/home steering intention across calibration, stops, and 
 - **BREAKING — Simplify `SteeringCalibrationResult`:** Narrow `SteeringCalibrationResult` to `{ leftLimit, rightLimit, centerPos }` and remove straight-roll trim fields (`mode`, `rawCenterPos`, `finalCenterPos`, `measuredYawDeltaDeg`, `attempts`) and `SteeringCalibrationMode`; update Bench UI's steering summary slot to show calibrated limits and center.
 - **Session & Bench UI:** Expose `session.drive.setHeadingHoldEnabled()`, `isHeadingHoldEnabled()` (session-scoped, on by default), and `getHeadingHoldStatus()`; record `HeadingHold` `state` debug log entries on engage/disengage; add a `Heading Hold` toggle and live readout (reference, error, correction) in Bench UI without shifting layout.
 
+- **On-demand Hub IMU orientation & straight-driving keepalive polling:**
+  - Discover the Hub `0x003B` orientation port passively on `0x04` attach without subscribing during connect or rolling steering homing, eliminating parked `READY` BLE traffic and debug log flooding.
+  - Subscribe (`0x41` delta interval `1°`, notifications enabled) only while actively `DRIVING` or during 1-meter speed calibration, poll `PortValueRequest` via a `WATCHDOG_POLL_SKIP_WINDOW_MS` (`120 ms`) quiet-interval keepalive timer whenever active IMU telemetry stays silent `>= 120 ms` so straight driving never triggers false `stale_imu`, and disable notifications (`0x41 ... 00`) plus clear cached IMU state on returning to `READY`, `EMERGENCY_STOP`, or `DISCONNECTED`.
+- **Active-only background tab-hidden E-STOP (`mobile-guards` / `pwa-shell` reconciliation):**
+  - Restrict `visibilitychange` (`'hidden'`) and `pagehide` emergency-stop latching in `src/lifecycle/mobile-guards.ts` (and `openspec/changes/mobile-cockpit-ui`) to `'DRIVING'` and `'CALIBRATING'`, so backgrounding tabs while parked in `'READY'` no longer falsely latches `EMERGENCY_STOP`.
+
 ## Capabilities
 
 ### New Capabilities
@@ -32,12 +38,13 @@ Remembering the straight/home steering intention across calibration, stops, and 
 
 ### Modified Capabilities
 
+- `hub-imu-telemetry`: Replace continuous connect-time IMU streaming with passive `0x003B` port discovery and on-demand subscription during `DRIVING` and 1-meter speed calibration, quiet-interval keepalive polling (`>= 120 ms`), and unsubscribing/clearing IMU readout when idle or stopped.
 - `vehicle-calibration`: Replace stationary steering homing and static straight-roll trim with forward-rolling homing + reverse-to-start return passes, use driving hold power for post-homing centering, initialize straight steering intention on completion, and enable IMU heading hold during 1-meter speed calibration.
 - `bench-test-ui`: Update the steering calibration summary requirement from trim summary to homing limits and center summary.
 
 ## Impact
 
-- **Code**: `src/core/constants.ts`, `src/core/contracts.ts`, `src/driver/heading-hold.ts` (new pure controller), `src/driver/calibration.ts`, `src/driver/vehicle-driver.ts`, `src/session/vehicle-session.ts`, `src/bench/BenchApp.tsx`.
-- **Tests**: Co-located unit/component tests (`src/driver/heading-hold.test.ts`, `src/driver/calibration-braking.test.ts`, `src/driver/vehicle-driver.test.ts`, `src/session/vehicle-session.test.ts`, `src/bench/BenchApp.test.tsx`) and `src/__integration__/driver-lifecycle.test.ts` regressions (rolling homing + reverse return + 2026-12-08 floor drift replay).
-- **Hardware/protocol**: Session-only LWP `StartSpeed` / `StartPower` / `GoToAbsolutePosition` writes only; nothing persisted on the hub.
-- **Sequencing/dependencies**: Builds on `imu-calibration-flow` IMU heading telemetry and requires physical confirmation of `imuYawPolarity` on `42124`. Follow-up reconciliations needed for `autonomous-u-turn` (suspend heading hold during maneuver), `battery-curves-and-estop-guard` (`bench-test-ui` summary text), and `openspec/glossary.md` on archive.
+- **Code**: `src/core/constants.ts`, `src/core/contracts.ts`, `src/driver/telemetry.ts`, `src/driver/heading-hold.ts` (new pure controller), `src/driver/calibration.ts`, `src/driver/vehicle-driver.ts`, `src/session/vehicle-session.ts`, `src/lifecycle/mobile-guards.ts`, `src/bench/BenchApp.tsx`.
+- **Tests**: Co-located unit/component tests (`src/driver/heading-hold.test.ts`, `src/driver/telemetry.test.ts`, `src/driver/calibration-braking.test.ts`, `src/driver/vehicle-driver.test.ts`, `src/session/vehicle-session.test.ts`, `src/lifecycle/mobile-guards.test.ts`, `src/bench/BenchApp.test.tsx`) and `src/__integration__/driver-lifecycle.test.ts` regressions (rolling homing + reverse return + on-demand IMU + keepalive poll + 2026-12-08 floor drift replay).
+- **Hardware/protocol**: Session-only LWP `StartSpeed` / `StartPower` / `GoToAbsolutePosition` / `PortInputFormatSetup` / `PortInformationRequest(PortValue)` writes only; nothing persisted on the hub.
+- **Sequencing/dependencies**: Builds on `imu-calibration-flow` IMU heading telemetry, reconciles `mobile-cockpit-ui` (`pwa-shell` active-only tab-hidden E-STOP), and requires physical confirmation of `imuYawPolarity` on `42124`. Follow-up reconciliations needed for `autonomous-u-turn` (suspend heading hold during maneuver), `battery-curves-and-estop-guard` (`bench-test-ui` summary text), and `openspec/glossary.md` on archive.

@@ -66,7 +66,7 @@ src/
   - `LIFECYCLE_STOP_TIMEOUT_MS = 1500` (`3 * GATT_WRITE_TIMEOUT_MS`)
 - **Browser & Lifecycle Fail-Safe Contracts (`src/lifecycle/mobile-guards.ts`, `src/App.tsx`):**
   - Screen Wake Lock requests `navigator.wakeLock.request('screen')` while `document.visibilityState === 'visible'`, re-acquires on returning to `'visible'`, releases on unmount, and ignores unsupported/denied requests.
-  - `visibilitychange` (`'hidden'`) calls `session.drive.emergencyStop()` when in `READY`, `DRIVING`, or `CALIBRATING` without `disconnect()`, skipping `DISCONNECTED`, `CONNECTING`, and `EMERGENCY_STOP`.
+  - `visibilitychange` (`'hidden'`) calls `session.drive.emergencyStop()` when in `DRIVING` or `CALIBRATING` without `disconnect()`, skipping `READY`, `DISCONNECTED`, `CONNECTING`, and `EMERGENCY_STOP`.
   - `pagehide` shares one single in-flight stop operation and `LIFECYCLE_STOP_TIMEOUT_MS` deadline (reusing any in-flight `visibilitychange` stop and deduplicating repeated `pagehide` events) before calling `session.hub.disconnect()`.
   - Global banners check `navigator.bluetooth` availability (disabling Connect when absent), `LOW_BATTERY_CUTOFF_PCT` (`10`), and `driver.hasUnexpectedDisconnect()`.
 - **Session & Component Integration Contracts:**

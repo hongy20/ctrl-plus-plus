@@ -101,7 +101,11 @@ export class TelemetryStore {
     return this.imuOrientationPort ?? HUB_IMU_ORIENTATION_PORT;
   }
 
-  ingest(packet: Uint8Array, now = Date.now()): DecodedLwpMessage {
+  ingest(
+    packet: Uint8Array,
+    now = Date.now(),
+    options?: { ignoreImu?: boolean },
+  ): DecodedLwpMessage {
     const decoded = decodeLwpMessage(packet);
 
     if (decoded.messageType === 0x01 && 'property' in decoded) {
@@ -137,7 +141,11 @@ export class TelemetryStore {
         );
         return decoded;
       }
-      if (decoded.port === this.getImuOrientationPort() && decoded.int16Tuple) {
+      if (
+        !options?.ignoreImu &&
+        decoded.port === this.getImuOrientationPort() &&
+        decoded.int16Tuple
+      ) {
         const rawAxes = decoded.int16Tuple;
         const rawYawDeg = rawAxes[this.imuYawAxis];
         let nextHeading: number;
@@ -257,6 +265,12 @@ export class TelemetryStore {
     return copy;
   }
 
+  clearImu(): void {
+    this.imuTelemetry = null;
+    this.prevRawYawDeg = null;
+    this.unwrappedHeadingDeg = null;
+  }
+
   reset(): void {
     this.hubProperties = {};
     this.attachedIo = {};
@@ -264,9 +278,7 @@ export class TelemetryStore {
     this.temperatureDeciC = null;
     this.voltageMv = null;
     this.imuOrientationPort = null;
-    this.imuTelemetry = null;
-    this.prevRawYawDeg = null;
-    this.unwrappedHeadingDeg = null;
+    this.clearImu();
     this.ports.clear();
   }
 }

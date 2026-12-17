@@ -760,15 +760,16 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       expect(session.getState()).toBe('READY');
       expect(session.drive.isSteeringReady()).toBe(true);
 
-      // 3. Switching tab while READY also latches EMERGENCY_STOP
+      // 3. Switching tab while READY skips E-STOP and keeps BLE connected & steering calibrated
+      adapter.clearSentPackets();
       doc.setVisibility('hidden');
       await flushMicrotasks();
-      expect(session.getState()).toBe('EMERGENCY_STOP');
+      expect(session.getState()).toBe('READY');
       expect(adapter.isConnected()).toBe(true);
+      expect(adapter.sentPackets.some((p) => p[2] === 0x81 && p[5] === 0x51)).toBe(false);
 
-      // 4. Resume, drive again, then pagehide flushes stop packets before disconnecting BLE
+      // 4. Drive again, then pagehide flushes stop packets before disconnecting BLE
       doc.setVisibility('visible');
-      await session.drive.resetEmergencyStop();
       await session.drive.setSpeed(session.drive.getMaxSpeedMps() * 0.3);
       adapter.clearSentPackets();
 
@@ -795,9 +796,9 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(session.getCapabilities().canStartSpeedCalibration).toBe(false);
     await expect(session.calibration.startSpeed()).rejects.toThrow(/steering calibration/i);
 
-    // Live IMU packet establishes heading baseline
+    // Passive IMU packet while READY stays unsubscribed/ignored
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
-    expect(session.hub.getHeadingDeg()).toBe(0);
+    expect(session.hub.getHeadingDeg()).toBeNull();
 
     // Rolling mechanical homing: -36 and +44 => centerPos = 4
     const calResult = await completeRollingHoming(session, adapter, -36, 44);
@@ -805,11 +806,12 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(session.calibration.getLastSteeringCalibrationResult()).toEqual(calResult);
     expect(session.getCapabilities().canStartSpeedCalibration).toBe(true);
 
-    // Guided 1m speed calibration centers steering with STEER_MAX_POWER before driving and immediately engages heading hold
-    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    // Guided 1m speed calibration subscribes IMU, centers steering with STEER_MAX_POWER before driving, and immediately engages heading hold
     adapter.clearSentPackets();
     const speedRun = session.calibration.startSpeed();
     await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    expect(session.hub.getHeadingDeg()).toBe(0);
 
     const steerCenterIdx = adapter.sentPackets.findIndex(
       (p) =>
@@ -846,6 +848,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await speedRun;
     expect(session.drive.getHeadingHoldStatus()).toBeNull();
+    expect(session.hub.getHeadingDeg()).toBeNull();
     const finalTargets = adapter.sentPackets
       .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
       .map((p) => new DataView(p.buffer).getInt32(6, true));
@@ -858,10 +861,10 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
 
     // When Heading Hold is disabled, 1m speed cal holds center directly with zero trim writes, and Reset Cal escapes CALIBRATING
     session.drive.setHeadingHoldEnabled(false);
-    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
     adapter.clearSentPackets();
     const escapeRun = session.calibration.startSpeed();
     await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
     expect(session.getState()).toBe('CALIBRATING');
     expect(session.drive.getHeadingHoldStatus()).toBeNull();
 
@@ -1056,7 +1059,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(session.drive.isSteeringReady()).toBe(false);
   });
 
-  it('deduplicates IMU subscribe on connect and enforces steer-center, coast-stop, and brake-release across rolling homing and speed cal', async () => {
+  it('defers IMU subscribe on connect/homing and enforces steer-center, coast-stop, and brake-release across rolling homing and speed cal', async () => {
     const adapter = new MockHubAdapter('42124-cal-trace-e2e', 'Technic Hub');
     const session = new VehicleSession(adapter);
 
@@ -1068,12 +1071,10 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     adapter.emitMessage(encodeBatteryPacket(90));
     await connectPromise;
 
-    const imuSetups = adapter.sentPackets.filter(
-      (p) => p[2] === 0x41 && p[3] === 0x63 && p[4] === 0x00,
-    );
-    expect(imuSetups.length).toBe(1);
+    const imuSetups = () =>
+      adapter.sentPackets.filter((p) => p[2] === 0x41 && p[3] === 0x63 && p[4] === 0x00);
+    expect(imuSetups().length).toBe(0);
 
-    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
     adapter.clearSentPackets();
 
     const calPromise = session.calibration.runSteering();
@@ -1118,6 +1119,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
 
     const calRes = await calPromise;
     expect(calRes).toEqual({ leftLimit: -26, rightLimit: 42, centerPos: 8 });
+    expect(imuSetups().length).toBe(0);
 
     // Final release on drivePort sends StartPower(0x00, 0)
     const drivePowerPkts = adapter.sentPackets.filter(
@@ -1133,15 +1135,18 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     );
     expect(centerMovePkt?.[11]).toBe(STEER_MAX_POWER);
 
-    // 1m speed calibration centers steering with STEER_MAX_POWER and releases brake hold [127, 0]
+    // 1m speed calibration subscribes IMU on start, centers steering with STEER_MAX_POWER, releases [127, 0], and disables IMU
     adapter.clearSentPackets();
     const speedPromise = session.calibration.startSpeed();
     await flushMicrotasks();
+    expect(imuSetups().filter((p) => p[9] === 0x01).length).toBe(1);
     const speedTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
     adapter.emitMessage(encodePosPacket(0x00, -speedTargetDeg));
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await speedPromise;
+    expect(imuSetups().filter((p) => p[9] === 0x00).length).toBe(1);
+    expect(session.hub.getHeadingDeg()).toBeNull();
 
     const speedPowerPkts = adapter.sentPackets.filter(
       (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51,
@@ -1248,10 +1253,10 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     const cal = await completeRollingHoming(session, adapter, -36, 44);
     expect(cal).toEqual({ leftLimit: -36, rightLimit: 44, centerPos: 4 });
 
-    // Drive forward at 0.72 m/s immediately without manual setSteering(0) -> remembers straight intention
-    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    // Drive forward at 0.72 m/s immediately without manual setSteering(0) -> remembers straight intention & activates IMU
     adapter.clearSentPackets();
     await session.drive.setSpeed(0.72);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
 
     let driveDeg = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
     // Steer encoder holds steady at centerPos (4) across 300 ms settle while body travels forward
@@ -1307,7 +1312,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(revHoldPositions.length).toBeGreaterThanOrEqual(1);
     expect(revHoldPositions.every((pos) => pos < 4 && pos >= -36)).toBe(true);
 
-    // Full brake returns steering once to centerPos (4) and trace logs HeadingHold state transitions
+    // Full brake returns steering once to centerPos (4), unsubscribes IMU, clears heading, and logs HeadingHold state transitions
     adapter.clearSentPackets();
     const brakeDone = session.drive.brake(1.0, 0);
     await vi.advanceTimersByTimeAsync(500);
@@ -1315,6 +1320,12 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await vi.advanceTimersByTimeAsync(500);
     expect(await brakeDone).toEqual({ completed: true });
     expect(session.drive.getHeadingHoldStatus()).toBeNull();
+    expect(session.hub.getHeadingDeg()).toBeNull();
+    expect(
+      adapter.sentPackets.some(
+        (p) => p[2] === 0x41 && p[3] === HUB_IMU_ORIENTATION_PORT && p[9] === 0x00,
+      ),
+    ).toBe(true);
 
     const recenterCmds = adapter.sentPackets
       .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
@@ -1325,6 +1336,59 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(entries.some((e) => e.dir === 'state' && e.tag === 'HeadingHold' && e.detail?.includes('dir=fwd'))).toBe(true);
     expect(entries.some((e) => e.dir === 'state' && e.tag === 'HeadingHold' && e.detail?.includes('dir=rev'))).toBe(true);
     expect(entries.some((e) => e.dir === 'state' && e.tag === 'HeadingHold' && e.detail === 'disengage reason=stopped')).toBe(true);
+  });
+
+  it('keeps heading hold alive via 120 ms quiet IMU keepalive polls while driving dead straight and clears IMU on setSpeed(0)', async () => {
+    const adapter = new MockHubAdapter('hub-e2e-keepalive', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 95);
+    await completeRollingHoming(session, adapter, -36, 44);
+
+    let driveDeg = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
+    await session.drive.setSpeed(0.6);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+
+    await vi.advanceTimersByTimeAsync(150);
+    driveDeg -= 50;
+    adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    await vi.advanceTimersByTimeAsync(150);
+    driveDeg -= 50;
+    adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    expect(session.drive.getHeadingHoldStatus()?.active).toBe(true);
+
+    // Steady dead-straight travel > 400 ms (4 x 120 ms) relies solely on 120 ms keepalive polls
+    for (let cycle = 0; cycle < 4; cycle += 1) {
+      adapter.clearSentPackets();
+      await vi.advanceTimersByTimeAsync(100);
+      await flushMicrotasks();
+      expect(
+        adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === HUB_IMU_ORIENTATION_PORT),
+      ).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(20);
+      await flushMicrotasks();
+      expect(
+        adapter.sentPackets.some((p) => p[2] === 0x21 && p[3] === HUB_IMU_ORIENTATION_PORT),
+      ).toBe(true);
+
+      driveDeg -= 40;
+      adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+      await flushMicrotasks();
+      expect(session.drive.getHeadingHoldStatus()?.active).toBe(true);
+    }
+
+    adapter.clearSentPackets();
+    await session.drive.setSpeed(0);
+    await flushMicrotasks();
+    expect(
+      adapter.sentPackets.some(
+        (p) => p[2] === 0x41 && p[3] === HUB_IMU_ORIENTATION_PORT && p[9] === 0x00,
+      ),
+    ).toBe(true);
+    expect(session.drive.getHeadingHoldStatus()).toBeNull();
+    expect(session.hub.getHeadingDeg()).toBeNull();
   });
 
   it('disconnects immediately at shortened watchdog deadline when an ordinary WebBLE write hangs mid-motion', async () => {

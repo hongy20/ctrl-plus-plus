@@ -282,7 +282,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(session.debugLog.getEntries().length).toBe(countAfterDisable);
   });
 
-  it('latches EMERGENCY_STOP on tab switch (hidden) while keeping BLE connected until Resume', async () => {
+  it('skips tab-hidden E-STOP while parked in READY and latches EMERGENCY_STOP in DRIVING until Resume', async () => {
     const adapter = new MockHubAdapter('hub-bench-visibility', 'Buggy');
     const session = new VehicleSession(adapter);
     let visibility: DocumentVisibilityState = 'visible';
@@ -303,8 +303,20 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
         adapter.emitMessage(encodeBatteryPacket(85));
         await flushMicrotasks();
       });
+      expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
+
+      // Tab switch in READY keeps session READY without latching E-STOP
+      await act(async () => {
+        visibility = 'hidden';
+        document.dispatchEvent(new Event('visibilitychange'));
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
+      expect(adapter.isConnected()).toBe(true);
 
       await act(async () => {
+        visibility = 'visible';
+        document.dispatchEvent(new Event('visibilitychange'));
         findButton('Speed +30%').click();
         await flushMicrotasks();
       });
@@ -336,7 +348,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     }
   });
 
-  it('displays live IMU heading, runs rolling steering cal, adjusts 1m speed via SpeedCalRuler, and saves kCal', async () => {
+  it('displays live IMU heading while active, runs rolling steering cal, adjusts 1m speed via SpeedCalRuler, and saves kCal', async () => {
     const adapter = new MockHubAdapter('hub-bench-imu', 'Buggy');
     const session = new VehicleSession(adapter);
 
@@ -355,11 +367,12 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(findButton('Start 1m Speed Cal').disabled).toBe(true);
     expect(findButton('Save Speed Cal').disabled).toBe(true);
 
+    // Passive IMU frame in READY stays ignored
     await act(async () => {
       adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
       await flushMicrotasks();
     });
-    expect(container.textContent).toContain('Heading: 0.0°');
+    expect(container.textContent).toContain('Heading: --');
 
     // Run rolling steering homing (-36..44 => centerPos 4)
     await act(async () => {
@@ -388,24 +401,30 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       await flushMicrotasks();
     });
 
-    expect(container.textContent).toContain('Heading: 0.0°');
+    expect(container.textContent).toContain('Heading: --');
     expect(container.querySelector('[data-testid="steering-cal-summary"]')?.textContent).toBe(
       'Steering Cal: [-36°, 44°] · center 4°',
     );
     expect(findButton('Start 1m Speed Cal').disabled).toBe(false);
 
-    // Start 1m speed calibration -> wait steering center -> completes drive -> wait stop -> adjust via SpeedCalRuler -> Save
+    // Start 1m speed calibration -> subscribes IMU, renders live heading, completes drive, then clears Heading to '--'
     const speedTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
     await act(async () => {
       findButton('Start 1m Speed Cal').click();
       await flushMicrotasks();
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
       await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
       await flushMicrotasks();
+    });
+    expect(container.textContent).toContain('Heading: 0.0°');
+
+    await act(async () => {
       adapter.emitMessage(encodePosPacket(0x00, -speedTargetDeg));
       await flushMicrotasks();
       await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
       await flushMicrotasks();
     });
+    expect(container.textContent).toContain('Heading: --');
 
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('CALIBRATING');
     expect(findButton('Save Speed Cal').disabled).toBe(false);
@@ -589,11 +608,11 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       await flushMicrotasks();
     });
 
-    // Drive straight with fresh IMU and drift -> live readout shows ref, err, and corr % without shifting layout
+    // Drive straight -> activates IMU on DRIVING entry, locks heading, and shows ref/err/corr % without shifting layout
     await act(async () => {
-      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
       findButton('Speed +30%').click();
       await flushMicrotasks();
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
       adapter.emitMessage(encodePosPacket(0x00, -40));
       await vi.advanceTimersByTimeAsync(HEADING_HOLD_SETTLE_MS);
       adapter.emitMessage(encodePosPacket(0x00, -80));
