@@ -457,6 +457,7 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     // 1. Pre-drive trim updates last steering center and notifies subscribers
     const trimDeg = computeDistanceCalTargetDeg(75.1, 28 / 36, DISTANCE_CAL_TRIM_METERS);
     const targetDeg = computeDistanceCalTargetDeg(75.1, 28 / 36);
+    adapter.echoSteerGoTos();
     const runTrim = session.calibration.startDistance();
     await flushMicrotasks();
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));

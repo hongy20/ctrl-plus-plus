@@ -431,6 +431,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     // Start 1m distance calibration -> runs straight trim, updates center summary, completes drive, then clears Heading to '--'
     const trimDeg = computeDistanceCalTargetDeg(75.1, 28 / 36, DISTANCE_CAL_TRIM_METERS);
     const distanceTargetDeg = computeDistanceCalTargetDeg(75.1, 28 / 36);
+    adapter.echoSteerGoTos();
     await act(async () => {
       findButton('Start 1m Distance Cal').click();
       await flushMicrotasks();

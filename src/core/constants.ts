@@ -36,6 +36,8 @@ export const DISTANCE_CAL_TRIM_MAX_STEP_DEG = 8;
 export const DISTANCE_CAL_TRIM_MAX_OFFSET_RATIO = 0.5;
 export const DISTANCE_CAL_TRIM_SHRINK_RATIO = 0.75;
 export const DISTANCE_CAL_TRIM_MAX_STALL_RETRIES = 2;
+/** Pre-load offset below each trim candidate so steering always reaches it from the same side (gear backlash). */
+export const DISTANCE_CAL_TRIM_APPROACH_OFFSET_DEG = 10;
 
 // Control & Safety Constants
 export const BRAKE_TICK_HZ = 20;

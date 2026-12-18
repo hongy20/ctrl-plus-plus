@@ -94,6 +94,28 @@ export class MockHubAdapter implements HubAdapter {
     }
   }
 
+  /**
+   * Simulate a steering servo: answer each GotoAbsolutePosition on `steerPort` with a position
+   * notification at the target, a few microtasks after the write (once the driver is waiting on it).
+   * Replaces `sendHandler`.
+   */
+  echoSteerGoTos(steerPort = 0x01): void {
+    this.sendHandler = (packet) => {
+      if (packet[2] !== 0x81 || packet[3] !== steerPort || packet[5] !== 0x0d) {
+        return;
+      }
+      const position = new Uint8Array(8);
+      position.set([0x08, 0x00, 0x45, steerPort]);
+      position.set(packet.subarray(6, 10), 4);
+      void (async () => {
+        for (let i = 0; i < 10; i += 1) {
+          await Promise.resolve();
+        }
+        this.emitMessage(position);
+      })();
+    };
+  }
+
   clearSentPackets(): void {
     this.sentPackets = [];
     this.sentCalls = [];

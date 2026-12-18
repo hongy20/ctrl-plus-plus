@@ -22,4 +22,4 @@
 ## 5. Verification
 
 - [x] 5.1 Run `openspec validate --all --strict && npm run lint && npm test && npm run build`, confirming strict OpenSpec validation, zero lint/type errors, `>= 80%` test coverage, and clean Vite build.
-- [ ] 5.2 Verify on physical `42124` hardware bench after completing IMU steering + speed calibration: run `U-Turn Left` / `U-Turn Right` in open space (1-arc `180°` stop) and in a narrow corridor/boxed obstacle test (multi-point wall-stall reversal & trapped safeguard), confirm instant `brake()` / `E-STOP` override, and capture debug JSON traces.
+- [x] 5.2 Verify on physical `42124` hardware bench after completing IMU steering + speed calibration: run `U-Turn Left` / `U-Turn Right` in open space (1-arc `180°` stop) and in a narrow corridor/boxed obstacle test (multi-point wall-stall reversal & trapped safeguard), confirm instant `brake()` / `E-STOP` override, and capture debug JSON traces.

@@ -3,6 +3,7 @@ import {
   DISTANCE_CAL_DRIVE_SPEED,
   DISTANCE_CAL_TARGET_METERS,
   DISTANCE_CAL_TIMEOUT_MS,
+  DISTANCE_CAL_TRIM_APPROACH_OFFSET_DEG,
   DISTANCE_CAL_TRIM_DEADBAND_DEG,
   DISTANCE_CAL_TRIM_EARLY_YAW_DEG,
   DISTANCE_CAL_TRIM_GAIN,
@@ -886,6 +887,15 @@ export async function runStraightTrackingTrimFlow(
     isAborted: effectiveAbort,
   };
 
+  const steerWaitCtx: MoveSteerWaitContext = {
+    steerPort: ctx.steerPort,
+    send: ctx.send,
+    getPortTelemetry: ctx.getPortTelemetry,
+    subscribeTelemetry: ctx.subscribeTelemetry,
+    registerAbort: registerPassAbort,
+    isAborted: effectiveAbort,
+  };
+
   const stopDriveOnFailure = async () => {
     await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
     await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
@@ -1176,23 +1186,28 @@ export async function runStraightTrackingTrimFlow(
         throw preMoveAbort;
       }
 
-      await moveSteerAndWait(
-        {
-          steerPort: ctx.steerPort,
-          send: ctx.send,
-          getPortTelemetry: ctx.getPortTelemetry,
-          subscribeTelemetry: ctx.subscribeTelemetry,
-          registerAbort: registerPassAbort,
-          isAborted: effectiveAbort,
-        },
-        candidateCenter,
-        STEER_SPEED,
-        STEER_MAX_POWER,
+      // Gear backlash: the wheel angle for a setting depends on the approach side, and a 1–4°
+      // nudge may not move the wheels at all. Pre-load below the candidate, then move onto it,
+      // so every pass reaches its center from the same (lower-position) side.
+      const approachPos = Math.max(
+        ctx.limits.leftLimit + 1,
+        candidateCenter - DISTANCE_CAL_TRIM_APPROACH_OFFSET_DEG,
       );
-
-      const postSteerAbort = effectiveAbort();
-      if (postSteerAbort) {
-        throw postSteerAbort;
+      for (let approach = 0; approach < 2; approach += 1) {
+        for (const targetPos of [approachPos, candidateCenter]) {
+          await moveSteerAndWait(steerWaitCtx, targetPos, STEER_SPEED, STEER_MAX_POWER);
+          const postSteerAbort = effectiveAbort();
+          if (postSteerAbort) {
+            throw postSteerAbort;
+          }
+        }
+        const steerTel = ctx.getPortTelemetry(ctx.steerPort);
+        if (
+          steerTel === null ||
+          Math.abs(steerTel.angleDeg - candidateCenter) <= STEER_CENTER_TOLERANCE_DEG
+        ) {
+          break;
+        }
       }
 
       const startImu = isImuFresh(Date.now());

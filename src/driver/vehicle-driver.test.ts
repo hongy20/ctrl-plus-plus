@@ -1202,6 +1202,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
 
     const trimDeg = computeDistanceCalTargetDeg(75.1, 28 / 36, DISTANCE_CAL_TRIM_METERS);
     const speedStartDeg = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.echoSteerGoTos();
     const speedPromise = driver.startDistanceCalibration();
     await flushMicrotasks();
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
@@ -1251,13 +1252,16 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     const speedStartDeg2 = driver.getDriveTelemetry()?.angleDeg ?? 0;
     const speedPromise2 = driver.startDistanceCalibration();
     await flushMicrotasks();
-    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
-    adapter.emitMessage(encodePosPacket(0x00, speedStartDeg2));
-    adapter.emitMessage(encodePosPacket(0x01, 0));
-    await vi.advanceTimersByTimeAsync(120);
-    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
-    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS - 120);
-    await flushMicrotasks();
+    // Centering from 60 and the trim's pre-load/center moves settle on stall detection (the fast
+    // echoed jumps read as motion): keep IMU and drive telemetry fresh until the trim roll starts.
+    const isDriveSpeedCmd = (p: Uint8Array) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07;
+    for (let i = 0; i < 60 && !adapter.sentPackets.some(isDriveSpeedCmd); i += 1) {
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+      adapter.emitMessage(encodePosPacket(0x00, speedStartDeg2));
+      await vi.advanceTimersByTimeAsync(25);
+    }
+    expect(adapter.sentPackets.some(isDriveSpeedCmd)).toBe(true);
+    expect(getSteerTargets().slice(0, 3)).toEqual([0, -10, 0]);
     adapter.emitMessage(encodePosPacket(0x00, speedStartDeg2 - trimDeg));
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
     await vi.advanceTimersByTimeAsync(120);
@@ -1699,6 +1703,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     adapter.clearSentPackets();
 
+    adapter.echoSteerGoTos();
     const distPromise = driver.startDistanceCalibration();
     await flushMicrotasks();
     // Initial IMU arrives within 500 ms -> enters trim with HeadingHold still disengaged
@@ -1802,6 +1807,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     let driveAngle = driver.getDriveTelemetry()?.angleDeg ?? 0;
 
     adapter.clearSentPackets();
+    adapter.echoSteerGoTos();
     const failRun = driver.startDistanceCalibration();
     const failAssert = expect(failRun).rejects.toThrow(/5 passes/i);
     await flushMicrotasks();

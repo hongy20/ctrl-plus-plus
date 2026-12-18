@@ -18,7 +18,7 @@
 ## 4. Integration Regression & Full Verification
 
 - [x] 4.1 Add integration regression scenarios in `src/__integration__/driver-lifecycle.test.ts` verifying end-to-end chemistry-curve battery readout & cutoff, motor-load sag immunity during driving, switching `batteryType` live, and disconnected `canEmergencyStop === false` with safe programmatic `emergencyStop()`. Verify with `openspec validate --all --strict && npm run lint && npm test && npm run build`.
-- [ ] 4.2 Perform physical `42124` bench verification comparing curved `%`, live voltage, and raw `0x06` across `Alkaline` and `NiMH` selections and confirming `E-STOP` stays disabled before Connect.
+- [x] 4.2 Perform physical `42124` bench verification comparing curved `%`, live voltage, and raw `0x06` across `Alkaline` and `NiMH` selections and confirming `E-STOP` stays disabled before Connect.
 
 ## Workflow follow-up
 

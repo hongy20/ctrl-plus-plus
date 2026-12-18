@@ -868,6 +868,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     // Guided 1m distance calibration centers steering with STEER_MAX_POWER, runs straight trim with HH off, then engages HH for 1m drive
     const trimDeg = computeDistanceCalTargetDeg(75.1, 28 / 36, DISTANCE_CAL_TRIM_METERS);
     adapter.clearSentPackets();
+    adapter.echoSteerGoTos();
     const speedRun = session.calibration.startDistance();
     await flushMicrotasks();
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
@@ -1706,6 +1707,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     const targetDeg = computeDistanceCalTargetDeg(75.1, 28 / 36);
     adapter.clearSentPackets();
 
+    adapter.echoSteerGoTos();
     const distPromise = session.calibration.startDistance();
     await flushMicrotasks();
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
@@ -1750,6 +1752,13 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       rightLimit: 90,
       centerPos: -4,
     });
+    // Initial centering, then each trim pass pre-loads 10° below its candidate (backlash) before moving onto it
+    expect(
+      adapter.sentPackets
+        .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
+        .map((p) => new DataView(p.buffer).getInt32(6, true))
+        .slice(0, 5),
+    ).toEqual([0, -10, 0, -14, -4]);
     expect(session.calibration.getWarning()).toBeNull();
     expect(session.drive.getHeadingHoldStatus()).toEqual({
       active: true,
@@ -1789,6 +1798,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     let drivePos = 0;
 
     // 1. Obstacle shrink (0.75x) + 15 deg early veer cutoff -> returns exact travel and converges on pass 2
+    adapter.echoSteerGoTos();
     const edgeRun = session.calibration.startDistance();
     await flushMicrotasks();
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
