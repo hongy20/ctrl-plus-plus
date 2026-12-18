@@ -4,15 +4,15 @@
 
 ### Requirement: Heading hold engagement conditions
 **Reason**: Heading hold must remain off during pre-drive straight-tracking trim so candidate centers reflect mechanical straightness, and engage only for the `1.0 m` distance calibration drive.
-**Migration**: Replaced by updated `Heading hold engagement conditions` below.
+**Migration**: Replaced by `Heading hold engagement rules` below.
 
 ### Requirement: Heading hold reference capture
 **Reason**: Updated wording and scenario title from 1-meter speed calibration to 1-meter distance calibration after straight-tracking confirmation.
-**Migration**: Replaced by updated `Heading hold reference capture` below.
+**Migration**: Replaced by `Heading reference capture for driving and distance calibration` below.
 
 ### Requirement: Steering re-center on heading hold exit
 **Reason**: Updated wording and scenario title from speed calibration to distance calibration, returning steering to the confirmed session home center.
-**Migration**: Replaced by updated `Steering re-center on heading hold exit` below.
+**Migration**: Replaced by `Steering recentering on heading hold exit` below.
 
 ## ADDED Requirements
 

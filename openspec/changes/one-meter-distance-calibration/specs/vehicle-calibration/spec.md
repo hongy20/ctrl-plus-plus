@@ -8,7 +8,7 @@
 
 ### Requirement: Calibration steering positioning uses driving hold power
 **Reason**: Updated requirement wording and scenario titles from speed calibration to distance calibration, adding pre-drive straight-tracking trim steering centering.
-**Migration**: Replaced by the updated `Calibration steering positioning uses driving hold power` requirement below.
+**Migration**: Replaced by `Calibration steering moves use driving hold power` below.
 
 ### Requirement: Saving measured speed calibration
 **Reason**: Renamed to `Saving measured distance calibration` and updated terminology from speed calibration / speed correction to distance calibration / distance correction.
@@ -16,7 +16,7 @@
 
 ### Requirement: Expected calibration distance readout
 **Reason**: Updated requirement wording and scenario titles from speed calibration / speed correction to distance calibration / distance correction.
-**Migration**: Replaced by the updated `Expected calibration distance readout` requirement below.
+**Migration**: Replaced by `Expected calibration floor distance readout` below.
 
 ## ADDED Requirements
 

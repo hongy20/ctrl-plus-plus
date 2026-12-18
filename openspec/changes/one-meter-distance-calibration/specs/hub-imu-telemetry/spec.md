@@ -4,7 +4,7 @@
 
 ### Requirement: Continuous vehicle heading tracking
 **Reason**: Updated terminology from speed calibration to distance calibration across the requirement and its on-demand scenario titles.
-**Migration**: Replaced by the updated `Continuous vehicle heading tracking` requirement below.
+**Migration**: Replaced by `On-demand continuous vehicle heading tracking` below.
 
 ## ADDED Requirements
 

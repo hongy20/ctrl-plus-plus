@@ -71,7 +71,7 @@ On every profile load, the system SHALL check that the record matches the curren
 
 ### Requirement: Remembered hubs registry management
 **Reason**: Updated requirement wording and scenario titles from pending speed runs / speed correction to pending distance runs / distance correction.
-**Migration**: Replaced by the updated `Remembered hubs registry management` requirement below.
+**Migration**: Replaced by `Remembered hubs list, reset, and forget` below.
 
 ## ADDED Requirements
 

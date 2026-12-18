@@ -13,7 +13,7 @@ The session SHALL provide state-based availability flags for connect, disconnect
 
 ### Requirement: Guided calibration workflow coordination
 **Reason**: Updated session workflow coordination and scenario title from speed calibration / speed correction to distance calibration / distance correction, reflecting updated steering center summary when pre-drive trim refines center.
-**Migration**: Replaced by the updated `Guided calibration workflow coordination` requirement below.
+**Migration**: Replaced by `Guided steering and distance calibration coordination` below.
 
 ## ADDED Requirements
 

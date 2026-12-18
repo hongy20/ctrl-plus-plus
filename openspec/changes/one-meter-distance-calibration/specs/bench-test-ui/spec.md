@@ -4,7 +4,7 @@
 
 ### Requirement: Hardware bench test workspace
 **Reason**: Updated Bench UI labels and scenarios from speed calibration (`Start 1m Speed Cal`, `Save Speed Cal`, speed correction) to distance calibration (`Start 1m Distance Cal`, `Save Distance Cal`, distance correction), and reflected session steering center updates after pre-drive straight-tracking trim.
-**Migration**: Replaced by the updated `Hardware bench test workspace` requirement below.
+**Migration**: Replaced by `Hardware bench test and distance-calibration workspace` below.
 
 ## ADDED Requirements
 
