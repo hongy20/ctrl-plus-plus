@@ -21,7 +21,7 @@
 
 - [x] 5.1 Update and expand `src/__integration__/driver-lifecycle.test.ts` to cover end-to-end 1-meter distance calibration: multi-pass pre-drive straight trim convergence + exact return-to-start + confirmed session `centerPos` update + 1-meter drive + heading hold + `kCal` save, non-convergence abort without 1-meter drive, obstacle shrink and insufficient-space abort, early-veer cutoff, no-IMU `500 ms` fallback warning lifecycle, and epoch/E-STOP abort mid-trim. Verify `npx vitest run src/__integration__/driver-lifecycle.test.ts` passes.
 - [x] 5.2 Update `openspec/glossary.md` (`Session steering calibration`, `Distance correction`, `Telemetry watchdog`, `Hub profile`, `Heading hold`) and `scripts/opds/book-order.json` (`"Steering & Distance Calibration"`). Verify `openspec validate --all --strict && npm run lint && npm test && npm run build` passes with zero errors and `>= 80%` test coverage.
-- [ ] 5.3 On the physical `42124` floor bench: verify pre-drive back-and-forth trim converges `centerPos` from an offset starting trim, returns accurately to the start mark before the `1.0 m` drive, and confirm `DISTANCE_CAL_TRIM_MAX_ATTEMPTS`, `DISTANCE_CAL_TRIM_GAIN`, and `DISTANCE_CAL_TRIM_SPEED` tuning plus saved debug trace behavior.
+- [x] 5.3 On the physical `42124` floor bench: verify pre-drive back-and-forth trim converges `centerPos` from an offset starting trim, returns accurately to the start mark before the `1.0 m` drive, and confirm `DISTANCE_CAL_TRIM_MAX_ATTEMPTS`, `DISTANCE_CAL_TRIM_GAIN`, and `DISTANCE_CAL_TRIM_SPEED` tuning plus saved debug trace behavior.
 
 ## Workflow follow-up
 
