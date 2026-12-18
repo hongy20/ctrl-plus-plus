@@ -33,7 +33,7 @@ The bench workspace SHALL show temporary status, error, and safety notices in a 
 - **THEN** the reserved steering summary slot shows `Steering Cal: --`.
 
 ### Requirement: Hardware bench test and distance-calibration workspace
-The bench workspace SHALL provide Hub Connect and Disconnect controls, a Hub LED section with named color buttons, and live telemetry with heading. It SHALL provide steering calibration with a homing summary, cancel-free 1-meter distance calibration with a ruler, distance correction preview, and fallback warning notices, plus calibration reset. It SHALL also provide drive and log controls, keeping distance calibration disabled until steering finishes.
+The bench workspace SHALL provide Hub Connect and Disconnect controls, a Hub LED section with named color buttons, a battery type selector, and live battery and heading telemetry. It SHALL provide steering calibration with a homing summary, cancel-free 1-meter distance calibration with a ruler, distance correction preview, fallback warnings, and calibration reset. It SHALL provide drive and log controls, disabling E-STOP while disconnected and distance calibration until steering finishes.
 
 #### Scenario: LED controls live in their own block and are labeled by color name
 - **WHEN** the bench workspace opens.
@@ -54,3 +54,15 @@ The bench workspace SHALL provide Hub Connect and Disconnect controls, a Hub LED
 #### Scenario: Diagnostic log toggle and trace export work in the bench workspace
 - **WHEN** the operator enables diagnostic logging and clicks Copy Trace.
 - **THEN** the log view shows live session events. The workspace copies the trace to the clipboard, or shows the trace on screen if clipboard access fails.
+
+#### Scenario: Bench header displays curved percentage, voltage, and raw hub battery reading together
+- **WHEN** a connected hub using Alkaline chemistry reports `100%` raw hub battery and an idle pack voltage of `7.63 V`.
+- **THEN** the bench workspace shows the curved estimate (`50%`), pack voltage (`7.63V`), and raw hub percentage (`hub 100%`) together in the battery readout.
+
+#### Scenario: Battery type selector renders inline discharge curve and persists selection
+- **WHEN** the operator views or switches between `Alkaline` and `NiMH` in the bench workspace.
+- **THEN** an inline voltage-versus-percentage curve chart shows the selected 6-cell AA chemistry with a faint comparison curve and a live marker when voltage exists. While connected, selecting a chemistry saves it to the hub profile and updates the curved battery percentage.
+
+#### Scenario: E-STOP button is disabled before a hub connects
+- **WHEN** the bench workspace opens while disconnected before any hub connects.
+- **THEN** the E-STOP button is disabled. Once a hub connects, the E-STOP button becomes enabled.
