@@ -82,45 +82,6 @@ In Ready or Driving, setting a target speed SHALL cancel any active braking ramp
 - **WHEN** the user commands zero speed while driving or actively braking.
 - **THEN** any active braking ramp cancels, the drive motor stops, and state becomes Ready.
 
-### Requirement: Smooth progressive braking
-Braking SHALL support full stops and partial slowdowns at configurable intensity (`60%` default). It SHALL taper speed with a hard-initial ease-out curve within `800 ms` for default full stops and proportionally shorter durations down to `100 ms` for partial slowdowns. It SHALL skip duplicate steps, hold stopped wheels (`< 0.05 m/s`), clamp safely while accelerating, reject speeding up or reversing, and report interruptions.
-
-#### Scenario: Full progressive brake engages standstill hold near zero
-- **WHEN** the user triggers a full brake at `60%` intensity while driving at `1.0 m/s`.
-- **THEN** speed drops most sharply on the first steps, tapers smoothly to zero within `800 ms`, engages motor hold below `0.05 m/s`, returns to Ready, and completes normally.
-
-#### Scenario: Partial target brake slows smoothly without locking wheels
-- **WHEN** the user triggers a partial brake to `0.4 m/s` at `60%` intensity while driving at `1.0 m/s`.
-- **THEN** speed slows with larger initial steps tapering toward `0.4 m/s` in proportionally less than `800 ms`, stays in Driving without locking wheels, and completes normally.
-
-#### Scenario: Braking intensity scales ramp duration faster or slower than default
-- **WHEN** the user triggers braking at `100%` intensity versus `30%` intensity from the same speed.
-- **THEN** `100%` intensity finishes faster than the `800 ms` nominal duration, and `30%` intensity ramps over a longer duration.
-
-#### Scenario: Partial brake while accelerating clamps safely without accelerating
-- **WHEN** target speed is `1.0 m/s`, actual speed accelerates through `0.2 m/s`, and the user triggers a brake to `0.8 m/s`.
-- **THEN** the brake succeeds without rejecting, clamps target speed down to `0.2 m/s` without speeding up, and completes normally.
-
-#### Scenario: Partial brake target below standstill threshold snaps to full stop
-- **WHEN** the vehicle cruises at `0.065 m/s` and a partial brake targets `0.032 m/s` (below `0.05 m/s`).
-- **THEN** braking goes to a full stop with electrical brake hold and enters Ready instead of leaving the motor turning slowly.
-
-#### Scenario: Progressive brake avoids duplicate consecutive speed updates
-- **WHEN** consecutive braking ticks map to the same discrete motor speed step.
-- **THEN** the driver omits the redundant motor command while braking progress keeps advancing.
-
-#### Scenario: Brake rejects targets that accelerate or reverse direction
-- **WHEN** the vehicle drives forward at `1.0 m/s` and a brake target of `2.0 m/s` or `-0.5 m/s` is requested.
-- **THEN** the brake rejects without changing target speed or sending motor commands.
-
-#### Scenario: Superseded brake ramp reports incomplete
-- **WHEN** a new brake, drive speed command, or emergency stop interrupts an active partial brake before target speed.
-- **THEN** the interrupted brake reports incomplete instead of completed.
-
-#### Scenario: Braking without explicit intensity uses the 60% default
-- **WHEN** the user triggers braking while driving without specifying an intensity.
-- **THEN** progressive braking ramps along the ease-out curve using the driver's `60%` default braking intensity.
-
 ### Requirement: Telemetry watchdog during motion
 While Driving or Calibrating, the system SHALL run a `1000 ms` telemetry watchdog polling active motor feedback as needed. If no feedback arrives from the active motor for `1000 ms`, it SHALL trigger an emergency stop regardless of other sensor updates.
 
@@ -195,3 +156,38 @@ Voluntary disconnect SHALL block new motor commands, brake drive, and cut steeri
 #### Scenario: Unexpected Bluetooth drop while driving allows direct reconnect
 - **WHEN** Bluetooth drops unexpectedly while driving.
 - **THEN** active routines clear, state becomes Disconnected, unexpected disconnect flags true, and a new connection can start immediately.
+
+### Requirement: Progressive braking modes
+Braking SHALL support two modes: a full stop and a step. A step SHALL lower the target speed by `20%` of max speed in the same direction of travel. Both modes SHALL taper speed with a hard-initial ease-out curve over `800 ms`. Braking SHALL skip duplicate steps, hold stopped wheels (`< 0.05 m/s`), clamp safely while accelerating, and report interruptions.
+
+#### Scenario: Full brake engages standstill hold near zero
+- **WHEN** the user triggers a full brake while driving at `1.0 m/s`.
+- **THEN** speed drops most sharply on the first steps, tapers smoothly to zero over `800 ms`, engages motor hold below `0.05 m/s`, returns to Ready, and completes normally.
+
+#### Scenario: Brake step slows smoothly without locking wheels
+- **WHEN** max speed is `1.0 m/s` and the user triggers a brake step while cruising forward at `1.0 m/s`.
+- **THEN** speed slows with larger initial steps tapering toward `0.8 m/s` over `800 ms`, stays in Driving without locking wheels, and completes normally.
+
+#### Scenario: Brake step in reverse keeps the direction of travel
+- **WHEN** max speed is `1.0 m/s` and the user triggers a brake step while cruising in reverse at `-0.6 m/s`.
+- **THEN** speed tapers toward `-0.4 m/s` over `800 ms` without changing direction, stays in Driving, and completes normally.
+
+#### Scenario: Brake step below standstill threshold becomes a full stop
+- **WHEN** max speed is `1.0 m/s` and the user triggers a brake step while cruising at `0.22 m/s`, so the step result (`0.02 m/s`) is below `0.05 m/s`.
+- **THEN** braking goes to a full stop over `800 ms` with electrical brake hold and enters Ready instead of leaving the motor turning slowly.
+
+#### Scenario: Brake step while accelerating clamps safely without accelerating
+- **WHEN** max speed is `1.0 m/s`, target speed is `1.0 m/s`, actual speed accelerates through `0.2 m/s`, and the user triggers a brake step.
+- **THEN** the brake succeeds, clamps target speed down to `0.2 m/s` without speeding up, and completes normally.
+
+#### Scenario: Brake while stationary holds the wheels
+- **WHEN** the vehicle is below `0.05 m/s` and the user triggers a full brake or a brake step.
+- **THEN** the drive motor engages electrical brake hold, the vehicle stays in or enters Ready, and the brake completes normally.
+
+#### Scenario: Progressive brake avoids duplicate consecutive speed updates
+- **WHEN** consecutive braking ticks map to the same discrete motor speed step.
+- **THEN** the driver omits the redundant motor command while braking progress keeps advancing.
+
+#### Scenario: Superseded brake ramp reports incomplete
+- **WHEN** a new brake, drive speed command, or emergency stop interrupts an active brake step before it reaches its target speed.
+- **THEN** the interrupted brake reports incomplete instead of completed.
