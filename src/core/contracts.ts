@@ -126,6 +126,9 @@ export interface BrakeResult {
   completed: boolean;
 }
 
+/** Progressive brake mode: `full` brakes to a held stop; `step` lowers target speed by `BRAKE_TAP_STEP_RATIO` of max speed. */
+export type BrakeMode = 'full' | 'step';
+
 export interface HubAdapter {
   connect(): Promise<void>;
   disconnect(): Promise<void>;

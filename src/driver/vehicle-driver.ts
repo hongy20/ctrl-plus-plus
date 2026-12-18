@@ -29,6 +29,7 @@ import {
 } from '../core/constants.ts';
 import { DebugLogger } from '../core/debug-logger.ts';
 import {
+  type BrakeMode,
   type BrakeResult,
   type DriverState,
   type HeadingHoldDisengageReason,
@@ -656,13 +657,14 @@ export class VehicleDriver {
     }
   }
 
-  async brake(intensity?: number, targetSpeedMps = 0): Promise<BrakeResult> {
+  async brake(mode: BrakeMode = 'full'): Promise<BrakeResult> {
     this.assertCanControl('brake');
     let lastSentSpeedPct: number | null = null;
 
-    return this.brakeController.brake(intensity, targetSpeedMps, {
+    return this.brakeController.brake(mode, {
       getLiveSpeedMps: () => this.getCurrentSpeedMps(),
       getCommandedSpeedMps: () => this.commandedSpeedMps,
+      getMaxSpeedMps: () => this.getMaxSpeedMps(),
       onAccepted: () => {
         if (this.blocked) {
           this.blocked = false;

@@ -1,8 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   BRAKE_FULL_STOP_DURATION_MS,
-  BRAKE_MIN_DURATION_MS,
-  DEFAULT_BRAKE_INTENSITY,
+  BRAKE_TAP_STEP_RATIO,
   DISTANCE_CAL_DRIVE_SPEED,
   DISTANCE_CAL_IMU_WAIT_MS,
   DISTANCE_CAL_RULER_HALF_SPAN_METERS,
@@ -89,8 +88,7 @@ describe('Vehicle Catalog (src/core/catalog.ts)', () => {
 
   it('exports canonical driver brake default, IMU, rolling homing, heading-hold, and distance calibration constants', () => {
     expect(BRAKE_FULL_STOP_DURATION_MS).toBe(800);
-    expect(BRAKE_MIN_DURATION_MS).toBe(100);
-    expect(DEFAULT_BRAKE_INTENSITY).toBe(0.6);
+    expect(BRAKE_TAP_STEP_RATIO).toBe(0.2);
     expect(STEER_STALL_SETTLE_MS).toBe(250);
     expect(STEER_STALL_MOTION_MIN_DEG).toBe(2);
     expect(STEER_STALL_MAX_WAIT_MS).toBe(1500);

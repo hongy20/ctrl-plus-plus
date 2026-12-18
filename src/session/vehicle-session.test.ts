@@ -304,8 +304,13 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     // Cleared on accepted brake
     await triggerStall();
     expect(session.drive.isBlocked()).toBe(true);
-    await session.drive.brake(undefined, 0);
+    await session.drive.brake('full');
     expect(session.drive.isBlocked()).toBe(false);
+    expect(
+      session.debugLog
+        .getEntries()
+        .some((e) => e.dir === 'cmd' && e.tag === 'drive.brake' && e.detail === 'full'),
+    ).toBe(true);
 
     // Cleared on E-STOP
     await triggerStall();

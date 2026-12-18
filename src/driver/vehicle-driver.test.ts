@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  BRAKE_FULL_STOP_DURATION_MS,
   BRAKE_TICK_HZ,
   DISTANCE_CAL_DRIVE_SPEED,
   DISTANCE_CAL_IMU_WAIT_MS,
@@ -27,6 +28,7 @@ import {
   STEER_STALL_SETTLE_MS,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
+import type { BrakeMode } from '../core/contracts.ts';
 import { DebugLogger } from '../core/debug-logger.ts';
 import {
   forgetHub,
@@ -408,7 +410,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     adapter.emitMessage(encodePosPacket(0x00, -115));
     adapter.clearSentPackets();
 
-    const brakePromise = driver.brake(1.0, 0.2);
+    const brakePromise = driver.brake('step');
     await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 10);
     adapter.emitMessage(encodePosPacket(0x00, -150));
     await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 10);
@@ -618,7 +620,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     const driver = new VehicleDriver(adapter);
     await connectDriver(driver, adapter, 85);
 
-    await driver.setSpeed(0.25);
+    await driver.setSpeed(0.45); // step target 0.45 − 0.2 × max ≈ 0.2 m/s stays partial
     let angle = 0;
     for (let i = 0; i < 12; i += 1) {
       await vi.advanceTimersByTimeAsync(50);
@@ -629,10 +631,10 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(startSpeed).toBeGreaterThan(0.14);
 
     adapter.clearSentPackets();
-    // Low intensity (0.01) scales ease-out ramp duration across >20 ticks with only ~2-3 integer % steps
-    const targetMps = startSpeed - 0.008;
-    const brakePromise = driver.brake(0.01, targetMps);
-    for (let tick = 0; tick < 30; tick += 1) {
+    // 800 ms ease-out step ramp: tail ticks map to the same integer % step and must be skipped
+    const brakePromise = driver.brake('step');
+    const rampTicks = BRAKE_FULL_STOP_DURATION_MS / (1000 / BRAKE_TICK_HZ);
+    for (let tick = 0; tick < rampTicks + 4; tick += 1) {
       await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
       if (tick % 8 === 7) {
         angle -= 24;
@@ -647,7 +649,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     );
     const sentSpeeds = brakeSpeedPkts.map((p) => new DataView(p.buffer).getInt8(6));
     expect(sentSpeeds.length).toBeGreaterThanOrEqual(2);
-    expect(sentSpeeds.length).toBeLessThan(10);
+    expect(sentSpeeds.length).toBeLessThan(rampTicks);
     for (let i = 1; i < sentSpeeds.length; i += 1) {
       expect(sentSpeeds[i]).not.toBe(sentSpeeds[i - 1]);
     }
@@ -795,7 +797,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await connectDriver(driver, adapter, 85);
 
     expect(driver.isBlocked()).toBe(false);
-    await driver.setSpeed(0.25);
+    await driver.setSpeed(0.45); // step target ≈ 0.2 m/s stays partial
 
     // Cruise well past grace period (2000 ms) so live speed > 0.15 m/s
     let angle = 0;
@@ -806,8 +808,8 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     }
     expect(driver.getCurrentSpeedMps()).toBeGreaterThan(0.15);
 
-    // Start low-intensity partial brake ramp (active for ~2.5s) while drive hits an obstacle
-    const partialBrake = driver.brake(0.05, 0.06);
+    // Start an 800 ms brake step ramp while drive hits an obstacle
+    const partialBrake = driver.brake('step');
     await vi.advanceTimersByTimeAsync(50);
 
     // Stationary/zero-delta encoder frames snap speed to 0 and sustain < 0.03 m/s for >= DRIVE_STALL_WINDOW_MS
@@ -841,13 +843,14 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
       logger.getEntries().some((e) => e.dir === 'state' && e.tag === 'drive:stall'),
     ).toBe(true);
 
-    // Rejected brake() while stationary must NOT clear blocked flag
-    await expect(driver.brake(undefined, 0.2)).rejects.toThrow(/stationary/i);
+    // Rejected brake() with an unknown mode must NOT clear blocked flag
+    await expect(driver.brake('partial' as BrakeMode)).rejects.toThrow(/mode/i);
     expect(driver.isBlocked()).toBe(true);
 
-    // Accepted full brake() clears blocked flag
-    await expect(driver.brake(undefined, 0)).resolves.toEqual({ completed: true });
+    // Accepted brake step while stationary holds the wheels and clears blocked flag
+    await expect(driver.brake('step')).resolves.toEqual({ completed: true });
     expect(driver.isBlocked()).toBe(false);
+    expect(driver.getState()).toBe('READY');
   });
 
   it('clears blocked flag on setSpeed, emergencyStop, and disconnect, and polls stalled dead-lock at 200ms with 30ms RTT', async () => {
@@ -1373,7 +1376,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     // 4. Brake to stop returns steering once to centerPos (0)
     await engageAndDrift();
     adapter.clearSentPackets();
-    const brakeDone = driver.brake(1.0, 0);
+    const brakeDone = driver.brake('full');
     await vi.advanceTimersByTimeAsync(500);
     adapter.emitMessage(encodePosPacket(0x00, driveAngle));
     await vi.advanceTimersByTimeAsync(500);
