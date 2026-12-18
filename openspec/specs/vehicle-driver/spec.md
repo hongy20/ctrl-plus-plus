@@ -29,7 +29,7 @@ On connect, the system SHALL query hub identity and status, load the hub profile
 - **THEN** the connection closes and the vehicle returns to Disconnected.
 
 ### Requirement: Full-range calibrated steering control
-In Ready or Driving, steering SHALL reject unless calibrated in the current session. When calibrated, it SHALL map normalized input across `100%` of the calibrated span and steer right or left correctly regardless of wiring.
+In Ready or Driving, steering SHALL reject unless calibrated in the current session. When calibrated, it SHALL map normalized input across `100%` of the calibrated span and steer right or left correctly regardless of wiring. After a manual turn or post-stop recentering finishes, the system SHALL release active position hold to silent passive braking once steering settles or stalls for `250 ms` (ignoring `±1°` chatter) or reaches a `1500 ms` fallback timeout, unless superseded or stopped first.
 
 #### Scenario: Uncalibrated steering rejects manual steering
 - **WHEN** the user commands steering before any steering calibration exists.
@@ -47,6 +47,30 @@ In Ready or Driving, steering SHALL reject unless calibrated in the current sess
 - **WHEN** steering wiring is reversed, homing detects stops at `90` (left) and `-110` (right), and full right (`+1.0`) is commanded.
 - **THEN** the system applies bounds `[-110, 90]` centered at `-10` for the session and commands `-110` (physical right).
 
+#### Scenario: Stationary full-lock steering releases active motor hold after stall or settle
+- **WHEN** the vehicle is in Ready, the user commands full left steering against tire scrub, and the steering angle stays within `1°` chatter for `250 ms`.
+- **THEN** the system sends a silent passive-brake release to the steering motor so the motor stops humming against the stop.
+
+#### Scenario: Manual steering while driving releases active motor hold after stall or settle
+- **WHEN** the vehicle drives manually outside heading hold, the user commands a turn, and steering motion settles within `1°` for `250 ms`.
+- **THEN** the system sends a silent passive-brake release to the steering motor while driving continues normally.
+
+#### Scenario: Already-stalled steering with no new movement releases after the settle window
+- **WHEN** the user repeats a steering command at an already-stalled angle and no new steering encoder updates arrive for `250 ms`.
+- **THEN** the system still triggers the silent passive-brake release after the `250 ms` settle window.
+
+#### Scenario: Slow steering travel extends settle detection up to the fallback timeout
+- **WHEN** the steering wheel keeps turning by at least `2°` steps past `250 ms` until `1500 ms` elapses.
+- **THEN** each `2°` movement resets the `250 ms` quiet window, and the `1500 ms` fallback timeout triggers the silent passive-brake release.
+
+#### Scenario: Newer steering or safety events cancel pending stall-settle release
+- **WHEN** a newer steering command, heading hold engagement, calibration run, emergency stop, or disconnect occurs during the `250 ms` settle window.
+- **THEN** the pending stall-settle release cancels immediately without sending a stale release command.
+
+#### Scenario: Post-stop heading-hold recentering releases active motor hold after settling
+- **WHEN** driving with active heading hold stops cleanly, triggering a steering recenter command, and steering settles for `250 ms`.
+- **THEN** the system sends a silent passive-brake release after the recenter move settles.
+
 ### Requirement: Driving speed control
 In Ready or Driving, setting a target speed SHALL cancel any active braking ramp. It SHALL scale speed with motor direction, enter Driving for non-zero speeds, and stop to Ready for zero speed.
 
@@ -59,15 +83,19 @@ In Ready or Driving, setting a target speed SHALL cancel any active braking ramp
 - **THEN** any active braking ramp cancels, the drive motor stops, and state becomes Ready.
 
 ### Requirement: Smooth progressive braking
-Braking SHALL support full stops and partial slowdowns at configurable intensity (`60%` default). It SHALL ramp smoothly, skip duplicate steps, hold stopped wheels (`< 0.05 m/s`), clamp safely while accelerating, reject speeding up or reversing, and report interruptions.
+Braking SHALL support full stops and partial slowdowns at configurable intensity (`60%` default). It SHALL taper speed with a hard-initial ease-out curve within `800 ms` for default full stops and proportionally shorter durations down to `100 ms` for partial slowdowns. It SHALL skip duplicate steps, hold stopped wheels (`< 0.05 m/s`), clamp safely while accelerating, reject speeding up or reversing, and report interruptions.
 
 #### Scenario: Full progressive brake engages standstill hold near zero
-- **WHEN** the user triggers a full brake while driving at `1.0 m/s`.
-- **THEN** speed ramps down smoothly, engages motor hold below `0.05 m/s`, returns to Ready, and completes normally.
+- **WHEN** the user triggers a full brake at `60%` intensity while driving at `1.0 m/s`.
+- **THEN** speed drops most sharply on the first steps, tapers smoothly to zero within `800 ms`, engages motor hold below `0.05 m/s`, returns to Ready, and completes normally.
 
 #### Scenario: Partial target brake slows smoothly without locking wheels
 - **WHEN** the user triggers a partial brake to `0.4 m/s` at `60%` intensity while driving at `1.0 m/s`.
-- **THEN** speed ramps down to `0.4 m/s`, stays in Driving without locking wheels, and completes normally.
+- **THEN** speed slows with larger initial steps tapering toward `0.4 m/s` in proportionally less than `800 ms`, stays in Driving without locking wheels, and completes normally.
+
+#### Scenario: Braking intensity scales ramp duration faster or slower than default
+- **WHEN** the user triggers braking at `100%` intensity versus `30%` intensity from the same speed.
+- **THEN** `100%` intensity finishes faster than the `800 ms` nominal duration, and `30%` intensity ramps over a longer duration.
 
 #### Scenario: Partial brake while accelerating clamps safely without accelerating
 - **WHEN** target speed is `1.0 m/s`, actual speed accelerates through `0.2 m/s`, and the user triggers a brake to `0.8 m/s`.
@@ -91,7 +119,7 @@ Braking SHALL support full stops and partial slowdowns at configurable intensity
 
 #### Scenario: Braking without explicit intensity uses the 60% default
 - **WHEN** the user triggers braking while driving without specifying an intensity.
-- **THEN** progressive braking ramps smoothly using the driver's `60%` default braking intensity.
+- **THEN** progressive braking ramps along the ease-out curve using the driver's `60%` default braking intensity.
 
 ### Requirement: Telemetry watchdog during motion
 While Driving or Calibrating, the system SHALL run a `1000 ms` telemetry watchdog polling active motor feedback as needed. If no feedback arrives from the active motor for `1000 ms`, it SHALL trigger an emergency stop regardless of other sensor updates.

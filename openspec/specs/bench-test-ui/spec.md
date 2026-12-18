@@ -7,7 +7,7 @@ Provides a minimal hardware bench workspace to test hub connection, calibration,
 ## Requirements
 
 ### Requirement: Hardware bench test workspace
-The bench workspace SHALL provide Hub Connect and Disconnect controls, a Hub LED section with named color buttons, and live telemetry with heading. It SHALL provide steering calibration with a trim summary, cancel-free 1-meter speed calibration with a ruler and correction preview, and calibration reset. It SHALL also provide drive and log controls, keeping speed calibration disabled until steering finishes.
+The bench workspace SHALL provide Hub Connect and Disconnect controls, a Hub LED section with named color buttons, and live telemetry with heading. It SHALL provide steering calibration with a homing summary, cancel-free 1-meter speed calibration with a ruler and correction preview, and calibration reset. It SHALL also provide drive and log controls, keeping speed calibration disabled until steering finishes.
 
 #### Scenario: LED controls live in their own block and are labeled by color name
 - **WHEN** the bench workspace opens.
@@ -15,7 +15,7 @@ The bench workspace SHALL provide Hub Connect and Disconnect controls, a Hub LED
 
 #### Scenario: Speed calibration stays disabled until session steering calibration completes
 - **WHEN** a hub connects with uncalibrated steering for the current session and the operator completes Steering Cal.
-- **THEN** Start 1m Speed Cal stays disabled until Steering Cal finishes. Speed calibration then becomes enabled, and the trim summary shows the calibration result.
+- **THEN** Start 1m Speed Cal stays disabled until Steering Cal finishes. Speed calibration then becomes enabled, and the homing summary shows the calibrated limits and center.
 
 #### Scenario: Speed calibration adjusts distance via ruler and saves speed correction
 - **WHEN** the operator starts 1-meter speed calibration, adjusts the ruler from 1.00 m to the measured distance, and clicks Save Speed Cal.
