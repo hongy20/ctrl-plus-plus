@@ -217,6 +217,18 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('DRIVING');
 
+    // Brake Step (-20%) and Full Brake call session.drive.brake with their mode
+    expect(container.textContent).not.toContain('Partial Brake');
+    const brakeSpy = vi.spyOn(session.drive, 'brake').mockResolvedValue({ completed: true });
+    await act(async () => {
+      findButton('Brake Step (-20%)').click();
+      await flushMicrotasks();
+      findButton('Full Brake').click();
+      await flushMicrotasks();
+    });
+    expect(brakeSpy.mock.calls).toEqual([['step'], ['full']]);
+    brakeSpy.mockRestore();
+
     await act(async () => {
       findButton('E-STOP').click();
       await flushMicrotasks();

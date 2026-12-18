@@ -40,8 +40,6 @@ export const DISTANCE_CAL_TRIM_MAX_STALL_RETRIES = 2;
 // Control & Safety Constants
 export const BRAKE_TICK_HZ = 20;
 export const BRAKE_FULL_STOP_DURATION_MS = 800;
-export const BRAKE_MIN_DURATION_MS = 100;
-export const DEFAULT_BRAKE_INTENSITY = 0.6;
 export const HOLD_BRAKE_SPEED_MPS = 0.05;
 export const SPEED_ZERO_DEADBAND_MPS = 0.01;
 export const WATCHDOG_TIMEOUT_MS = 1000;

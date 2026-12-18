@@ -1,57 +1,39 @@
 import {
   BRAKE_FULL_STOP_DURATION_MS,
-  BRAKE_MIN_DURATION_MS,
+  BRAKE_TAP_STEP_RATIO,
   BRAKE_TICK_HZ,
-  DEFAULT_BRAKE_INTENSITY,
   HOLD_BRAKE_SPEED_MPS,
 } from '../core/constants.ts';
-import type { BrakeResult } from '../core/contracts.ts';
+import type { BrakeMode, BrakeResult } from '../core/contracts.ts';
 
 export interface BrakeContext {
   getLiveSpeedMps: () => number;
   getCommandedSpeedMps: () => number;
+  getMaxSpeedMps: () => number;
   sendDriveSpeed: (targetMps: number) => Promise<void>;
   sendBrakeHold: () => Promise<void>;
   onAccepted?: () => void;
   onStopped: () => void;
 }
 
-/** Smooth progressive braking ramp supporting both full stops and partial slowdowns. */
+/** Smooth progressive braking ramp: a full stop or a `BRAKE_TAP_STEP_RATIO` of max speed step. */
 export class BrakeController {
   private activeToken = 0;
   private activeTimer: ReturnType<typeof setInterval> | null = null;
   private activeResolve: ((result: BrakeResult) => void) | null = null;
 
-  async brake(
-    intensity: number | undefined,
-    targetSpeedMps = 0,
-    ctx: BrakeContext,
-  ): Promise<BrakeResult> {
-    if (typeof targetSpeedMps !== 'number' || !Number.isFinite(targetSpeedMps)) {
-      throw new Error('Brake targetSpeedMps must be a finite number.');
-    }
-    if (intensity !== undefined && (typeof intensity !== 'number' || !Number.isFinite(intensity))) {
-      throw new Error('Brake intensity must be a finite number.');
+  async brake(mode: BrakeMode, ctx: BrakeContext): Promise<BrakeResult> {
+    if (mode !== 'full' && mode !== 'step') {
+      throw new Error(`Unknown brake mode: ${String(mode)}.`);
     }
 
-    const effectiveIntensity = Math.min(1.0, Math.max(0.01, intensity ?? DEFAULT_BRAKE_INTENSITY));
     const liveSpeedMps = ctx.getLiveSpeedMps();
     const commandedSpeedMps = ctx.getCommandedSpeedMps();
-    const maxActiveMag = Math.max(Math.abs(liveSpeedMps), Math.abs(commandedSpeedMps));
-    const refSpeed =
-      Math.abs(liveSpeedMps) >= Math.abs(commandedSpeedMps) ? liveSpeedMps : commandedSpeedMps;
-
-    if (targetSpeedMps !== 0) {
-      if (maxActiveMag < HOLD_BRAKE_SPEED_MPS) {
-        throw new Error('Cannot apply non-zero partial brake target while stationary.');
-      }
-      if (Math.sign(targetSpeedMps) !== Math.sign(refSpeed)) {
-        throw new Error('Brake targetSpeedMps cannot oppose the current direction of travel.');
-      }
-      if (Math.abs(targetSpeedMps) > maxActiveMag + 1e-9) {
-        throw new Error('Brake targetSpeedMps cannot exceed active vehicle speed.');
-      }
-    }
+    // Step from the target speed (the latest intent), not live speed, which lags behind it.
+    const stepTargetMag =
+      mode === 'step'
+        ? Math.max(0, Math.abs(commandedSpeedMps) - BRAKE_TAP_STEP_RATIO * ctx.getMaxSpeedMps())
+        : 0;
 
     ctx.onAccepted?.();
 
@@ -59,8 +41,8 @@ export class BrakeController {
     this.cancel();
 
     const token = ++this.activeToken;
-    const isFullStopTarget = Math.abs(targetSpeedMps) < HOLD_BRAKE_SPEED_MPS;
-    const effectiveTargetMag = isFullStopTarget ? 0 : Math.abs(targetSpeedMps);
+    const isFullStopTarget = stepTargetMag < HOLD_BRAKE_SPEED_MPS;
+    const effectiveTargetMag = isFullStopTarget ? 0 : stepTargetMag;
 
     if (
       (isFullStopTarget && Math.abs(liveSpeedMps) < HOLD_BRAKE_SPEED_MPS) ||
@@ -85,12 +67,7 @@ export class BrakeController {
       const directionSign = Math.sign(liveSpeedMps);
       const startMag = Math.abs(liveSpeedMps);
       const targetMag = effectiveTargetMag;
-      const dropRatio = (startMag - targetMag) / startMag;
-      const intensityScale = DEFAULT_BRAKE_INTENSITY / effectiveIntensity;
-      const durationMs = Math.max(
-        BRAKE_MIN_DURATION_MS,
-        BRAKE_FULL_STOP_DURATION_MS * dropRatio * intensityScale,
-      );
+      const durationMs = BRAKE_FULL_STOP_DURATION_MS;
       const startAt = Date.now();
       let stepCount = 0;
       let stepping = false;

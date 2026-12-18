@@ -350,19 +350,15 @@ export function BenchApp({ session }: BenchAppProps) {
           <button
             type="button"
             disabled={!caps.canBrake}
-            onClick={() =>
-              void runAction('Partial Brake', () =>
-                session.drive.brake(undefined, speedMps * 0.5),
-              )
-            }
+            onClick={() => void runAction('Brake Step', () => session.drive.brake('step'))}
             className="rounded bg-amber-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
           >
-            Partial Brake (50%)
+            Brake Step (-20%)
           </button>
           <button
             type="button"
             disabled={!caps.canBrake}
-            onClick={() => void runAction('Full Brake', () => session.drive.brake(undefined, 0))}
+            onClick={() => void runAction('Full Brake', () => session.drive.brake('full'))}
             className="rounded bg-amber-700 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
           >
             Full Brake

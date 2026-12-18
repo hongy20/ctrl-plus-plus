@@ -1,6 +1,7 @@
 import { GATT_WRITE_TIMEOUT_MS, LOW_BATTERY_CUTOFF_PCT } from '../core/constants.ts';
 import {
   HUB_LED_COLORS,
+  type BrakeMode,
   type BrakeResult,
   type DriverState,
   type HeadingHoldStatus,
@@ -167,7 +168,7 @@ export class VehicleSession {
   public readonly drive: {
     setSpeed: (targetMps: number) => Promise<void>;
     setSteering: (angleNorm: number) => Promise<void>;
-    brake: (intensity?: number, targetSpeedMps?: number) => Promise<BrakeResult>;
+    brake: (mode?: BrakeMode) => Promise<BrakeResult>;
     emergencyStop: () => Promise<void>;
     resetEmergencyStop: () => Promise<void>;
     setHeadingHoldEnabled: (enabled: boolean) => void;
@@ -264,12 +265,8 @@ export class VehicleSession {
           () => this.driver.setSteering(angleNorm),
           String(angleNorm),
         ),
-      brake: (intensity, targetSpeedMps) =>
-        this.runLogged(
-          'drive.brake',
-          () => this.driver.brake(intensity, targetSpeedMps),
-          `${intensity ?? 'default'} -> ${targetSpeedMps ?? 0}`,
-        ),
+      brake: (mode = 'full') =>
+        this.runLogged('drive.brake', () => this.driver.brake(mode), mode),
       emergencyStop: () =>
         this.runLogged('drive.emergencyStop', () => this.driver.emergencyStop()),
       resetEmergencyStop: () =>

@@ -210,7 +210,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(steerResult).toEqual({ leftLimit: -100, rightLimit: 100, centerPos: 0 });
     expect(session.hub.getProfile()?.calibration).toEqual({ kCal: 1.0 });
 
-    // Drive & steer, then partial brake, then full brake
+    // Drive & steer, then brake step, then full brake
     await session.drive.setSpeed(1.0);
     await session.drive.setSteering(0.5);
     expect(session.getState()).toBe('DRIVING');
@@ -220,12 +220,12 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     adapter.emitMessage(encodePosPacket(0x00, -115));
     expect(session.drive.getCurrentSpeedMps()).toBeGreaterThan(0.2);
 
-    const partialBrake = session.drive.brake(1.0, 0.2);
-    await vi.advanceTimersByTimeAsync((1000 / BRAKE_TICK_HZ) * 6);
+    const partialBrake = session.drive.brake('step');
+    await vi.advanceTimersByTimeAsync(BRAKE_FULL_STOP_DURATION_MS);
     expect(await partialBrake).toEqual({ completed: true });
     expect(session.getState()).toBe('DRIVING');
 
-    const fullBrake = session.drive.brake(1.0, 0);
+    const fullBrake = session.drive.brake('full');
     await vi.advanceTimersByTimeAsync(500);
     adapter.emitMessage(encodePosPacket(0x00, -120));
     await vi.advanceTimersByTimeAsync(500);
@@ -453,7 +453,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
 
     // 4. Full brake should ramp with multiple StartSpeed(useProfile=0) steps before StartPower(127)
     adapter.clearSentPackets();
-    const brakePromise = session.drive.brake(0.6, 0);
+    const brakePromise = session.drive.brake('full');
     for (let tick = 0; tick < 30; tick += 1) {
       await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
       if (session.getState() === 'READY') {
@@ -663,7 +663,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(steerCmds[1][12]).toBe(127);
   });
 
-  it('smoothly steps 42124 partial braking without command cliffs, duplicate speeds, or low-speed crawl stall', async () => {
+  it('smoothly steps 42124 brake steps by 20% of max speed without command cliffs or duplicate speeds, then snaps to a held stop', async () => {
     const adapter = new MockHubAdapter('42124-smooth-brake', 'Technic Hub');
     const session = new VehicleSession(adapter);
     await connectWithBattery(session, adapter, 100);
@@ -681,11 +681,11 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await feedSteadyDrive(34);
     expect(session.drive.getCurrentSpeedMps()).toBeCloseTo(-0.637, 2);
 
-    const runPartialBrakeStep = async (expectedRemainingTicks: number) => {
+    const rampTicks = BRAKE_FULL_STOP_DURATION_MS / (1000 / BRAKE_TICK_HZ);
+    const runPartialBrakeStep = async () => {
       adapter.clearSentPackets();
-      const target = session.drive.getCurrentSpeedMps() * 0.5;
-      const promise = session.drive.brake(undefined, target);
-      for (let tick = 0; tick < expectedRemainingTicks; tick += 1) {
+      const promise = session.drive.brake('step');
+      for (let tick = 0; tick < rampTicks; tick += 1) {
         await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
       }
       expect(await promise).toEqual({ completed: true });
@@ -698,32 +698,69 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       return { speedCmds, hasHold: adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127) };
     };
 
-    // 2. Partial Brake #1 (~-0.637 -> ~-0.318 m/s): cubic ease-out hard initial drop (42%) tapering to 25% in <= 8 ticks (400 ms)
-    const step1 = await runPartialBrakeStep(8);
+    // 2. Brake Step #1 (~-0.637 -> ~-0.379 m/s, 50% -> 30%): cubic ease-out hard initial drop tapering to 30% over 800 ms
+    const step1 = await runPartialBrakeStep();
     expect(step1.hasHold).toBe(false);
-    expect(step1.speedCmds[0]).toBeLessThan(46);
-    expect(step1.speedCmds[0]).toBeGreaterThanOrEqual(38);
-    expect(step1.speedCmds[step1.speedCmds.length - 1]).toBe(25);
+    expect(step1.speedCmds[0]).toBeLessThan(50);
+    expect(step1.speedCmds[0]).toBeGreaterThan(30);
+    expect(step1.speedCmds[step1.speedCmds.length - 1]).toBe(30);
+    expect(step1.speedCmds.length).toBeLessThan(rampTicks);
     expect(50 - step1.speedCmds[0]).toBeGreaterThan(
       step1.speedCmds[step1.speedCmds.length - 2] - step1.speedCmds[step1.speedCmds.length - 1],
     );
     expect(session.getState()).toBe('DRIVING');
 
-    // 3. Partial Brake #2 (~-0.112 -> ~-0.056 m/s >= HOLD_BRAKE_SPEED_MPS): ends cleanly ~4% within 8 ticks
-    await feedSteadyDrive(6);
-    const step2 = await runPartialBrakeStep(8);
+    // 3. Brake Step #2 (~-0.379 -> ~-0.126 m/s >= HOLD_BRAKE_SPEED_MPS): ends cleanly at 10% without hold
+    await feedSteadyDrive(20);
+    const step2 = await runPartialBrakeStep();
     expect(step2.hasHold).toBe(false);
-    expect(step2.speedCmds[step2.speedCmds.length - 1]).toBeGreaterThanOrEqual(4);
+    expect(step2.speedCmds[step2.speedCmds.length - 1]).toBe(10);
     expect(session.getState()).toBe('DRIVING');
 
-    // 4. Partial Brake #3 (~-0.056 -> ~-0.028 m/s < HOLD_BRAKE_SPEED_MPS): snaps to electrical brake 127 + READY
-    await feedSteadyDrive(3);
+    // 4. Brake Step #3 (~-0.13 m/s - 20% of max < HOLD_BRAKE_SPEED_MPS): snaps to an eased full stop + brake 127 + READY
+    await feedSteadyDrive(7);
     const currentBeforeFinal = session.drive.getCurrentSpeedMps();
-    expect(Math.abs(currentBeforeFinal * 0.5)).toBeLessThan(HOLD_BRAKE_SPEED_MPS);
-    const step3 = await runPartialBrakeStep(3);
+    expect(Math.abs(currentBeforeFinal) - session.drive.getMaxSpeedMps() * 0.2).toBeLessThan(
+      HOLD_BRAKE_SPEED_MPS,
+    );
+    const step3 = await runPartialBrakeStep();
     expect(step3.hasHold).toBe(true);
-    expect(step3.speedCmds).toEqual([]);
+    expect(step3.speedCmds.length).toBeGreaterThanOrEqual(1);
     expect(session.getState()).toBe('READY');
+  });
+
+  it('regression: snaps a 42124 brake step that would end below 0.05 m/s to an eased, held full stop in READY', async () => {
+    const adapter = new MockHubAdapter('42124-step-snap', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 100);
+
+    // Cruise at ~0.22 m/s: one 20%-of-max step (~0.253 m/s) would end below HOLD_BRAKE_SPEED_MPS
+    await session.drive.setSpeed(0.22);
+    let driveAngle = 0;
+    for (let i = 0; i < 14; i += 1) {
+      await vi.advanceTimersByTimeAsync(45);
+      driveAngle -= 12;
+      adapter.emitMessage(encodePosPacket(0x00, driveAngle));
+    }
+    expect(session.getState()).toBe('DRIVING');
+
+    adapter.clearSentPackets();
+    const step = session.drive.brake('step');
+    for (let tick = 0; tick < BRAKE_FULL_STOP_DURATION_MS / (1000 / BRAKE_TICK_HZ); tick += 1) {
+      await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
+    }
+    expect(await step).toEqual({ completed: true });
+    expect(session.getState()).toBe('READY');
+
+    const startSpeedIndices = adapter.sentPackets
+      .map((p, idx) => (p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07 ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const brakeHoldIndex = adapter.sentPackets.findIndex(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127,
+    );
+    // Eased ramp first (not an instant hold), then electrical brake hold instead of a slow crawl
+    expect(startSpeedIndices.length).toBeGreaterThanOrEqual(1);
+    expect(brakeHoldIndex).toBeGreaterThan(startSpeedIndices[startSpeedIndices.length - 1]);
   });
 
   it('latches EMERGENCY_STOP on hidden while preserving BLE & steering cal, then disconnects on pagehide', async () => {
@@ -1360,7 +1397,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
 
     // Full brake returns steering once to centerPos (4), unsubscribes IMU, clears heading, and logs HeadingHold state transitions
     adapter.clearSentPackets();
-    const brakeDone = session.drive.brake(1.0, 0);
+    const brakeDone = session.drive.brake('full');
     await vi.advanceTimersByTimeAsync(500);
     adapter.emitMessage(encodePosPacket(0x00, driveDeg));
     await vi.advanceTimersByTimeAsync(500);
@@ -1525,7 +1562,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(writeCalls).toBe(writesAtDisconnect);
   });
 
-  it('completes 42124 full brake within 800 ms using cubic ease-out and scales partial brake shorter', async () => {
+  it('completes 42124 full brake and brake step over the same 800 ms cubic ease-out ramp', async () => {
     const adapter = new MockHubAdapter('42124-ease-out-brake', 'Technic Hub');
     const session = new VehicleSession(adapter);
     await connectWithBattery(session, adapter, 95);
@@ -1541,9 +1578,9 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     const startSpeedMps = session.drive.getCurrentSpeedMps();
     expect(startSpeedMps).toBeGreaterThan(0.8);
 
-    // Full brake at default 60% intensity finishes within 800 ms with larger initial speed drop than tail drop
+    // Full brake finishes within 800 ms with larger initial speed drop than tail drop
     adapter.clearSentPackets();
-    const fullBrake = session.drive.brake(undefined, 0);
+    const fullBrake = session.drive.brake('full');
     let elapsedMs = 0;
     while (elapsedMs < BRAKE_FULL_STOP_DURATION_MS && session.getState() === 'DRIVING') {
       await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
@@ -1562,17 +1599,22 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       adapter.sentPackets.some((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127),
     ).toBe(true);
 
-    // Partial brake (50% drop) completes in half the duration (<= 400 ms) without engaging brake hold
+    // Brake step uses the same fixed 800 ms ramp (not a shorter proportional one) without engaging brake hold
     await session.drive.setSpeed(session.drive.getMaxSpeedMps());
     for (let i = 0; i < 15; i += 1) {
       await vi.advanceTimersByTimeAsync(45);
       driveAngle -= 70;
       adapter.emitMessage(encodePosPacket(0x00, driveAngle));
     }
-    const partialTarget = session.drive.getCurrentSpeedMps() * 0.5;
     adapter.clearSentPackets();
-    const partialBrake = session.drive.brake(undefined, partialTarget);
-    await vi.advanceTimersByTimeAsync(400);
+    let stepSettled = false;
+    const partialBrake = session.drive.brake('step').then((result) => {
+      stepSettled = true;
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(BRAKE_FULL_STOP_DURATION_MS - 1000 / BRAKE_TICK_HZ);
+    expect(stepSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000 / BRAKE_TICK_HZ);
     expect(await partialBrake).toEqual({ completed: true });
     expect(session.getState()).toBe('DRIVING');
     expect(
