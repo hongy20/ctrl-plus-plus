@@ -125,7 +125,13 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('DISCONNECTED');
 
     const headings = Array.from(container.querySelectorAll('h2')).map((h) => h.textContent?.trim());
-    expect(headings).toEqual(['1. Hub', '2. Hub LED', '3. Calibration', '4. Drive & Safety']);
+    expect(headings).toEqual([
+      '1. Hub',
+      '2. Hub LED',
+      '3. Battery',
+      '4. Calibration',
+      '5. Drive & Safety',
+    ]);
 
     const ledSection = Array.from(container.querySelectorAll('section')).find(
       (sec) => sec.querySelector('h2')?.textContent?.trim() === '2. Hub LED',
@@ -163,7 +169,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
-    expect(container.textContent).toContain('Battery: 85% (8.38V)');
+    expect(container.textContent).toContain('Battery: 83% (8.38V · hub 85%)');
     expect(container.textContent).toContain('Heading: --');
     expect(container.textContent).not.toContain('Cancel Distance Cal');
     expect(findButton('Start 1m Distance Cal').disabled).toBe(true);
@@ -609,7 +615,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
 
     const driveSection = Array.from(container.querySelectorAll('section')).find(
-      (sec) => sec.querySelector('h2')?.textContent?.trim() === '4. Drive & Safety',
+      (sec) => sec.querySelector('h2')?.textContent?.trim() === '5. Drive & Safety',
     )!;
     const driveSectionSnapshot = () =>
       Array.from(driveSection.querySelectorAll('*'))
@@ -760,5 +766,99 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
     expect(container.querySelector('[data-testid="distance-cal-warning-toast"]')).toBeNull();
     expect(session.calibration.getWarning()).toBeNull();
+  });
+
+  it('shows curved percentage, pack voltage, and raw hub battery together in the header', async () => {
+    const adapter = new MockHubAdapter('hub-bench-bat', 'Buggy');
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+    expect(container.textContent).toContain('Battery: -- (-- · hub --)');
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(100));
+      await flushMicrotasks();
+    });
+    expect(container.textContent).toContain('Battery: 100% (-- · hub 100%)');
+
+    // raw 3094 -> 7630 mV idle pack voltage -> alkaline 50%
+    await act(async () => {
+      adapter.emitMessage(new Uint8Array([0x06, 0x00, 0x45, HUB_VOLTAGE_PORT, 3094 & 0xff, 3094 >> 8]));
+      await flushMicrotasks();
+    });
+    expect(container.textContent).toContain('Battery: 50% (7.63V · hub 100%)');
+  });
+
+  it('previews battery chemistry curves before connect and persists the selection once connected', async () => {
+    const adapter = new MockHubAdapter('hub-bench-chem', 'Buggy');
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    const svg = () => container.querySelector('[data-testid="battery-curve-svg"]');
+    const curve = (type: string) => container.querySelector(`[data-testid="battery-curve-${type}"]`);
+    expect(svg()).not.toBeNull();
+    expect(container.querySelector('[data-testid="battery-curve-cutoff"]')).not.toBeNull();
+    expect(curve('alkaline')?.getAttribute('data-selected')).toBe('true');
+    expect(curve('nimh')?.getAttribute('data-selected')).toBe('false');
+    expect(container.querySelector('[data-testid="battery-curve-marker"]')).toBeNull();
+    expect(findButton('Alkaline (6×AA)').getAttribute('aria-pressed')).toBe('true');
+
+    // Local preview only while disconnected
+    await act(async () => {
+      findButton('NiMH (6×AA)').click();
+      await flushMicrotasks();
+    });
+    expect(curve('nimh')?.getAttribute('data-selected')).toBe('true');
+    expect(curve('alkaline')?.getAttribute('data-selected')).toBe('false');
+    expect(findButton('NiMH (6×AA)').getAttribute('aria-pressed')).toBe('true');
+    expect(session.hub.listRemembered()).toEqual([]);
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(100));
+      adapter.emitMessage(new Uint8Array([0x06, 0x00, 0x45, HUB_VOLTAGE_PORT, 3094 & 0xff, 3094 >> 8]));
+      await flushMicrotasks();
+    });
+    // Connected: selector follows the stored profile chemistry and shows the live marker
+    expect(session.hub.getProfile()?.batteryType).toBe('alkaline');
+    expect(curve('alkaline')?.getAttribute('data-selected')).toBe('true');
+    expect(container.querySelector('[data-testid="battery-curve-marker"]')).not.toBeNull();
+    expect(container.textContent).toContain('Battery: 50% (7.63V · hub 100%)');
+
+    await act(async () => {
+      findButton('NiMH (6×AA)').click();
+      await flushMicrotasks();
+    });
+    expect(session.hub.getProfile()?.batteryType).toBe('nimh');
+    expect(session.hub.listRemembered()[0]?.batteryType).toBe('nimh');
+    expect(curve('nimh')?.getAttribute('data-selected')).toBe('true');
+    expect(container.textContent).toContain('Battery: 53% (7.63V · hub 100%)');
+  });
+
+  it('keeps E-STOP disabled before a hub connects and enables it once connected', async () => {
+    const adapter = new MockHubAdapter('hub-bench-estop', 'Buggy');
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('DISCONNECTED');
+    expect(findButton('E-STOP').disabled).toBe(true);
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(90));
+      await flushMicrotasks();
+    });
+    expect(findButton('E-STOP').disabled).toBe(false);
   });
 });

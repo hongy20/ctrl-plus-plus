@@ -1,5 +1,7 @@
 import { getVehicleProfile } from './catalog.ts';
 import {
+  BATTERY_TYPES,
+  type BatteryType,
   HUB_LED_COLORS,
   type HubCalibration,
   type HubCalibrationPatch,
@@ -117,6 +119,7 @@ const HUB_PROFILE_KEYS: Record<keyof HubProfile, true> = {
   name: true,
   legoSetId: true,
   ledColor: true,
+  batteryType: true,
   tireDiameterMm: true,
   calibration: true,
   lastConnectedAt: true,
@@ -143,6 +146,10 @@ function isHubLedColor(value: unknown): value is HubLedColor {
   return typeof value === 'string' && (HUB_LED_COLORS as readonly string[]).includes(value);
 }
 
+function isBatteryType(value: unknown): value is BatteryType {
+  return typeof value === 'string' && (BATTERY_TYPES as readonly string[]).includes(value);
+}
+
 function validateCalibration(cal: HubCalibration): void {
   if (!isFinitePositive(cal.kCal)) {
     throw new Error('Invalid calibration: kCal must be a finite number greater than 0.');
@@ -163,6 +170,7 @@ function isValidHubProfile(value: unknown, expectedHubId: string): value is HubP
     typeof value.legoSetId !== 'string' ||
     value.legoSetId.trim().length === 0 ||
     !isHubLedColor(value.ledColor) ||
+    !isBatteryType(value.batteryType) ||
     !isFinitePositive(value.tireDiameterMm) ||
     typeof value.lastConnectedAt !== 'number' ||
     !Number.isFinite(value.lastConnectedAt) ||
@@ -182,6 +190,7 @@ function cloneProfile(profile: HubProfile): HubProfile {
     name: profile.name,
     legoSetId: profile.legoSetId,
     ledColor: profile.ledColor,
+    batteryType: profile.batteryType,
     tireDiameterMm: profile.tireDiameterMm,
     calibration: { kCal: profile.calibration.kCal },
     lastConnectedAt: profile.lastConnectedAt,
@@ -403,6 +412,7 @@ export async function getOrCreateHubProfile(
       name: hubName.trim() || vehicle.displayName,
       legoSetId: vehicle.legoSetId,
       ledColor: randomHubLedColor(),
+      batteryType: 'alkaline',
       tireDiameterMm: vehicle.stockTireDiameterMm,
       calibration: {
         kCal: 1.0,
@@ -505,6 +515,9 @@ function validateParametersPatch(patch: HubParametersPatch): void {
   if (patch.ledColor !== undefined && !isHubLedColor(patch.ledColor)) {
     throw new Error(`Invalid ledColor: must be one of ${HUB_LED_COLORS.join(', ')}.`);
   }
+  if (patch.batteryType !== undefined && !isBatteryType(patch.batteryType)) {
+    throw new Error(`Invalid batteryType: must be one of ${BATTERY_TYPES.join(', ')}.`);
+  }
   if (
     patch.legoSetId !== undefined &&
     (typeof patch.legoSetId !== 'string' || patch.legoSetId.trim().length === 0)
@@ -546,6 +559,7 @@ export async function updateHubParameters(
       ...existing,
       name: patch.name !== undefined ? patch.name.trim() : existing.name,
       ledColor: patch.ledColor ?? existing.ledColor,
+      batteryType: patch.batteryType ?? existing.batteryType,
       legoSetId: nextLegoSetId,
       tireDiameterMm: nextTireDiameterMm,
       calibration: nextCalibration,

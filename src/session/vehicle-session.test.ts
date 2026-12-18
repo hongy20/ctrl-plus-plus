@@ -568,4 +568,35 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     await session.hub.disconnect();
     await sessionFallback.hub.disconnect();
   });
+
+  it('disables E-STOP availability while disconnected but keeps direct emergency stop a safe local no-op', async () => {
+    const adapter = new MockHubAdapter('hub-sess-estop', 'Buggy');
+    const session = new VehicleSession(adapter);
+
+    expect(session.getState()).toBe('DISCONNECTED');
+    expect(session.getCapabilities().canEmergencyStop).toBe(false);
+
+    await expect(session.drive.emergencyStop()).resolves.toBeUndefined();
+    expect(session.getState()).toBe('DISCONNECTED');
+    expect(adapter.sentPackets).toHaveLength(0);
+
+    await connectSession(session, adapter, 85);
+    expect(session.getCapabilities().canEmergencyStop).toBe(true);
+  });
+
+  it('exposes curved battery percentage, raw hub reading, and pack voltage separately', async () => {
+    const adapter = new MockHubAdapter('hub-sess-bat', 'Buggy');
+    const session = new VehicleSession(adapter);
+    await connectSession(session, adapter, 100);
+
+    expect(session.hub.getBatteryPct()).toBe(100);
+    expect(session.hub.getHubBatteryPct()).toBe(100);
+    expect(session.hub.getVoltageMv()).toBeNull();
+
+    // raw 3094 -> 7630 mV pack (alkaline ~50%)
+    adapter.emitMessage(new Uint8Array([0x06, 0x00, 0x45, 0x3c, 3094 & 0xff, 3094 >> 8]));
+    expect(session.hub.getHubBatteryPct()).toBe(100);
+    expect(session.hub.getVoltageMv()).toBe(7630);
+    expect(session.hub.getBatteryPct()).toBe(50);
+  });
 });

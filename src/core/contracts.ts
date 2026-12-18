@@ -59,18 +59,23 @@ export interface SteeringCalibrationLimits {
   centerPos: number;
 }
 
+export const BATTERY_TYPES = ['alkaline', 'nimh'] as const;
+
+export type BatteryType = (typeof BATTERY_TYPES)[number];
+
 export interface HubProfile {
   hubId: string;
   name: string;
   legoSetId: string;
   ledColor: HubLedColor;
+  batteryType: BatteryType;
   tireDiameterMm: number;
   calibration: HubCalibration;
   lastConnectedAt: number;
 }
 
 export type HubParametersPatch = Partial<
-  Pick<HubProfile, 'name' | 'ledColor' | 'legoSetId' | 'tireDiameterMm'>
+  Pick<HubProfile, 'name' | 'ledColor' | 'batteryType' | 'legoSetId' | 'tireDiameterMm'>
 >;
 
 export interface MotorTelemetry {

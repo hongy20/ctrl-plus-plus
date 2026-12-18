@@ -1,3 +1,4 @@
+import { estimateBatteryPctFromVoltage } from '../core/battery-curves.ts';
 import { getVehicleProfile } from '../core/catalog.ts';
 import {
   DEFAULT_LEGO_SET_ID,
@@ -81,6 +82,8 @@ import {
 import { AbortRegistry, HeartbeatPoller, WatchdogTimer } from './watchdog.ts';
 
 const HANDSHAKE_BATTERY_TIMEOUT_MS = 3000;
+/** Smoothing factor for the idle pack-voltage EMA used for battery percentage. */
+const REST_VOLTAGE_EMA_ALPHA = 0.25;
 const DISCONNECT_HOLD_POLL_MS = 25;
 const WATCHDOG_POLL_SKIP_WINDOW_MS = 120;
 
@@ -129,6 +132,8 @@ export class VehicleDriver {
   private distanceCalTrimFallbackWarning: string | null = null;
   private unexpectedDisconnect = false;
   private lowBatteryCutoff = false;
+  /** EMA-smoothed pack voltage sampled only while no motor is running; null until the first idle sample. */
+  private restVoltageMv: number | null = null;
   private blocked = false;
   private emergencyStopPending = false;
   private disconnecting = false;
@@ -251,7 +256,19 @@ export class VehicleDriver {
     return this.lowBatteryCutoff;
   }
 
+  /** Chemistry-curved battery estimate from idle voltage; falls back to raw Hub `0x06` before the first idle voltage. */
   getBatteryPct(): number | null {
+    if (this.restVoltageMv !== null) {
+      return estimateBatteryPctFromVoltage(
+        this.restVoltageMv,
+        this.hubProfile?.batteryType ?? 'alkaline',
+      );
+    }
+    return this.telemetry.getBatteryPct();
+  }
+
+  /** Raw Hub Property `0x06` battery percentage. */
+  getHubBatteryPct(): number | null {
     return this.telemetry.getBatteryPct();
   }
 
@@ -349,6 +366,7 @@ export class VehicleDriver {
       this.vehicleProfile.imuYawAxis,
       this.vehicleProfile.imuYawPolarity,
     );
+    this.evaluateBatteryCutoff();
     if (found.legoSetId !== prevLegoSetId) {
       this.steerCommandEpoch += 1;
       this.cancelSteerSettleRelease();
@@ -389,6 +407,7 @@ export class VehicleDriver {
     this.commandedSpeedMps = 0;
     this.driveStall.reset();
     this.telemetry.reset();
+    this.restVoltageMv = null;
     this.notify();
 
     this.attachAdapterListeners();
@@ -437,8 +456,9 @@ export class VehicleDriver {
         encodeSetDecTime(this.vehicleProfile.drivePort, DRIVE_DEC_TIME_MS),
       );
 
-      const batteryPct = await freshBatteryPromise;
+      const hubBatteryPct = await freshBatteryPromise;
       this.attachEpochListener(profile.hubId);
+      const batteryPct = this.getBatteryPct() ?? hubBatteryPct;
 
       if (batteryPct < LOW_BATTERY_CUTOFF_PCT) {
         this.lowBatteryCutoff = true;
@@ -455,6 +475,7 @@ export class VehicleDriver {
       this.distanceCal.abort('Disconnected during handshake.');
       this.driveStall.reset();
       this.telemetry.reset();
+      this.restVoltageMv = null;
       this.hubProfile = null;
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
@@ -520,6 +541,7 @@ export class VehicleDriver {
       this.detachAllListeners();
       this.driveStall.reset();
       this.telemetry.reset();
+      this.restVoltageMv = null;
       this.hubProfile = null;
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
@@ -1178,7 +1200,7 @@ export class VehicleDriver {
       throw new Error('Cannot resume while BLE hub is disconnected.');
     }
     assertActionAllowed(this.state, 'resetEmergencyStop');
-    const batteryPct = this.telemetry.getBatteryPct();
+    const batteryPct = this.getBatteryPct();
     if (this.lowBatteryCutoff || (batteryPct !== null && batteryPct < LOW_BATTERY_CUTOFF_PCT)) {
       throw new Error(`Cannot resume while battery is below ${LOW_BATTERY_CUTOFF_PCT}%.`);
     }
@@ -1837,17 +1859,24 @@ export class VehicleDriver {
         waiter.resolve(decoded.value);
       }
 
-      if (decoded.value < LOW_BATTERY_CUTOFF_PCT) {
-        this.lowBatteryCutoff = true;
-        if (
-          this.state !== 'DISCONNECTED' &&
-          this.state !== 'CONNECTING' &&
-          this.state !== 'EMERGENCY_STOP'
-        ) {
-          void this.emergencyStop();
-        }
-      } else {
-        this.lowBatteryCutoff = false;
+      this.evaluateBatteryCutoff();
+    }
+
+    if (
+      decoded.messageType === 0x45 &&
+      'port' in decoded &&
+      decoded.port === HUB_VOLTAGE_PORT &&
+      (this.state === 'CONNECTING' ||
+        this.state === 'READY' ||
+        this.state === 'EMERGENCY_STOP')
+    ) {
+      const voltageMv = this.telemetry.getVoltageMv();
+      if (voltageMv !== null) {
+        this.restVoltageMv =
+          this.restVoltageMv === null
+            ? voltageMv
+            : this.restVoltageMv + REST_VOLTAGE_EMA_ALPHA * (voltageMv - this.restVoltageMv);
+        this.evaluateBatteryCutoff();
       }
     }
 
@@ -1969,6 +1998,7 @@ export class VehicleDriver {
     this.rejectBatteryWaiter(new Error('BLE disconnected during handshake.'));
     this.detachAllListeners();
     this.telemetry.reset();
+    this.restVoltageMv = null;
     this.hubProfile = null;
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
@@ -1984,6 +2014,26 @@ export class VehicleDriver {
     this.unexpectedDisconnect = wasActive;
     this.transitionState('DISCONNECTED');
     this.notify();
+  }
+
+  /** Latch or clear low-battery protection from the effective battery percentage. */
+  private evaluateBatteryCutoff(): void {
+    const pct = this.getBatteryPct();
+    if (pct === null) {
+      return;
+    }
+    if (pct < LOW_BATTERY_CUTOFF_PCT) {
+      this.lowBatteryCutoff = true;
+      if (
+        this.state !== 'DISCONNECTED' &&
+        this.state !== 'CONNECTING' &&
+        this.state !== 'EMERGENCY_STOP'
+      ) {
+        void this.emergencyStop();
+      }
+    } else {
+      this.lowBatteryCutoff = false;
+    }
   }
 
   private awaitFreshBattery(): Promise<number> {

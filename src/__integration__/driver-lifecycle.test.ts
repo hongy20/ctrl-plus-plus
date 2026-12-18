@@ -11,6 +11,9 @@ import {
   HEADING_HOLD_SETTLE_MS,
   HOLD_BRAKE_SPEED_MPS,
   HUB_IMU_ORIENTATION_PORT,
+  HUB_VOLTAGE_PORT,
+  HUB_VOLTAGE_RAW_MAX,
+  HUB_VOLTAGE_SCALE_MV,
   STALL_HOLD_MS,
   STEER_CAL_MAX_ROLL_METERS,
   STEER_CAL_SETTLE_MS,
@@ -82,6 +85,12 @@ function encodeImuPacket(port: number, x: number, y: number, z: number): Uint8Ar
   view.setInt16(6, y, true);
   view.setInt16(8, z, true);
   return buf;
+}
+
+/** Hub `0x3c` pack-voltage notification for the given pack millivolts (nearest raw ADC step). */
+function encodeVoltagePacket(packMv: number): Uint8Array {
+  const raw = Math.round((packMv * HUB_VOLTAGE_RAW_MAX) / HUB_VOLTAGE_SCALE_MV);
+  return new Uint8Array([0x06, 0x00, 0x45, HUB_VOLTAGE_PORT, raw & 0xff, (raw >> 8) & 0xff]);
 }
 
 async function flushMicrotasks(ticks = 50): Promise<void> {
@@ -1951,5 +1960,66 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await disconnectSecond;
     await warn2Assert;
     expect(noImuSession.calibration.getWarning()).toBeNull();
+  });
+
+  it('estimates battery from the chemistry curve end to end, ignores load sag, re-evaluates on chemistry switch, and gates E-STOP on connection', async () => {
+    const adapter = new MockHubAdapter('42124-battery-curves', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+
+    // Disconnected: E-STOP unavailable for UI, direct call is a safe local no-op without BLE writes
+    expect(session.getCapabilities().canEmergencyStop).toBe(false);
+    await session.drive.emergencyStop();
+    expect(session.getState()).toBe('DISCONNECTED');
+    expect(adapter.sentPackets).toHaveLength(0);
+
+    // Before any voltage arrives, effective battery falls back to raw hub 0x06
+    await connectWithBattery(session, adapter, 85);
+    expect(session.getCapabilities().canEmergencyStop).toBe(true);
+    expect(session.hub.getBatteryPct()).toBe(85);
+    expect(session.hub.getHubBatteryPct()).toBe(85);
+    expect(session.hub.getVoltageMv()).toBeNull();
+
+    // Idle 7.63 V on alkaline -> 50%, raw hub stays independent
+    adapter.emitMessage(encodeBatteryPacket(100));
+    adapter.emitMessage(encodeVoltagePacket(7630));
+    expect(session.hub.getHubBatteryPct()).toBe(100);
+    expect(Math.abs((session.hub.getVoltageMv() ?? 0) - 7630)).toBeLessThanOrEqual(3);
+    expect(session.hub.getBatteryPct()).toBe(50);
+
+    // Motor-load sag while driving updates live voltage only; no false cutoff
+    await session.drive.setSpeed(0.5);
+    expect(session.getState()).toBe('DRIVING');
+    adapter.emitMessage(encodeVoltagePacket(6000));
+    await flushMicrotasks();
+    expect(Math.abs((session.hub.getVoltageMv() ?? 0) - 6000)).toBeLessThanOrEqual(3);
+    expect(session.hub.getBatteryPct()).toBe(50);
+    expect(session.drive.isLowBatteryCutoff()).toBe(false);
+    expect(session.getState()).toBe('DRIVING');
+    await session.drive.setSpeed(0);
+    expect(session.getState()).toBe('READY');
+
+    // Pack drifts down to 6.80 V at rest (EMA converges): alkaline stays above cutoff
+    for (let i = 0; i < 40; i += 1) {
+      adapter.emitMessage(encodeVoltagePacket(6800));
+    }
+    await flushMicrotasks();
+    expect(session.hub.getBatteryPct()).toBeGreaterThanOrEqual(18);
+    expect(session.drive.isLowBatteryCutoff()).toBe(false);
+    expect(session.getState()).toBe('READY');
+
+    // Switching to NiMH live re-maps 6.80 V to ~4% and latches the cutoff immediately
+    const profile = session.hub.getProfile();
+    expect(profile?.batteryType).toBe('alkaline');
+    await session.hub.updateParameters(profile?.hubId ?? '', { batteryType: 'nimh' });
+    await flushMicrotasks();
+    expect(session.hub.getProfile()?.batteryType).toBe('nimh');
+    expect(session.hub.getBatteryPct()).toBe(4);
+    expect(session.drive.isLowBatteryCutoff()).toBe(true);
+    expect(session.getState()).toBe('EMERGENCY_STOP');
+    expect(session.getCapabilities().canResume).toBe(false);
+    await expect(session.drive.resetEmergencyStop()).rejects.toThrow(/battery/i);
+
+    await session.hub.disconnect();
+    expect(session.getCapabilities().canEmergencyStop).toBe(false);
   });
 });

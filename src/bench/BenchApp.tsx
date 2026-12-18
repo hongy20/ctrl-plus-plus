@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { DistanceCalRuler } from '../components/DistanceCalRuler.tsx';
 import { DISTANCE_CAL_TARGET_METERS, STATUS_TOAST_MS } from '../core/constants.ts';
-import { HUB_LED_COLORS, type HubLedColor } from '../core/contracts.ts';
+import { BATTERY_TYPES, HUB_LED_COLORS, type BatteryType, type HubLedColor } from '../core/contracts.ts';
 import { installMobileLifecycleGuards } from '../lifecycle/mobile-guards.ts';
 import type { VehicleSession } from '../session/vehicle-session.ts';
+import { BatteryCurvePreview } from './BatteryCurvePreview.tsx';
 import { ToastStack, type ToastItem } from './ToastStack.tsx';
 
 export interface BenchAppProps {
@@ -22,6 +23,11 @@ const LED_COLOR_META = {
   red: { label: 'Red', swatchClass: 'bg-red-500' },
   white: { label: 'White', swatchClass: 'bg-white' },
 } as const satisfies Record<HubLedColor, { label: string; swatchClass: string }>;
+
+const BATTERY_TYPE_LABELS = {
+  alkaline: 'Alkaline (6×AA)',
+  nimh: 'NiMH (6×AA)',
+} as const satisfies Record<BatteryType, string>;
 
 const SPEED_PRESETS = [
   { label: '-50%', ratio: -0.5 },
@@ -45,6 +51,7 @@ export function BenchApp({ session }: BenchAppProps) {
   const [measuredMeters, setMeasuredMeters] = useState<number>(DISTANCE_CAL_TARGET_METERS);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [tracePreview, setTracePreview] = useState<string | null>(null);
+  const [previewBatteryType, setPreviewBatteryType] = useState<BatteryType>('alkaline');
 
   useEffect(() => {
     const bump = () => setTick((n) => n + 1);
@@ -77,7 +84,9 @@ export function BenchApp({ session }: BenchAppProps) {
   const caps = session.getCapabilities();
   const profile = session.hub.getProfile();
   const battery = session.hub.getBatteryPct();
+  const hubBattery = session.hub.getHubBatteryPct();
   const voltageMv = session.hub.getVoltageMv();
+  const selectedBatteryType = profile?.batteryType ?? previewBatteryType;
   const tempDeciC = session.hub.getTemperatureDeciC();
   const headingDeg = session.hub.getHeadingDeg();
   const driveTel = session.drive.getDriveTelemetry();
@@ -90,6 +99,16 @@ export function BenchApp({ session }: BenchAppProps) {
   const theoreticalMeters = session.calibration.getDistanceTheoreticalMeters();
   const logEnabled = session.debugLog.isEnabled();
   const logEntries = session.debugLog.getEntries();
+
+  const handleSelectBatteryType = (batteryType: BatteryType) => {
+    if (!profile) {
+      setPreviewBatteryType(batteryType);
+      return;
+    }
+    void runAction('Battery Type', () =>
+      session.hub.updateParameters(profile.hubId, { batteryType }),
+    );
+  };
 
   const handleCopyTrace = async () => {
     const json = session.debugLog.exportTraceJson();
@@ -169,8 +188,9 @@ export function BenchApp({ session }: BenchAppProps) {
         <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-slate-300 sm:grid-cols-3">
           <div>Hub: {profile?.name ?? 'Disconnected'}</div>
           <div>
-            Battery: {battery !== null ? `${battery}%` : '--'}
-            {voltageMv !== null ? ` (${(voltageMv / 1000).toFixed(2)}V)` : ''}
+            Battery: {battery !== null ? `${battery}%` : '--'} (
+            {voltageMv !== null ? `${(voltageMv / 1000).toFixed(2)}V` : '--'} · hub{' '}
+            {hubBattery !== null ? `${hubBattery}%` : '--'})
           </div>
           <div>Temp: {tempDeciC !== null ? `${(tempDeciC / 10).toFixed(1)}°C` : '--'}</div>
           <div>Heading: {headingDeg !== null ? `${headingDeg.toFixed(1)}°` : '--'}</div>
@@ -235,7 +255,33 @@ export function BenchApp({ session }: BenchAppProps) {
       </section>
 
       <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
-        <h2 className="text-sm font-semibold">3. Calibration</h2>
+        <h2 className="text-sm font-semibold">3. Battery</h2>
+        <div className="flex flex-wrap gap-1.5">
+          {BATTERY_TYPES.map((batteryType) => (
+            <button
+              key={batteryType}
+              type="button"
+              aria-pressed={selectedBatteryType === batteryType}
+              onClick={() => handleSelectBatteryType(batteryType)}
+              className={`rounded border px-2 py-1 text-xs ${
+                selectedBatteryType === batteryType
+                  ? 'border-sky-400 bg-sky-700 font-bold'
+                  : 'border-slate-600 bg-slate-700'
+              }`}
+            >
+              {BATTERY_TYPE_LABELS[batteryType]}
+            </button>
+          ))}
+        </div>
+        <BatteryCurvePreview
+          selected={selectedBatteryType}
+          voltageMv={voltageMv}
+          batteryPct={profile ? battery : null}
+        />
+      </section>
+
+      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+        <h2 className="text-sm font-semibold">4. Calibration</h2>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
@@ -294,7 +340,7 @@ export function BenchApp({ session }: BenchAppProps) {
       </section>
 
       <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
-        <h2 className="text-sm font-semibold">4. Drive & Safety</h2>
+        <h2 className="text-sm font-semibold">5. Drive & Safety</h2>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-1.5 text-xs font-medium text-slate-200">
             <input

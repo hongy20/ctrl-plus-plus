@@ -18,6 +18,8 @@ import {
   HUB_TEMP_PORT,
   HUB_VOLTAGE_DELTA_RAW,
   HUB_VOLTAGE_PORT,
+  HUB_VOLTAGE_RAW_MAX,
+  HUB_VOLTAGE_SCALE_MV,
   LWP_USE_PROFILE_BOTH,
   STALL_HOLD_MS,
   STEER_CAL_SETTLE_MS,
@@ -67,6 +69,12 @@ function createMemoryStorage(): Storage {
 
 function encodeBatteryPacket(pct: number): Uint8Array {
   return new Uint8Array([0x06, 0x00, 0x01, 0x06, 0x06, pct]);
+}
+
+/** Hub `0x3c` pack-voltage notification for the given pack millivolts (nearest raw ADC step). */
+function encodeVoltagePacket(packMv: number): Uint8Array {
+  const raw = Math.round((packMv * HUB_VOLTAGE_RAW_MAX) / HUB_VOLTAGE_SCALE_MV);
+  return new Uint8Array([0x06, 0x00, 0x45, HUB_VOLTAGE_PORT, raw & 0xff, (raw >> 8) & 0xff]);
 }
 
 function encodePosPacket(port: number, angleDeg: number): Uint8Array {
@@ -1887,5 +1895,136 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
 
     await driver.disconnect();
     expect(driver.getDistanceCalibrationWarning()).toBeNull();
+  });
+});
+
+describe('VehicleDriver chemistry-aware battery estimation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10000);
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('subscribes pack voltage with the tightened 10-raw delta', () => {
+    expect(HUB_VOLTAGE_DELTA_RAW).toBe(10);
+  });
+
+  it('falls back to raw hub 0x06 before the first voltage reading arrives', async () => {
+    const adapter = new MockHubAdapter('hub-bat-1', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 85);
+
+    expect(driver.getBatteryPct()).toBe(85);
+    expect(driver.getHubBatteryPct()).toBe(85);
+    expect(driver.getVoltageMv()).toBeNull();
+  });
+
+  it('exposes curved percentage, live voltage, and raw hub reading independently', async () => {
+    const adapter = new MockHubAdapter('hub-bat-2', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 100);
+
+    adapter.emitMessage(encodeVoltagePacket(7630));
+    expect(driver.getHubBatteryPct()).toBe(100);
+    expect(Math.abs((driver.getVoltageMv() ?? 0) - 7630)).toBeLessThanOrEqual(3);
+    expect(driver.getBatteryPct()).toBe(50);
+  });
+
+  it('smooths idle voltage samples with an EMA (alpha 0.25)', async () => {
+    const adapter = new MockHubAdapter('hub-bat-ema', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 100);
+
+    adapter.emitMessage(encodeVoltagePacket(9000));
+    expect(driver.getBatteryPct()).toBe(100);
+    // 9000 -> 7000 sample: EMA = 9000 + 0.25 * (7000 - 9000) = 8500 mV -> 1416.7 mV/cell -> ~87% alkaline
+    adapter.emitMessage(encodeVoltagePacket(7000));
+    expect(driver.getVoltageMv()).toBeLessThan(7010);
+    expect(driver.getBatteryPct()).toBeGreaterThanOrEqual(86);
+    expect(driver.getBatteryPct()).toBeLessThanOrEqual(88);
+  });
+
+  it('ignores motor-load voltage sag for battery percentage and cutoff while driving', async () => {
+    const adapter = new MockHubAdapter('hub-bat-sag', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 100);
+    adapter.emitMessage(encodeVoltagePacket(7800));
+    const idlePct = driver.getBatteryPct();
+    expect(idlePct).toBeGreaterThan(50);
+
+    await driver.setSpeed(0.5);
+    expect(driver.getState()).toBe('DRIVING');
+    adapter.emitMessage(encodeVoltagePacket(6200));
+    await flushMicrotasks();
+
+    expect(Math.abs((driver.getVoltageMv() ?? 0) - 6200)).toBeLessThanOrEqual(3);
+    expect(driver.getBatteryPct()).toBe(idlePct);
+    expect(driver.isLowBatteryCutoff()).toBe(false);
+    expect(driver.getState()).toBe('DRIVING');
+
+    // A new idle reading in READY updates the resting estimate again
+    await driver.setSpeed(0);
+    expect(driver.getState()).toBe('READY');
+    adapter.emitMessage(encodeVoltagePacket(7600));
+    expect(driver.getBatteryPct()).not.toBe(idlePct);
+  });
+
+  it('latches low-battery cutoff when idle voltage maps under 10% on the active curve', async () => {
+    const adapter = new MockHubAdapter('hub-bat-low', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 100);
+
+    adapter.emitMessage(encodeVoltagePacket(6000)); // alkaline 1000 mV/cell -> ~6%
+    await flushMicrotasks();
+    expect(driver.getBatteryPct()).toBeLessThan(10);
+    expect(driver.isLowBatteryCutoff()).toBe(true);
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+    await expect(driver.resetEmergencyStop()).rejects.toThrow(/battery/i);
+    // Raw hub 0x06 cannot override the curve once an idle voltage exists
+    adapter.emitMessage(encodeBatteryPacket(100));
+    expect(driver.isLowBatteryCutoff()).toBe(true);
+  });
+
+  it('re-evaluates cutoff immediately when switching chemistry from alkaline to nimh', async () => {
+    const adapter = new MockHubAdapter('hub-bat-chem', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 100);
+
+    adapter.emitMessage(encodeVoltagePacket(6800));
+    expect(driver.getHubProfile()?.batteryType).toBe('alkaline');
+    expect(driver.getBatteryPct()).toBeGreaterThanOrEqual(18);
+    expect(driver.isLowBatteryCutoff()).toBe(false);
+    expect(driver.getState()).toBe('READY');
+
+    await updateHubParameters('hub-bat-chem', { batteryType: 'nimh' });
+    await driver.refreshHubProfile();
+    await flushMicrotasks();
+
+    expect(driver.getBatteryPct()).toBe(4);
+    expect(driver.isLowBatteryCutoff()).toBe(true);
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+  });
+
+  it('uses the stored nimh chemistry for the connect-time cutoff check', async () => {
+    const adapter = new MockHubAdapter('hub-bat-nimh', 'Buggy');
+    await getOrCreateHubProfile('hub-bat-nimh', 'Buggy');
+    await updateHubParameters('hub-bat-nimh', { batteryType: 'nimh' });
+    const driver = new VehicleDriver(adapter);
+
+    const p = driver.connect();
+    await flushMicrotasks();
+    adapter.emitMessage(encodeVoltagePacket(6800)); // alkaline ~19%, nimh ~4%
+    adapter.emitMessage(encodeBatteryPacket(100));
+    await p;
+
+    expect(driver.getBatteryPct()).toBe(4);
+    expect(driver.isLowBatteryCutoff()).toBe(true);
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
   });
 });

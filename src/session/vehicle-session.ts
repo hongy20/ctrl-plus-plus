@@ -143,6 +143,7 @@ export class VehicleSession {
     listRemembered: () => HubProfile[];
     forget: (hubId: string) => Promise<void>;
     getBatteryPct: () => number | null;
+    getHubBatteryPct: () => number | null;
     getTemperatureDeciC: () => number | null;
     getVoltageMv: () => number | null;
     getImuTelemetry: () => ImuOrientationTelemetry | null;
@@ -217,6 +218,7 @@ export class VehicleSession {
         await this.driver.refreshHubProfile();
       },
       getBatteryPct: () => this.driver.getBatteryPct(),
+      getHubBatteryPct: () => this.driver.getHubBatteryPct(),
       getTemperatureDeciC: () => this.driver.getTemperatureDeciC(),
       getVoltageMv: () => this.driver.getVoltageMv(),
       getImuTelemetry: () => this.driver.getImuTelemetry(),
@@ -346,7 +348,7 @@ export class VehicleSession {
         batteryOk &&
         this.driver.isSteeringReady(),
       canBrake: canPerformAction(state, 'brake') && connected && batteryOk,
-      canEmergencyStop: canPerformAction(state, 'emergencyStop'),
+      canEmergencyStop: canPerformAction(state, 'emergencyStop') && connected,
       canResume: canPerformAction(state, 'resetEmergencyStop') && connected && batteryOk,
     };
   }
