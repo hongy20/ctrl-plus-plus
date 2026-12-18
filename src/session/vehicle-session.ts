@@ -13,6 +13,8 @@ import {
   type ImuOrientationTelemetry,
   type MotorTelemetry,
   type SteeringCalibrationResult,
+  type UTurnDirection,
+  type UTurnResult,
   type VehicleProfile,
 } from '../core/contracts.ts';
 import {
@@ -44,6 +46,7 @@ export interface SessionCapabilities {
   canBrake: boolean;
   canEmergencyStop: boolean;
   canResume: boolean;
+  canRunUTurn: boolean;
 }
 
 class LoggingHubAdapter implements HubAdapter {
@@ -182,6 +185,8 @@ export class VehicleSession {
     getSteerTelemetry: () => MotorTelemetry | null;
     getCurrentSpeedMps: () => number;
     getMaxSpeedMps: () => number;
+    runUTurn: (direction?: UTurnDirection) => Promise<UTurnResult>;
+    isManeuverActive: () => boolean;
   };
 
   public readonly debugLog: {
@@ -292,6 +297,9 @@ export class VehicleSession {
       getSteerTelemetry: () => this.driver.getSteerTelemetry(),
       getCurrentSpeedMps: () => this.driver.getCurrentSpeedMps(),
       getMaxSpeedMps: () => this.driver.getMaxSpeedMps(),
+      runUTurn: (direction = 'left') =>
+        this.runLogged('drive.runUTurn', () => this.driver.runUTurn(direction), direction),
+      isManeuverActive: () => this.driver.isManeuverActive(),
     };
 
     this.debugLog = {
@@ -350,6 +358,13 @@ export class VehicleSession {
       canBrake: canPerformAction(state, 'brake') && connected && batteryOk,
       canEmergencyStop: canPerformAction(state, 'emergencyStop') && connected,
       canResume: canPerformAction(state, 'resetEmergencyStop') && connected && batteryOk,
+      // Live heading is subscribed on demand: runUTurn waits for a fresh heading before moving.
+      canRunUTurn:
+        state === 'READY' &&
+        connected &&
+        batteryOk &&
+        this.driver.isSteeringReady() &&
+        !this.driver.isManeuverActive(),
     };
   }
 

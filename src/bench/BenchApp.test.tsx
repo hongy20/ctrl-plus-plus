@@ -11,6 +11,7 @@ import {
   DISTANCE_CAL_TRIM_METERS,
   STATUS_TOAST_MS,
   STEER_CAL_SETTLE_MS,
+  UTURN_STEER_SETTLE_MS,
 } from '../core/constants.ts';
 import { computeDistanceCalTargetDeg } from '../driver/telemetry.ts';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
@@ -860,5 +861,94 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       await flushMicrotasks();
     });
     expect(findButton('E-STOP').disabled).toBe(false);
+  });
+
+  it('gates U-Turn Left / U-Turn Right on readiness inside Drive & Safety and shows the outcome summary', async () => {
+    const adapter = new MockHubAdapter('hub-bench-uturn', 'Buggy');
+    const logger = new DebugLogger({ enabled: true });
+    const session = new VehicleSession(adapter, logger);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    const driveSection = Array.from(container.querySelectorAll('section')).find(
+      (sec) => sec.querySelector('h2')?.textContent?.trim() === '5. Drive & Safety',
+    );
+    const sectionButtons = Array.from(driveSection?.querySelectorAll('button') ?? []).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(sectionButtons).toContain('U-Turn Left');
+    expect(sectionButtons).toContain('U-Turn Right');
+    expect(findButton('U-Turn Left').disabled).toBe(true);
+    expect(container.querySelector('[data-testid="uturn-status"]')?.textContent).toBe('U-Turn: --');
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(85));
+      await flushMicrotasks();
+    });
+    // Steering not calibrated yet
+    expect(findButton('U-Turn Left').disabled).toBe(true);
+
+    await act(async () => {
+      findButton('Run Steering Cal').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -100));
+      adapter.emitMessage(encodePosPacket(0x01, -90));
+      await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -100));
+      adapter.emitMessage(encodePosPacket(0x01, 90));
+      await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x01, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+    });
+    expect(findButton('U-Turn Left').disabled).toBe(false);
+    expect(findButton('U-Turn Right').disabled).toBe(false);
+
+    await act(async () => {
+      findButton('U-Turn Left').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('DRIVING');
+    expect(findButton('U-Turn Left').disabled).toBe(true);
+    expect(container.querySelector('[data-testid="uturn-status"]')?.textContent).toBe('U-Turn: running left…');
+    expect(logger.getEntries().some((e) => e.dir === 'cmd' && e.tag === 'drive.runUTurn' && e.detail === 'left')).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+      let raw = 0;
+      let angle = 0;
+      for (let i = 0; i < 120; i += 1) {
+        raw = Math.min(175, raw + 3);
+        angle -= 4;
+        adapter.emitMessage(encodePosPacket(0x00, angle));
+        adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, raw, 0, 0));
+        await vi.advanceTimersByTimeAsync(25);
+      }
+      await flushMicrotasks();
+    });
+
+    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
+    expect(findButton('U-Turn Right').disabled).toBe(false);
+    expect(container.querySelector('[data-testid="uturn-status"]')?.textContent).toMatch(
+      /^U-Turn left: completed \(target_reached\) · 1 leg · 17\d\.\d° · \d+(\.\d)? s$/,
+    );
   });
 });

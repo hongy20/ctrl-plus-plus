@@ -28,6 +28,10 @@ import {
   STEER_RELEASE_POWER,
   STEER_SPEED,
   STEER_STALL_SETTLE_MS,
+  UTURN_IMU_WAIT_MS,
+  UTURN_LEG_TIMEOUT_MS,
+  UTURN_STALL_WINDOW_MS,
+  UTURN_STEER_SETTLE_MS,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
 import type { BrakeMode } from '../core/contracts.ts';
@@ -2027,4 +2031,273 @@ describe('VehicleDriver chemistry-aware battery estimation', () => {
     expect(driver.isLowBatteryCutoff()).toBe(true);
     expect(driver.getState()).toBe('EMERGENCY_STOP');
   });
+});
+
+describe('VehicleDriver autonomous U-turn (runUTurn)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10000);
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const TICK = 25;
+
+  const isMotorPacket = (p: Uint8Array) => p[2] === 0x81;
+  const steerTargets = (adapter: MockHubAdapter) =>
+    adapter.sentPackets
+      .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
+      .map((p) => new DataView(p.buffer).getInt32(6, true));
+  const driveSpeeds = (adapter: MockHubAdapter) =>
+    adapter.sentPackets
+      .filter((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x07)
+      .map((p) => ({ pct: new DataView(p.buffer).getInt8(6), useProfile: p[8] }));
+  const driveBrakeHolds = (adapter: MockHubAdapter) =>
+    adapter.sentPackets.filter((p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[7] === 127);
+
+  async function setupReady(hubId: string, logger?: DebugLogger) {
+    const adapter = new MockHubAdapter(hubId, 'Buggy');
+    const driver = new VehicleDriver(adapter, logger);
+    await connectDriver(driver, adapter, 85);
+    await completeSteeringHoming(driver, adapter, -100, 100);
+    // Let the post-homing steering release fire before the test starts
+    await vi.advanceTimersByTimeAsync(2000);
+    const sim = { angle: driver.getDriveTelemetry()?.angleDeg ?? 0, raw: 0 };
+    const step = async (ms: number, fn?: (s: typeof sim) => void) => {
+      for (let t = 0; t < ms; t += TICK) {
+        fn?.(sim);
+        if (adapter.isConnected()) {
+          adapter.emitMessage(encodePosPacket(0x00, sim.angle));
+          adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, sim.raw, 0, 0));
+        }
+        await vi.advanceTimersByTimeAsync(TICK);
+      }
+    };
+    return { adapter, driver, sim, step };
+  }
+
+  async function startUTurn(
+    ctx: Awaited<ReturnType<typeof setupReady>>,
+    direction: 'left' | 'right',
+  ) {
+    ctx.adapter.clearSentPackets();
+    const p = ctx.driver.runUTurn(direction);
+    await flushMicrotasks();
+    // On-demand IMU subscription: first fresh heading frame unblocks the start
+    ctx.adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, ctx.sim.raw, 0, 0));
+    await flushMicrotasks();
+    return { p };
+  }
+
+  it('rejects without Ready state, calibrated steering, or live heading before moving any motor', async () => {
+    const adapter = new MockHubAdapter('hub-ut-pre', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await expect(driver.runUTurn('left')).rejects.toThrow(/DISCONNECTED/);
+
+    await connectDriver(driver, adapter, 85);
+    adapter.clearSentPackets();
+    await expect(driver.runUTurn('left')).rejects.toThrow(/steering/i);
+    expect(adapter.sentPackets.some(isMotorPacket)).toBe(false);
+    await expect(driver.runUTurn('up' as 'left')).rejects.toThrow(/direction/i);
+
+    await completeSteeringHoming(driver, adapter, -100, 100);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    // No orientation frame arrives within the IMU wait -> reject, unsubscribe, stay Ready
+    adapter.clearSentPackets();
+    const noImu = driver.runUTurn('left');
+    expect(driver.isManeuverActive()).toBe(true);
+    const noImuExpect = expect(noImu).rejects.toThrow(/heading/i);
+    await vi.advanceTimersByTimeAsync(UTURN_IMU_WAIT_MS + 50);
+    await noImuExpect;
+    expect(adapter.sentPackets.some(isMotorPacket)).toBe(false);
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isManeuverActive()).toBe(false);
+    expect(driver.getHeadingDeg()).toBeNull();
+
+    // Driving -> reject
+    await driver.setSpeed(0.3);
+    await expect(driver.runUTurn('left')).rejects.toThrow(/DRIVING/);
+    await driver.setSpeed(0);
+
+    // Emergency Stop -> reject
+    await driver.emergencyStop();
+    await expect(driver.runUTurn('right')).rejects.toThrow(/EMERGENCY_STOP/);
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+  });
+
+  it('completes a single-arc left U-turn in DRIVING, keeps heading hold off, then brakes, centers, and returns to Ready', async () => {
+    const logger = new DebugLogger({ enabled: true });
+    const ctx = await setupReady('hub-ut-arc', logger);
+    const { adapter, driver, step } = ctx;
+    const { p } = await startUTurn(ctx, 'left');
+
+    expect(driver.getState()).toBe('DRIVING');
+    expect(driver.isManeuverActive()).toBe(true);
+    expect(steerTargets(adapter)).toEqual([-100]);
+
+    await step(UTURN_STEER_SETTLE_MS + TICK);
+    // Low-speed crisp leg: no acceleration profile, forward (drivePolarity -1 => negative pct)
+    expect(driveSpeeds(adapter)).toEqual([{ pct: -20, useProfile: 0 }]);
+
+    // Heading hold re-enable toggle mid-maneuver must not engage or write steering
+    driver.setHeadingHoldEnabled(false);
+    driver.setHeadingHoldEnabled(true);
+
+    // Counter-clockwise: heading = -raw, so raw rises; forward travel = falling encoder angle
+    await step(3000, (s) => {
+      s.raw = Math.min(175, s.raw + 3);
+      s.angle -= 4;
+    });
+
+    const result = await p;
+    expect(result).toMatchObject({ completed: true, reason: 'target_reached', direction: 'left', legsUsed: 1 });
+    expect(result.turnedDeg).toBeGreaterThanOrEqual(172);
+    expect(driver.getHeadingHoldStatus()).toBeNull();
+    expect(steerTargets(adapter)).toEqual([-100, 0]);
+    expect(driveBrakeHolds(adapter).length).toBe(1);
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isManeuverActive()).toBe(false);
+    expect(driver.getHeadingDeg()).toBeNull();
+    expect(
+      logger.getEntries().some((e) => e.tag === 'UTurn' && e.detail?.includes('target_reached')),
+    ).toBe(true);
+  });
+
+  it('bypasses generic drive-stall stop on a wall contact and reverses into a 2-leg K-turn', async () => {
+    const ctx = await setupReady('hub-ut-kturn');
+    const { adapter, driver, step } = ctx;
+    const { p } = await startUTurn(ctx, 'left');
+    await step(UTURN_STEER_SETTLE_MS + TICK);
+
+    await step(1000, (s) => {
+      s.raw = Math.min(95, s.raw + 4);
+      s.angle -= 4;
+    });
+    // Wall: encoder chatters ±1° around a fixed angle
+    const wall = ctx.sim.angle;
+    let flip = 1;
+    await step(UTURN_STALL_WINDOW_MS + 100, (s) => {
+      flip = -flip;
+      s.angle = wall + flip;
+    });
+    expect(driver.isBlocked()).toBe(false);
+    expect(driver.getState()).toBe('DRIVING');
+    expect(steerTargets(adapter)).toEqual([-100, 100]);
+
+    await step(UTURN_STEER_SETTLE_MS + TICK);
+    expect(driveSpeeds(adapter).at(-1)).toEqual({ pct: 20, useProfile: 0 });
+
+    await step(2000, (s) => {
+      s.raw = Math.min(175, s.raw + 4);
+      s.angle += 4; // reversing
+    });
+    const result = await p;
+    expect(result).toMatchObject({ completed: true, reason: 'target_reached', legsUsed: 2 });
+    expect(driver.isBlocked()).toBe(false);
+    expect(driver.getState()).toBe('READY');
+    expect(steerTargets(adapter)).toEqual([-100, 100, 0]);
+  });
+
+  it.each(['setSpeed', 'setSteering', 'brake'] as const)(
+    'teleop %s preempts an active U-turn immediately with zero stale maneuver packets',
+    async (command) => {
+      const ctx = await setupReady(`hub-ut-${command}`);
+      const { adapter, driver, step } = ctx;
+      const { p } = await startUTurn(ctx, 'right');
+      await step(UTURN_STEER_SETTLE_MS + TICK);
+      await step(300, (s) => {
+        s.raw -= 2;
+        s.angle -= 4;
+      });
+      expect(driver.isManeuverActive()).toBe(true);
+
+      adapter.clearSentPackets();
+      if (command === 'setSpeed') {
+        await driver.setSpeed(0.5);
+      } else if (command === 'setSteering') {
+        await driver.setSteering(0.2);
+      } else {
+        void driver.brake('full');
+      }
+      expect(driver.isManeuverActive()).toBe(false);
+      const result = await p;
+      expect(result).toMatchObject({ completed: false, reason: 'aborted', direction: 'right' });
+
+      await step(UTURN_LEG_TIMEOUT_MS + 1000, (s) => {
+        s.angle -= command === 'brake' ? 0 : 4;
+      });
+      // No maneuver-only packets: no profile-less leg StartSpeed, no full-lock or recenter GoTo
+      expect(driveSpeeds(adapter).some((d) => d.useProfile === 0 && Math.abs(d.pct) === 20)).toBe(false);
+      expect(steerTargets(adapter).some((t) => t === 100 || t === -100)).toBe(false);
+      if (command === 'setSpeed') {
+        expect(driveSpeeds(adapter)[0]).toEqual({ pct: expect.any(Number), useProfile: LWP_USE_PROFILE_BOTH });
+        expect(driver.getState()).toBe('DRIVING');
+        await driver.setSpeed(0);
+      } else if (command === 'setSteering') {
+        expect(steerTargets(adapter)).toEqual([20]);
+        expect(driver.getState()).toBe('DRIVING');
+        await driver.setSpeed(0);
+      } else {
+        expect(driver.getState()).toBe('READY');
+      }
+      expect(driver.getState()).toBe('READY');
+    },
+  );
+
+  it('returns to Ready when manual steering preempts while stopped between legs', async () => {
+    const ctx = await setupReady('hub-ut-steer-stopped');
+    const { driver, step } = ctx;
+    const { p } = await startUTurn(ctx, 'left');
+    // Still in the steering settle window: drive not started
+    await step(100);
+    await driver.setSteering(0);
+    expect((await p).reason).toBe('aborted');
+    expect(driver.getState()).toBe('READY');
+  });
+
+  it.each(['emergencyStop', 'disconnect', 'lowBattery', 'watchdog'] as const)(
+    '%s aborts an active U-turn and preserves the fault state without later commands',
+    async (event) => {
+      const ctx = await setupReady(`hub-ut-${event}`);
+      const { adapter, driver, step } = ctx;
+      const { p } = await startUTurn(ctx, 'left');
+      await step(UTURN_STEER_SETTLE_MS + TICK);
+      await step(200, (s) => {
+        s.raw += 2;
+        s.angle -= 4;
+      });
+
+      if (event === 'emergencyStop') {
+        void driver.emergencyStop();
+      } else if (event === 'disconnect') {
+        adapter.simulateUnexpectedDisconnect();
+      } else if (event === 'lowBattery') {
+        adapter.emitMessage(encodeBatteryPacket(5));
+      } else {
+        // Telemetry silence: no drive frames until the watchdog fires
+        await vi.advanceTimersByTimeAsync(WATCHDOG_TIMEOUT_MS + 100);
+      }
+      await flushMicrotasks();
+      const result = await p;
+      expect(result.reason).toBe('aborted');
+      expect(driver.isManeuverActive()).toBe(false);
+      const expectedState = event === 'disconnect' ? 'DISCONNECTED' : 'EMERGENCY_STOP';
+      expect(driver.getState()).toBe(expectedState);
+
+      const motorOrdinaryAfter = () =>
+        adapter.sentCalls.filter((c) => isMotorPacket(c.packet) && c.options?.priority !== 'emergency').length;
+      const before = motorOrdinaryAfter();
+      await step(UTURN_LEG_TIMEOUT_MS, (s) => {
+        s.raw += 2;
+      });
+      expect(motorOrdinaryAfter()).toBe(before);
+      expect(driver.getState()).toBe(expectedState);
+    },
+  );
 });

@@ -20,6 +20,9 @@ import {
   STEER_MAX_POWER,
   STEER_RELEASE_POWER,
   STEER_STALL_SETTLE_MS,
+  UTURN_STALL_GRACE_MS,
+  UTURN_STALL_WINDOW_MS,
+  UTURN_STEER_SETTLE_MS,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
 import { HUB_LED_COLORS } from '../core/contracts.ts';
@@ -2021,5 +2024,109 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
 
     await session.hub.disconnect();
     expect(session.getCapabilities().canEmergencyStop).toBe(false);
+  });
+
+  it('runs closed-loop U-turns end to end: wall-stall K-turn, trapped corridor, and teleop/reset preemption without stale packets', async () => {
+    const adapter = new MockHubAdapter('hub-int-uturn', 'Buggy');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 90);
+    await completeRollingHoming(session, adapter, -90, 90);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    const sim = { angle: session.drive.getDriveTelemetry()?.angleDeg ?? 0, raw: 0 };
+    const step = async (ms: number, fn?: (s: typeof sim) => void) => {
+      for (let t = 0; t < ms; t += 25) {
+        fn?.(sim);
+        adapter.emitMessage(encodePosPacket(0x00, sim.angle));
+        adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, sim.raw, 0, 0));
+        await vi.advanceTimersByTimeAsync(25);
+      }
+    };
+    const start = async (direction: 'left' | 'right') => {
+      sim.raw = 0;
+      adapter.clearSentPackets();
+      const p = session.drive.runUTurn(direction);
+      await flushMicrotasks();
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+      await flushMicrotasks();
+      expect(session.getState()).toBe('DRIVING');
+      await step(UTURN_STEER_SETTLE_MS + 25);
+      return { p };
+    };
+    const steerTargets = () =>
+      adapter.sentPackets
+        .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
+        .map((p) => new DataView(p.buffer).getInt32(6, true));
+
+    // 1) Narrow space: leg 1 hits a wall at 95°, reverses with opposite lock, finishes at >= 172°
+    {
+      const { p } = await start('left');
+      await step(1000, (s) => {
+        s.raw = Math.min(95, s.raw + 4);
+        s.angle -= 4;
+      });
+      await step(UTURN_STALL_WINDOW_MS + 100); // wall contact: encoder frozen
+      expect(session.drive.isBlocked()).toBe(false);
+      await step(UTURN_STEER_SETTLE_MS + 25);
+      await step(2000, (s) => {
+        s.raw = Math.min(176, s.raw + 4);
+        s.angle += 4;
+      });
+      const result = await p;
+      expect(result).toMatchObject({ completed: true, reason: 'target_reached', legsUsed: 2 });
+      expect(steerTargets()).toEqual([-90, 90, 0]);
+      expect(session.getState()).toBe('READY');
+      expect(session.hub.getHeadingDeg()).toBeNull();
+    }
+
+    // 2) Trapped corridor: two consecutive dead stalls abort as trapped in Ready, centered
+    {
+      const { p } = await start('right');
+      await step(UTURN_STALL_GRACE_MS + UTURN_STALL_WINDOW_MS + 50);
+      await step(UTURN_STEER_SETTLE_MS + 25);
+      await step(UTURN_STALL_GRACE_MS + UTURN_STALL_WINDOW_MS + 50);
+      const result = await p;
+      expect(result).toMatchObject({ completed: false, reason: 'trapped', legsUsed: 2 });
+      expect(steerTargets()).toEqual([90, -90, 0]);
+      expect(session.getState()).toBe('READY');
+    }
+
+    // 3) Brake preempts mid-turn: aborted, ramps to a held stop, no maneuver packets afterwards
+    {
+      const { p } = await start('left');
+      await step(300, (s) => {
+        s.raw += 2;
+        s.angle -= 6;
+      });
+      const brake = session.drive.brake('full');
+      expect((await p).reason).toBe('aborted');
+      await step(1500);
+      expect(await brake).toEqual({ completed: true });
+      expect(session.getState()).toBe('READY');
+      expect(steerTargets()).toEqual([-90]);
+      const after = adapter.sentPackets.length;
+      await step(7000);
+      // Only the passive steering release may follow; no drive or GoTo commands
+      expect(
+        adapter.sentPackets.slice(after).filter((p) => p[2] === 0x81 && !(p[3] === 0x01 && p[5] === 0x51)),
+      ).toEqual([]);
+    }
+
+    // 4) Calibration reset mid-turn aborts, parks in Ready, and invalidates steering readiness
+    {
+      const { p } = await start('right');
+      await step(200, (s) => {
+        s.raw -= 2;
+        s.angle -= 4;
+      });
+      await session.calibration.reset();
+      expect((await p).reason).toBe('aborted');
+      expect(session.getState()).toBe('READY');
+      expect(session.drive.isSteeringReady()).toBe(false);
+      expect(session.getCapabilities().canRunUTurn).toBe(false);
+      const after = adapter.sentPackets.length;
+      await step(7000);
+      expect(adapter.sentPackets.slice(after).filter((p) => p[2] === 0x81)).toEqual([]);
+    }
   });
 });

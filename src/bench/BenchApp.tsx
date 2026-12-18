@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react';
 import { DistanceCalRuler } from '../components/DistanceCalRuler.tsx';
 import { DISTANCE_CAL_TARGET_METERS, STATUS_TOAST_MS } from '../core/constants.ts';
-import { BATTERY_TYPES, HUB_LED_COLORS, type BatteryType, type HubLedColor } from '../core/contracts.ts';
+import {
+  BATTERY_TYPES,
+  HUB_LED_COLORS,
+  type BatteryType,
+  type HubLedColor,
+  type UTurnDirection,
+  type UTurnResult,
+} from '../core/contracts.ts';
 import { installMobileLifecycleGuards } from '../lifecycle/mobile-guards.ts';
 import type { VehicleSession } from '../session/vehicle-session.ts';
 import { BatteryCurvePreview } from './BatteryCurvePreview.tsx';
@@ -45,6 +52,17 @@ const STEER_PRESETS = [
   { label: '+100%', norm: 1.0 },
 ] as const;
 
+const UTURN_BUTTONS = [
+  { label: 'U-Turn Left', direction: 'left' },
+  { label: 'U-Turn Right', direction: 'right' },
+] as const;
+
+function formatUTurnResult(result: UTurnResult): string {
+  const legs = `${result.legsUsed} leg${result.legsUsed === 1 ? '' : 's'}`;
+  const outcome = result.completed ? 'completed' : 'stopped';
+  return `U-Turn ${result.direction}: ${outcome} (${result.reason}) · ${legs} · ${result.turnedDeg.toFixed(1)}° · ${(result.durationMs / 1000).toFixed(1)} s`;
+}
+
 /** Minimal functional hardware bench test UI wired exclusively to VehicleSession. */
 export function BenchApp({ session }: BenchAppProps) {
   const [, setTick] = useState(0);
@@ -52,6 +70,8 @@ export function BenchApp({ session }: BenchAppProps) {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [tracePreview, setTracePreview] = useState<string | null>(null);
   const [previewBatteryType, setPreviewBatteryType] = useState<BatteryType>('alkaline');
+  const [uTurnRunning, setUTurnRunning] = useState<UTurnDirection | null>(null);
+  const [uTurnResult, setUTurnResult] = useState<UTurnResult | null>(null);
 
   useEffect(() => {
     const bump = () => setTick((n) => n + 1);
@@ -120,6 +140,25 @@ export function BenchApp({ session }: BenchAppProps) {
       setStatusMessage('Trace exported below (clipboard unavailable).');
     }
   };
+
+  const handleUTurn = (direction: UTurnDirection) => {
+    setUTurnResult(null);
+    setUTurnRunning(direction);
+    void runAction(`U-Turn ${direction}`, async () => {
+      try {
+        setUTurnResult(await session.drive.runUTurn(direction));
+      } finally {
+        setUTurnRunning(null);
+      }
+    });
+  };
+
+  const uTurnStatus =
+    uTurnRunning !== null && session.drive.isManeuverActive()
+      ? `U-Turn: running ${uTurnRunning}…`
+      : uTurnResult
+        ? formatUTurnResult(uTurnResult)
+        : 'U-Turn: --';
 
   const calWarning = session.calibration.getWarning();
   const toasts: ToastItem[] = [];
@@ -425,6 +464,25 @@ export function BenchApp({ session }: BenchAppProps) {
           >
             Resume
           </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {UTURN_BUTTONS.map((btn) => (
+            <button
+              key={btn.direction}
+              type="button"
+              disabled={!caps.canRunUTurn}
+              onClick={() => handleUTurn(btn.direction)}
+              className="rounded bg-violet-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+            >
+              {btn.label}
+            </button>
+          ))}
+          <div
+            data-testid="uturn-status"
+            className="min-w-0 flex-1 truncate rounded border border-slate-700 bg-slate-900/70 px-2.5 py-1 text-xs text-slate-300"
+          >
+            {uTurnStatus}
+          </div>
         </div>
       </section>
 

@@ -134,6 +134,23 @@ export interface BrakeResult {
 /** Progressive brake mode: `full` brakes to a held stop; `step` lowers target speed by `BRAKE_TAP_STEP_RATIO` of max speed. */
 export type BrakeMode = 'full' | 'step';
 
+export const UTURN_DIRECTIONS = ['left', 'right'] as const;
+
+export type UTurnDirection = (typeof UTURN_DIRECTIONS)[number];
+
+export const UTURN_EXIT_REASONS = ['target_reached', 'trapped', 'max_legs', 'aborted'] as const;
+
+export type UTurnExitReason = (typeof UTURN_EXIT_REASONS)[number];
+
+export interface UTurnResult {
+  completed: boolean;
+  reason: UTurnExitReason;
+  direction: UTurnDirection;
+  legsUsed: number;
+  turnedDeg: number;
+  durationMs: number;
+}
+
 export interface HubAdapter {
   connect(): Promise<void>;
   disconnect(): Promise<void>;

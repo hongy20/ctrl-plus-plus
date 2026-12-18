@@ -6,6 +6,7 @@ import {
   HUB_IMU_ORIENTATION_PORT,
   STALL_HOLD_MS,
   STEER_CAL_SETTLE_MS,
+  UTURN_STEER_SETTLE_MS,
 } from '../core/constants.ts';
 import type { HubLedColor } from '../core/contracts.ts';
 import { DebugLogger } from '../core/debug-logger.ts';
@@ -598,5 +599,80 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     expect(session.hub.getHubBatteryPct()).toBe(100);
     expect(session.hub.getVoltageMv()).toBe(7630);
     expect(session.hub.getBatteryPct()).toBe(50);
+  });
+
+  it('exposes U-turn availability, runs a logged U-turn, and reports active-maneuver status', async () => {
+    const adapter = new MockHubAdapter('hub-sess-uturn', 'Buggy');
+    const logger = new DebugLogger({ enabled: true });
+    const session = new VehicleSession(adapter, logger);
+    expect(session.getCapabilities().canRunUTurn).toBe(false);
+    await connectSession(session, adapter, 85);
+    // Uncalibrated steering -> unavailable
+    expect(session.getCapabilities().canRunUTurn).toBe(false);
+
+    const calPromise = session.calibration.runSteering();
+    await flushMicrotasks();
+    expect(session.getCapabilities().canRunUTurn).toBe(false);
+    adapter.emitMessage(encodePosPacket(0x00, -100));
+    adapter.emitMessage(encodePosPacket(0x01, -90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, -100));
+    adapter.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await calPromise;
+
+    expect(session.getCapabilities().canRunUTurn).toBe(true);
+    expect(session.drive.isManeuverActive()).toBe(false);
+
+    const notified = vi.fn();
+    session.subscribe(notified);
+    const uturn = session.drive.runUTurn('right');
+    await flushMicrotasks();
+    expect(session.drive.isManeuverActive()).toBe(true);
+    expect(session.getCapabilities().canRunUTurn).toBe(false);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    await flushMicrotasks();
+    expect(session.getState()).toBe('DRIVING');
+    expect(session.getCapabilities().canRunUTurn).toBe(false);
+    expect(notified).toHaveBeenCalled();
+
+    // Clockwise turn: heading = -raw, so raw falls
+    let raw = 0;
+    let angle = 0;
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+    for (let i = 0; i < 120; i += 1) {
+      raw = Math.max(-175, raw - 3);
+      angle -= 4;
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, raw, 0, 0));
+      await vi.advanceTimersByTimeAsync(25);
+    }
+    const result = await uturn;
+    expect(result).toMatchObject({ completed: true, reason: 'target_reached', direction: 'right', legsUsed: 1 });
+    expect(session.drive.isManeuverActive()).toBe(false);
+    expect(session.getState()).toBe('READY');
+    expect(session.getCapabilities().canRunUTurn).toBe(true);
+    expect(
+      logger.getEntries().some((e) => e.dir === 'cmd' && e.tag === 'drive.runUTurn' && e.detail === 'right'),
+    ).toBe(true);
+
+    // Low battery cutoff -> unavailable
+    adapter.emitMessage(encodeBatteryPacket(5));
+    await flushMicrotasks();
+    expect(session.getCapabilities().canRunUTurn).toBe(false);
   });
 });
