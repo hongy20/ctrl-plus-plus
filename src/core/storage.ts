@@ -8,7 +8,7 @@ import {
   type HubProfile,
 } from './contracts.ts';
 
-export type CalibrationEpochScope = 'full' | 'speed';
+export type CalibrationEpochScope = 'full' | 'distance';
 
 const PROFILE_KEY_PREFIX = 'ctrlpp:hub:';
 const EPOCH_KEY_PREFIX = 'ctrlpp:epoch:';
@@ -25,7 +25,7 @@ let broadcastChannel: BroadcastChannel | null = null;
 let storageEventListenerAttached = false;
 
 function parseEpochScope(epoch: string): CalibrationEpochScope {
-  return epoch.startsWith('speed:') ? 'speed' : 'full';
+  return epoch.startsWith('distance:') ? 'distance' : 'full';
 }
 
 function getLocalStorage(): Storage | null {
@@ -232,7 +232,7 @@ function handleBroadcastMessage(event: MessageEvent): void {
   const payload = event.data as { hubId?: unknown; epoch?: unknown; scope?: unknown } | null;
   if (payload && typeof payload.hubId === 'string' && typeof payload.epoch === 'string') {
     const scope: CalibrationEpochScope =
-      payload.scope === 'full' || payload.scope === 'speed'
+      payload.scope === 'full' || payload.scope === 'distance'
         ? payload.scope
         : parseEpochScope(payload.epoch);
     notifyEpochListeners(payload.hubId, payload.epoch, scope);
@@ -555,7 +555,7 @@ export async function updateHubParameters(
     if (presetChanged) {
       rotateHubCalibrationEpoch(normalizedId, 'full');
     } else if (diameterChanged) {
-      rotateHubCalibrationEpoch(normalizedId, 'speed');
+      rotateHubCalibrationEpoch(normalizedId, 'distance');
     }
     return cloneProfile(updated);
   });

@@ -128,8 +128,9 @@
    | `DISTANCE_CAL_TRIM_SHRINK_RATIO` | Add | `0.75` | Forward distance multiplier after an obstacle stall |
    | `DISTANCE_CAL_TRIM_MAX_STALL_RETRIES` | Add | `2` | Maximum obstacle shrink retries during pre-drive trim |
 
-4. **IMU subscription, startup wait, and heading-hold phase separation.**
-   - *Decision*: `VehicleDriver.startDistanceCalibration()` calls `enableImuNotifications()` immediately when entering `CALIBRATING` (before or right alongside initial `moveSteerAndWait`), then checks `this.isImuFresh()`. If no fresh IMU reading exists yet, it awaits up to `DISTANCE_CAL_IMU_WAIT_MS` (`500 ms`) for the first `0x45` IMU frame. If no frame arrives in `500 ms`, it falls back directly to Phase 3 (`DistanceCalibrationSession.start()` with the homed `centerPos`).
+4. **IMU subscription, startup wait, no-IMU fallback warning, and heading-hold phase separation.**
+   - *Decision*: `VehicleDriver.startDistanceCalibration()` calls `enableImuNotifications()` immediately when entering `CALIBRATING` (before or right alongside initial `moveSteerAndWait`), then checks `this.isImuFresh()`. If no fresh IMU reading exists yet, it awaits up to `DISTANCE_CAL_IMU_WAIT_MS` (`500 ms`) for the first `0x45` IMU frame. If no frame arrives in `500 ms`, it sets `distanceCalTrimFallbackWarning` (`'Orientation sensor unavailable — skipped straight-tracking trim and drove using homed center.'`), records a `DistanceCal` state log entry, calls `this.notify()`, and falls back directly to Phase 3 (`DistanceCalibrationSession.start()` with the homed `centerPos`).
+   - `VehicleDriver` exposes `getDistanceCalibrationWarning()` and `clearDistanceCalibrationWarning()` (cleared automatically on `connect()`, `disconnect()`, `runSteeringCalibration()`, `startDistanceCalibration()`, `saveDistanceCalibration()`, and calibration epoch changes). `VehicleSession.calibration` exposes `getWarning()` and `clearWarning()`, and `BenchApp` renders a dismissible warning toast (`testId: 'distance-cal-warning-toast'`, `tone: 'warning'`, `role: 'alert'`) in `ToastStack` without shifting page layout.
    - During Phase 2 (pre-drive trim), `this.distanceCalDrivePhase` stays `false` and `HeadingHoldController` remains disengaged (even if `setHeadingHoldEnabled(true)` is toggled while trimming). Mid-trim staleness (`now - imu.updatedAt > HEADING_HOLD_IMU_STALE_MS`) aborts trim cleanly because quiet-interval polling (`120 ms`) keeps IMU updates fresh on working hubs.
    - Only when Phase 3 starts does `VehicleDriver` re-center via `moveSteerAndWait(confirmedCenterPos, ...)`, set `distanceCalDrivePhase = true`, and engage `HeadingHoldController` (if `headingHoldEnabled && isImuFresh()`).
 
@@ -141,10 +142,10 @@
        - `src/driver/state-machine.ts`: `DriverAction` `'startDistanceCalibration'`, `'saveDistanceCalibration'`.
        - `src/driver/telemetry.ts`: `computeDistanceCalTargetDeg`.
        - `src/driver/calibration.ts`: `DistanceCalibrationContext`, `DistanceCalibrationSession`.
-       - `src/driver/vehicle-driver.ts`: `startDistanceCalibration()`, `saveDistanceCalibration()`, `isDistanceCalibrationCompleted()`, `getDistanceCalibrationTheoreticalMeters()`, `distanceCalDrivePhase`.
-       - `src/session/vehicle-session.ts`: `SessionCapabilities` (`canStartDistanceCalibration`, `canSaveDistanceCalibration`), `session.calibration` (`startDistance()`, `saveDistance()`, `isDistanceRunCompleted()`, `getDistanceTheoreticalMeters()`), logged tags `'calibration.startDistance'` / `'calibration.saveDistance'`.
+       - `src/driver/vehicle-driver.ts`: `startDistanceCalibration()`, `saveDistanceCalibration()`, `isDistanceCalibrationCompleted()`, `getDistanceCalibrationTheoreticalMeters()`, `getDistanceCalibrationWarning()`, `clearDistanceCalibrationWarning()`, `distanceCalDrivePhase`.
+       - `src/session/vehicle-session.ts`: `SessionCapabilities` (`canStartDistanceCalibration`, `canSaveDistanceCalibration`), `session.calibration` (`startDistance()`, `saveDistance()`, `isDistanceRunCompleted()`, `getDistanceTheoreticalMeters()`, `getWarning()`, `clearWarning()`), logged tags `'calibration.startDistance'` / `'calibration.saveDistance'`.
        - `src/components/DistanceCalRuler.tsx` (replacing `SpeedCalRuler.tsx`) + `DistanceCalRulerProps` + `distance-cal-*` `data-testid` attributes.
-       - `src/bench/BenchApp.tsx`: `Start 1m Distance Cal`, `Save Distance Cal`, `'Start Distance Cal'` / `'Save Distance Cal'` toast labels.
+       - `src/bench/BenchApp.tsx`: `Start 1m Distance Cal`, `Save Distance Cal`, `'Start Distance Cal'` / `'Save Distance Cal'` toast labels, plus `distance-cal-warning-toast`.
        - `openspec/glossary.md` & `scripts/opds/book-order.json`: `Distance correction` / `One-meter distance calibration` / `"Steering & Distance Calibration"`.
 
 ## Risks / Trade-offs
@@ -156,6 +157,4 @@
 
 ## Open Questions
 
-1. **Missing orientation telemetry at distance calibration start**: The proposal/design falls back to starting the `1.0 m` drive directly with the homed `centerPos` if no IMU update arrives within `500 ms` (matching mock/headless hubs). Confirm whether a physical hub without IMU updates should fall back as proposed or abort strictly.
-2. **Heading hold during the `1.0 m` drive after trim confirmation**: Once pre-drive trim confirms the vehicle rolls within `±2°` unassisted, should `HeadingHoldController` stay engaged during the `1.0 m` drive as a live safeguard against floor bumps/linkage shift (proposed), or drive strictly open-loop on the trimmed `centerPos` without live heading-hold corrections?
-3. **Physical `42124` tuning**: Confirm `DISTANCE_CAL_TRIM_MAX_ATTEMPTS = 5`, `DISTANCE_CAL_TRIM_GAIN = 0.35`, and `DISTANCE_CAL_TRIM_SPEED = 35` on floor bench tests during apply.
+- **Physical `42124` tuning**: Confirm `DISTANCE_CAL_TRIM_MAX_ATTEMPTS = 5`, `DISTANCE_CAL_TRIM_GAIN = 0.35`, and `DISTANCE_CAL_TRIM_SPEED = 35` on floor bench tests (`tasks.md` 5.3). (Earlier questions on no-IMU fallback warning and `1.0 m` heading hold were confirmed by the user during review.)

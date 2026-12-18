@@ -7,10 +7,12 @@ import {
   HUB_IMU_ORIENTATION_PORT,
   HUB_VOLTAGE_PORT,
   STALL_HOLD_MS,
+  DISTANCE_CAL_IMU_WAIT_MS,
+  DISTANCE_CAL_TRIM_METERS,
   STATUS_TOAST_MS,
   STEER_CAL_SETTLE_MS,
 } from '../core/constants.ts';
-import { computeSpeedCalTargetDeg } from '../driver/telemetry.ts';
+import { computeDistanceCalTargetDeg } from '../driver/telemetry.ts';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
 import { DebugLogger } from '../core/debug-logger.ts';
 import { VehicleSession } from '../session/vehicle-session.ts';
@@ -163,8 +165,8 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
     expect(container.textContent).toContain('Battery: 85% (8.38V)');
     expect(container.textContent).toContain('Heading: --');
-    expect(container.textContent).not.toContain('Cancel Speed Cal');
-    expect(findButton('Start 1m Speed Cal').disabled).toBe(true);
+    expect(container.textContent).not.toContain('Cancel Distance Cal');
+    expect(findButton('Start 1m Distance Cal').disabled).toBe(true);
 
     // LED update
     await act(async () => {
@@ -201,7 +203,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       await flushMicrotasks();
     });
     expect(session.drive.isSteeringReady()).toBe(true);
-    expect(findButton('Start 1m Speed Cal').disabled).toBe(false);
+    expect(findButton('Start 1m Distance Cal').disabled).toBe(false);
     expect(container.querySelector('[data-testid="steering-cal-summary"]')?.textContent).toBe(
       'Steering Cal: [-90°, 90°] · center 0°',
     );
@@ -348,7 +350,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     }
   });
 
-  it('displays live IMU heading while active, runs rolling steering cal, adjusts 1m speed via SpeedCalRuler, and saves kCal', async () => {
+  it('displays live IMU heading while active, runs rolling steering cal, adjusts 1m distance via DistanceCalRuler, and saves kCal', async () => {
     const adapter = new MockHubAdapter('hub-bench-imu', 'Buggy');
     const session = new VehicleSession(adapter);
 
@@ -364,8 +366,8 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
 
     expect(container.textContent).toContain('Heading: --');
-    expect(findButton('Start 1m Speed Cal').disabled).toBe(true);
-    expect(findButton('Save Speed Cal').disabled).toBe(true);
+    expect(findButton('Start 1m Distance Cal').disabled).toBe(true);
+    expect(findButton('Save Distance Cal').disabled).toBe(true);
 
     // Passive IMU frame in READY stays ignored
     await act(async () => {
@@ -405,21 +407,55 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(container.querySelector('[data-testid="steering-cal-summary"]')?.textContent).toBe(
       'Steering Cal: [-36°, 44°] · center 4°',
     );
-    expect(findButton('Start 1m Speed Cal').disabled).toBe(false);
+    expect(findButton('Start 1m Distance Cal').disabled).toBe(false);
 
-    // Start 1m speed calibration -> subscribes IMU, renders live heading, completes drive, then clears Heading to '--'
-    const speedTargetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36);
+    // Start 1m distance calibration -> runs straight trim, updates center summary, completes drive, then clears Heading to '--'
+    const trimDeg = computeDistanceCalTargetDeg(75.1, 28 / 36, DISTANCE_CAL_TRIM_METERS);
+    const distanceTargetDeg = computeDistanceCalTargetDeg(75.1, 28 / 36);
     await act(async () => {
-      findButton('Start 1m Speed Cal').click();
+      findButton('Start 1m Distance Cal').click();
       await flushMicrotasks();
       adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
-      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
       await flushMicrotasks();
     });
     expect(container.textContent).toContain('Heading: 0.0°');
 
     await act(async () => {
-      adapter.emitMessage(encodePosPacket(0x00, -speedTargetDeg));
+      // Pass 1 drifts +10° clockwise (raw -10 for imuYawPolarity=-1) -> trims center from 4 to 1 (4 + round(-3.5))
+      adapter.emitMessage(encodePosPacket(0x00, -trimDeg));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -10, 0, 0));
+      await vi.advanceTimersByTimeAsync(120);
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -10, 0, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS - 120);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(120);
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -10, 0, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS - 120);
+      await flushMicrotasks();
+
+      // Pass 2 centered at 1 confirms 0° drift & reverses back to 0 before 1m launch
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -10, 0, 0));
+      adapter.emitMessage(encodePosPacket(0x01, 1));
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -trimDeg));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -10, 0, 0));
+      await vi.advanceTimersByTimeAsync(120);
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -10, 0, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS - 120);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(120);
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -10, 0, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS - 120);
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="steering-cal-summary"]')?.textContent).toBe(
+      'Steering Cal: [-36°, 44°] · center 1°',
+    );
+
+    await act(async () => {
+      adapter.emitMessage(encodePosPacket(0x00, -distanceTargetDeg));
       await flushMicrotasks();
       await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
       await flushMicrotasks();
@@ -427,9 +463,9 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(container.textContent).toContain('Heading: --');
 
     expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('CALIBRATING');
-    expect(findButton('Save Speed Cal').disabled).toBe(false);
-    expect(container.querySelector('[data-testid="speed-cal-kcal-preview"]')?.textContent).toBe(
-      'kCal: 1.000',
+    expect(findButton('Save Distance Cal').disabled).toBe(false);
+    expect(container.querySelector('[data-testid="distance-cal-k-preview"]')?.textContent).toBe(
+      'Distance correction: 1.000',
     );
 
     for (let i = 0; i < 4; i += 1) {
@@ -437,12 +473,12 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
         findButton('+1 cm').click();
       });
     }
-    expect(container.querySelector('[data-testid="speed-cal-kcal-preview"]')?.textContent).toBe(
-      'kCal: 1.040',
+    expect(container.querySelector('[data-testid="distance-cal-k-preview"]')?.textContent).toBe(
+      'Distance correction: 1.040',
     );
 
     await act(async () => {
-      findButton('Save Speed Cal').click();
+      findButton('Save Distance Cal').click();
       await flushMicrotasks();
     });
 
@@ -636,5 +672,81 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     expect(session.drive.isHeadingHoldEnabled()).toBe(false);
     expect(statusSlot.textContent).toBe('Heading Hold: --');
     expect(driveSectionSnapshot()).toBe(initialSnapshot);
+  });
+
+  it('renders dismissible distance-cal-warning-toast without shifting layout when IMU is missing', async () => {
+    const adapter = new MockHubAdapter('hub-bench-noimu-warn', 'Buggy');
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    await act(async () => {
+      findButton('Connect').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(90));
+      await flushMicrotasks();
+    });
+
+    // Complete rolling steering calibration -> center 0
+    await act(async () => {
+      findButton('Run Steering Cal').click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -100));
+      adapter.emitMessage(encodePosPacket(0x01, -90));
+      await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, -100));
+      adapter.emitMessage(encodePosPacket(0x01, 90));
+      await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x00, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+      adapter.emitMessage(encodePosPacket(0x01, 0));
+      await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+      await flushMicrotasks();
+    });
+
+    const steerSummary = container.querySelector('[data-testid="steering-cal-summary"]') as HTMLElement;
+    const summaryRectBefore = steerSummary.getBoundingClientRect();
+    const layoutSnapshot = `${summaryRectBefore.top}:${summaryRectBefore.left}:${summaryRectBefore.height}`;
+
+    // Start 1m distance cal with no IMU -> 500 ms wait triggers fallback warning toast inside toast-stack
+    await act(async () => {
+      findButton('Start 1m Distance Cal').click();
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(DISTANCE_CAL_IMU_WAIT_MS);
+      await flushMicrotasks();
+    });
+
+    const toastStack = container.querySelector('[data-testid="toast-stack"]');
+    const warningToast = toastStack?.querySelector('[data-testid="distance-cal-warning-toast"]');
+    expect(warningToast).toBeTruthy();
+    expect(warningToast?.getAttribute('role')).toBe('alert');
+    expect(warningToast?.textContent).toMatch(/unavailable/i);
+
+    const summaryRectDuring = steerSummary.getBoundingClientRect();
+    expect(`${summaryRectDuring.top}:${summaryRectDuring.left}:${summaryRectDuring.height}`).toBe(
+      layoutSnapshot,
+    );
+
+    // Dismiss clears toast without waiting for save
+    const dismissBtn = warningToast?.querySelector('button') as HTMLButtonElement;
+    expect(dismissBtn?.textContent).toBe('Dismiss');
+    await act(async () => {
+      dismissBtn.click();
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="distance-cal-warning-toast"]')).toBeNull();
+    expect(session.calibration.getWarning()).toBeNull();
   });
 });

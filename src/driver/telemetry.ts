@@ -5,7 +5,7 @@ import {
   HUB_VOLTAGE_PORT,
   HUB_VOLTAGE_RAW_MAX,
   HUB_VOLTAGE_SCALE_MV,
-  SPEED_CAL_TARGET_METERS,
+  DISTANCE_CAL_TARGET_METERS,
 } from '../core/constants.ts';
 import type {
   ImuAxis,
@@ -52,10 +52,10 @@ export function computeSpeedMpsFromDegPerSec(
 }
 
 /** Compute required motor encoder degrees to travel targetMeters along the floor. */
-export function computeSpeedCalTargetDeg(
+export function computeDistanceCalTargetDeg(
   tireDiameterMm: number,
   driveGearRatio: number,
-  targetMeters = SPEED_CAL_TARGET_METERS,
+  targetMeters = DISTANCE_CAL_TARGET_METERS,
 ): number {
   const wheelCircumferenceM = Math.PI * (tireDiameterMm / 1000);
   return Math.round((targetMeters / wheelCircumferenceM) * 360 * driveGearRatio);

@@ -21,7 +21,7 @@
 ## ADDED Requirements
 
 ### Requirement: Pre-drive straight-tracking trim during distance calibration
-With heading data arriving within `500 ms`, the system SHALL run up to `5` short forward-and-reverse passes (`40 cm` max, `15°` veer cutoff, `20 cm` obstacle shrink floor, `2` retries). Each pass SHALL reverse exact travel to start. Within `2°` drift, it SHALL update session center and start the `1.0 m` drive. Else it SHALL trim within half-span and abort on failure. Without startup heading, it SHALL use the homed center.
+With heading data arriving within `500 ms`, the system SHALL run up to `5` short forward-and-reverse passes (`40 cm` max, `15°` veer cutoff, `20 cm` obstacle shrink floor, `2` retries), reversing exact travel each pass. Within `2°` drift, it SHALL update session center and start the `1.0 m` drive; else it SHALL trim within half-span and abort on failure. Without startup heading, it SHALL warn and use homed center.
 
 #### Scenario: Confirms straight tracking on first pass and returns to start before 1-meter drive
 - **WHEN** distance calibration centers steering to the homed midpoint, receives fresh heading data, rolls forward up to `40 cm`, and stops with settled heading drift within `2°`.
@@ -53,7 +53,7 @@ With heading data arriving within `500 ms`, the system SHALL run up to `5` short
 
 #### Scenario: Falls back to homed center when hub provides no orientation data
 - **WHEN** distance calibration centers steering and no hub orientation data arrives within `500 ms`.
-- **THEN** no back-and-forth trim passes run, the vehicle keeps the homed steering center, and the `1.0 m` drive starts directly.
+- **THEN** no back-and-forth trim passes run, the system raises a trim-skipped fallback warning while keeping the homed steering center, and the `1.0 m` drive starts directly.
 
 #### Scenario: Aborts trim cleanly on profile reset, tire diameter change, or emergency stop
 - **WHEN** calibration resets, tire diameter changes, hub forgetting occurs, or emergency stop triggers during pre-drive straight-tracking trim.

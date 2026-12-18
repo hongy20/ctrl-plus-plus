@@ -1,9 +1,22 @@
 import {
   CALIBRATION_STALL_TIMEOUT_MS,
+  DISTANCE_CAL_DRIVE_SPEED,
+  DISTANCE_CAL_TARGET_METERS,
+  DISTANCE_CAL_TIMEOUT_MS,
+  DISTANCE_CAL_TRIM_DEADBAND_DEG,
+  DISTANCE_CAL_TRIM_EARLY_YAW_DEG,
+  DISTANCE_CAL_TRIM_GAIN,
+  DISTANCE_CAL_TRIM_MAX_ATTEMPTS,
+  DISTANCE_CAL_TRIM_MAX_OFFSET_RATIO,
+  DISTANCE_CAL_TRIM_MAX_STALL_RETRIES,
+  DISTANCE_CAL_TRIM_MAX_STEP_DEG,
+  DISTANCE_CAL_TRIM_METERS,
+  DISTANCE_CAL_TRIM_MIN_METERS,
+  DISTANCE_CAL_TRIM_SHRINK_RATIO,
+  DISTANCE_CAL_TRIM_SPEED,
+  DISTANCE_CAL_TRIM_TIMEOUT_MS,
+  HEADING_HOLD_IMU_STALE_MS,
   MIN_STEER_SPAN_DEG,
-  SPEED_CAL_DRIVE_SPEED,
-  SPEED_CAL_TARGET_METERS,
-  SPEED_CAL_TIMEOUT_MS,
   STALL_HOLD_MS,
   STALL_SPEED_DEG_S,
   STEER_CAL_MAX_POWER,
@@ -14,9 +27,11 @@ import {
   STEER_CAL_SPEED,
   STEER_END_STATE,
   STEER_MAX_POWER,
+  STEER_SPEED,
 } from '../core/constants.ts';
 import type {
   HubProfile,
+  ImuOrientationTelemetry,
   MotorPolarity,
   MotorTelemetry,
   SteeringCalibrationLimits,
@@ -33,7 +48,7 @@ import {
   encodeStartPower,
   encodeStartSpeed,
 } from '../lwp/codec.ts';
-import { computeSpeedCalTargetDeg, computeTheoreticalMeters } from './telemetry.ts';
+import { computeDistanceCalTargetDeg, computeTheoreticalMeters } from './telemetry.ts';
 
 const STALL_POLL_INTERVAL_MS = 25;
 const STALL_MOTION_MIN_DEG = 2;
@@ -356,7 +371,7 @@ export interface SteeringCalibrationContext {
   onCommitted: (limits: SteeringCalibrationLimits) => void;
 }
 
-export interface SpeedCalibrationContext {
+export interface DistanceCalibrationContext {
   hubId: string;
   drivePort: number;
   drivePolarity: MotorPolarity;
@@ -366,6 +381,30 @@ export interface SpeedCalibrationContext {
   getPortTelemetry: (portId: number) => MotorTelemetry | null;
   subscribeTelemetry: (listener: (portId: number, telemetry: MotorTelemetry) => void) => () => void;
   registerAbort: (cleanup: () => void) => () => void;
+}
+
+export interface StraightTrackingTrimContext {
+  hubId: string;
+  drivePort: number;
+  drivePolarity: MotorPolarity;
+  steerPort: number;
+  steerPolarity: MotorPolarity;
+  tireDiameterMm: number;
+  driveGearRatio: number;
+  limits: SteeringCalibrationLimits;
+  send: (packet: Uint8Array) => Promise<void>;
+  getPortTelemetry: (portId: number) => MotorTelemetry | null;
+  subscribeTelemetry: (listener: (portId: number, telemetry: MotorTelemetry) => void) => () => void;
+  getImuTelemetry: () => ImuOrientationTelemetry | null;
+  subscribeImu: (listener: (imu: ImuOrientationTelemetry) => void) => () => void;
+  registerAbort: (cleanup: () => void) => () => void;
+  isAborted?: () => Error | null;
+}
+
+export interface StraightTrackingTrimResult {
+  centerPos: number;
+  attempts: number;
+  measuredYawDeltaDeg: number;
 }
 
 /** Run 2-pass forward-rolling steering homing with exact reverse-to-start passes and atomic commit. */
@@ -417,7 +456,7 @@ export async function runSteeringCalibrationFlow(
     await ctx.send(encodeStartPower(ctx.steerPort, 0)).catch(() => undefined);
   };
 
-  const maxRollDeg = computeSpeedCalTargetDeg(
+  const maxRollDeg = computeDistanceCalTargetDeg(
     ctx.tireDiameterMm,
     ctx.driveGearRatio,
     STEER_CAL_MAX_ROLL_METERS,
@@ -799,7 +838,478 @@ export async function runSteeringCalibrationFlow(
   }
 }
 
-interface PendingSpeedCal {
+/**
+ * Run orientation-guided forward-and-reverse straight-tracking trim before 1m distance calibration.
+ * Reverses exact post-coast travel back to the start mark on every non-stalled pass (including confirmation).
+ */
+export async function runStraightTrackingTrimFlow(
+  ctx: StraightTrackingTrimContext,
+): Promise<StraightTrackingTrimResult> {
+  const expectedEpoch = getHubCalibrationEpoch(ctx.hubId);
+  let abortReason: Error | null = null;
+  let activePassAbort: ((reason: Error) => void) | null = null;
+
+  const triggerAbort = (reason: Error) => {
+    if (abortReason) {
+      return;
+    }
+    abortReason = reason;
+    activePassAbort?.(reason);
+  };
+
+  const effectiveAbort = (): Error | null => abortReason ?? ctx.isAborted?.() ?? null;
+
+  const unsubscribeEpoch = onHubCalibrationEpochChange((changedHubId) => {
+    if (changedHubId === ctx.hubId) {
+      triggerAbort(new Error('Distance calibration invalidated by profile reset or change.'));
+    }
+  });
+  const unregisterAbort = ctx.registerAbort(() => {
+    triggerAbort(new Error('Distance calibration aborted.'));
+  });
+
+  const registerPassAbort = (cleanupFn: () => void) => {
+    const handler = () => cleanupFn();
+    activePassAbort = handler;
+    return () => {
+      if (activePassAbort === handler) {
+        activePassAbort = null;
+      }
+    };
+  };
+
+  const driveStopCtx: DriveStopWaitContext = {
+    drivePort: ctx.drivePort,
+    getPortTelemetry: ctx.getPortTelemetry,
+    subscribeTelemetry: ctx.subscribeTelemetry,
+    registerAbort: registerPassAbort,
+    isAborted: effectiveAbort,
+  };
+
+  const stopDriveOnFailure = async () => {
+    await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+    await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
+  };
+
+  const isImuFresh = (now: number): ImuOrientationTelemetry | null => {
+    const imu = ctx.getImuTelemetry();
+    if (!imu || now - imu.updatedAt > HEADING_HOLD_IMU_STALE_MS) {
+      return null;
+    }
+    return imu;
+  };
+
+  let rollTargetDeg = computeDistanceCalTargetDeg(
+    ctx.tireDiameterMm,
+    ctx.driveGearRatio,
+    DISTANCE_CAL_TRIM_METERS,
+  );
+  const minRollTargetDeg = computeDistanceCalTargetDeg(
+    ctx.tireDiameterMm,
+    ctx.driveGearRatio,
+    DISTANCE_CAL_TRIM_MIN_METERS,
+  );
+
+  const rawCenter = ctx.limits.centerPos;
+  const halfLeft = rawCenter - ctx.limits.leftLimit;
+  const halfRight = ctx.limits.rightLimit - rawCenter;
+  const minCenter = Math.min(
+    rawCenter,
+    Math.max(
+      ctx.limits.leftLimit + 1,
+      rawCenter - Math.floor(halfLeft * DISTANCE_CAL_TRIM_MAX_OFFSET_RATIO),
+    ),
+  );
+  const maxCenter = Math.max(
+    rawCenter,
+    Math.min(
+      ctx.limits.rightLimit - 1,
+      rawCenter + Math.floor(halfRight * DISTANCE_CAL_TRIM_MAX_OFFSET_RATIO),
+    ),
+  );
+
+  const forwardTrimPass = async (
+    targetDeg: number,
+    headingStart: number,
+  ): Promise<'reached' | 'early-yaw' | 'stalled' | 'timeout' | 'stale-imu'> => {
+    const abortErr = effectiveAbort();
+    if (abortErr) {
+      throw abortErr;
+    }
+    const startDriveDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? 0;
+    const passStartAt = Date.now();
+    await ctx.send(
+      encodeStartSpeed(ctx.drivePort, DISTANCE_CAL_TRIM_SPEED * ctx.drivePolarity, 100, 0),
+    );
+    const postSendAbort = effectiveAbort();
+    if (postSendAbort) {
+      throw postSendAbort;
+    }
+
+    return new Promise<'reached' | 'early-yaw' | 'stalled' | 'timeout' | 'stale-imu'>(
+      (resolve, reject) => {
+        let settled = false;
+        const driveStall = new StallTracker(passStartAt);
+
+        const cleanup = () => {
+          clearInterval(pollTimer);
+          clearTimeout(timeoutTimer);
+          unsubscribeTelemetry();
+          unsubscribeImu();
+          if (activePassAbort === abortPass) {
+            activePassAbort = null;
+          }
+        };
+
+        const abortPass = (err: Error) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+        activePassAbort = abortPass;
+
+        const finishPass = (
+          outcome: 'reached' | 'early-yaw' | 'stalled' | 'timeout' | 'stale-imu',
+        ) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve(outcome);
+        };
+
+        const evaluateDrive = (tel: MotorTelemetry, now: number) => {
+          if (settled || tel.updatedAt < passStartAt) {
+            return;
+          }
+          if (Math.abs(tel.angleDeg - startDriveDeg) >= targetDeg) {
+            finishPass('reached');
+            return;
+          }
+          if (driveStall.evaluate(tel, now)) {
+            finishPass('stalled');
+          }
+        };
+
+        const evaluateImu = (now: number) => {
+          if (settled) {
+            return;
+          }
+          const imu = isImuFresh(now);
+          if (!imu) {
+            finishPass('stale-imu');
+            return;
+          }
+          if (Math.abs(imu.headingDeg - headingStart) >= DISTANCE_CAL_TRIM_EARLY_YAW_DEG) {
+            finishPass('early-yaw');
+          }
+        };
+
+        const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
+          if (portId === ctx.drivePort) {
+            evaluateDrive(tel, Date.now());
+          }
+        });
+
+        const unsubscribeImu = ctx.subscribeImu(() => {
+          evaluateImu(Date.now());
+        });
+
+        const pollTimer = setInterval(() => {
+          const now = Date.now();
+          evaluateImu(now);
+          const current = ctx.getPortTelemetry(ctx.drivePort);
+          if (current) {
+            evaluateDrive(current, now);
+          }
+        }, STALL_POLL_INTERVAL_MS);
+
+        const timeoutTimer = setTimeout(() => {
+          finishPass('timeout');
+        }, DISTANCE_CAL_TRIM_TIMEOUT_MS);
+      },
+    );
+  };
+
+  const reverseTrimPass = async (targetDeg: number): Promise<void> => {
+    const abortErr = effectiveAbort();
+    if (abortErr) {
+      throw abortErr;
+    }
+    if (targetDeg < 1) {
+      return;
+    }
+
+    const startDriveDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? 0;
+    const returnStartAt = Date.now();
+    await ctx.send(
+      encodeStartSpeed(ctx.drivePort, -DISTANCE_CAL_TRIM_SPEED * ctx.drivePolarity, 100, 0),
+    );
+    const postSendAbort = effectiveAbort();
+    if (postSendAbort) {
+      throw postSendAbort;
+    }
+
+    const outcome = await new Promise<'reached' | 'stalled' | 'timeout' | 'stale-imu'>(
+      (resolve, reject) => {
+        let settled = false;
+        const driveStall = new StallTracker(returnStartAt);
+
+        const cleanup = () => {
+          clearInterval(pollTimer);
+          clearTimeout(timeoutTimer);
+          unsubscribeTelemetry();
+          unsubscribeImu();
+          if (activePassAbort === abortPass) {
+            activePassAbort = null;
+          }
+        };
+
+        const abortPass = (err: Error) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+        activePassAbort = abortPass;
+
+        const finishReturn = (result: 'reached' | 'stalled' | 'timeout' | 'stale-imu') => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve(result);
+        };
+
+        const evaluateDrive = (tel: MotorTelemetry, now: number) => {
+          if (settled || tel.updatedAt < returnStartAt) {
+            return;
+          }
+          if (Math.abs(tel.angleDeg - startDriveDeg) >= targetDeg) {
+            finishReturn('reached');
+            return;
+          }
+          if (driveStall.evaluate(tel, now)) {
+            finishReturn('stalled');
+          }
+        };
+
+        const evaluateImu = (now: number) => {
+          if (settled) {
+            return;
+          }
+          if (!isImuFresh(now)) {
+            finishReturn('stale-imu');
+          }
+        };
+
+        const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
+          if (portId === ctx.drivePort) {
+            evaluateDrive(tel, Date.now());
+          }
+        });
+
+        const unsubscribeImu = ctx.subscribeImu(() => {
+          evaluateImu(Date.now());
+        });
+
+        const pollTimer = setInterval(() => {
+          const now = Date.now();
+          evaluateImu(now);
+          const current = ctx.getPortTelemetry(ctx.drivePort);
+          if (current) {
+            evaluateDrive(current, now);
+          }
+        }, STALL_POLL_INTERVAL_MS);
+
+        const timeoutTimer = setTimeout(() => {
+          finishReturn('timeout');
+        }, DISTANCE_CAL_TRIM_TIMEOUT_MS);
+      },
+    );
+
+    if (outcome !== 'reached') {
+      await stopDriveOnFailure();
+      if (outcome === 'stalled') {
+        throw new Error('Straight-tracking trim aborted due to drive motor stall on return.');
+      }
+      if (outcome === 'stale-imu') {
+        throw new Error('Straight-tracking trim aborted: orientation updates stalled during return.');
+      }
+      throw new Error(
+        `Straight-tracking trim return pass timed out after ${DISTANCE_CAL_TRIM_TIMEOUT_MS} ms.`,
+      );
+    }
+
+    await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+    const postBrakeAbort = effectiveAbort();
+    if (postBrakeAbort) {
+      throw postBrakeAbort;
+    }
+    await waitDriveStopped(driveStopCtx);
+  };
+
+  try {
+    if (
+      !Number.isFinite(rollTargetDeg) ||
+      rollTargetDeg < 1 ||
+      !Number.isFinite(minRollTargetDeg) ||
+      minRollTargetDeg < 1
+    ) {
+      throw new Error(`Invalid straight-tracking trim displacement: ${rollTargetDeg}°.`);
+    }
+
+    let candidateCenter = rawCenter;
+    let attempts = 0;
+    let stallRetries = 0;
+
+    while (attempts < DISTANCE_CAL_TRIM_MAX_ATTEMPTS) {
+      const preMoveAbort = effectiveAbort();
+      if (preMoveAbort) {
+        throw preMoveAbort;
+      }
+
+      await moveSteerAndWait(
+        {
+          steerPort: ctx.steerPort,
+          send: ctx.send,
+          getPortTelemetry: ctx.getPortTelemetry,
+          subscribeTelemetry: ctx.subscribeTelemetry,
+          registerAbort: registerPassAbort,
+          isAborted: effectiveAbort,
+        },
+        candidateCenter,
+        STEER_SPEED,
+        STEER_MAX_POWER,
+      );
+
+      const postSteerAbort = effectiveAbort();
+      if (postSteerAbort) {
+        throw postSteerAbort;
+      }
+
+      const startImu = isImuFresh(Date.now());
+      if (!startImu) {
+        await stopDriveOnFailure();
+        throw new Error('Straight-tracking trim aborted: orientation updates stalled.');
+      }
+
+      const headingStart = startImu.headingDeg;
+      const startDriveDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? 0;
+      const outcome = await forwardTrimPass(rollTargetDeg, headingStart);
+
+      if (outcome === 'timeout' || outcome === 'stale-imu') {
+        await stopDriveOnFailure();
+        if (outcome === 'stale-imu') {
+          throw new Error('Straight-tracking trim aborted: orientation updates stalled.');
+        }
+        throw new Error(
+          `Straight-tracking trim forward pass timed out after ${DISTANCE_CAL_TRIM_TIMEOUT_MS} ms.`,
+        );
+      }
+
+      await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+      const postBrakeAbort = effectiveAbort();
+      if (postBrakeAbort) {
+        throw postBrakeAbort;
+      }
+
+      await waitDriveStopped(driveStopCtx);
+      const postStopAbort = effectiveAbort();
+      if (postStopAbort) {
+        throw postStopAbort;
+      }
+
+      const endDriveDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? startDriveDeg;
+      const traveledDeg = Math.abs(endDriveDeg - startDriveDeg);
+
+      if (outcome === 'stalled') {
+        const nextTargetDeg = Math.floor(traveledDeg * DISTANCE_CAL_TRIM_SHRINK_RATIO);
+        stallRetries += 1;
+        if (
+          nextTargetDeg < minRollTargetDeg ||
+          stallRetries > DISTANCE_CAL_TRIM_MAX_STALL_RETRIES
+        ) {
+          await stopDriveOnFailure();
+          throw new Error('Not enough clear space for straight-tracking trim.');
+        }
+        rollTargetDeg = nextTargetDeg;
+        await reverseTrimPass(traveledDeg);
+        continue;
+      }
+
+      const endImu = isImuFresh(Date.now());
+      if (!endImu) {
+        await stopDriveOnFailure();
+        throw new Error('Straight-tracking trim aborted: orientation updates stalled.');
+      }
+
+      const rawDeltaYaw = endImu.headingDeg - headingStart;
+      const deltaYaw = Object.is(rawDeltaYaw, -0) ? 0 : rawDeltaYaw;
+      attempts += 1;
+
+      await reverseTrimPass(traveledDeg);
+      const postReturnAbort = effectiveAbort();
+      if (postReturnAbort) {
+        throw postReturnAbort;
+      }
+      if (getHubCalibrationEpoch(ctx.hubId) !== expectedEpoch) {
+        throw new Error('Distance calibration invalidated by profile reset or change.');
+      }
+
+      if (outcome === 'reached' && Math.abs(deltaYaw) <= DISTANCE_CAL_TRIM_DEADBAND_DEG) {
+        return {
+          centerPos: candidateCenter,
+          attempts,
+          measuredYawDeltaDeg: deltaYaw,
+        };
+      }
+
+      if (attempts >= DISTANCE_CAL_TRIM_MAX_ATTEMPTS) {
+        await stopDriveOnFailure();
+        throw new Error(
+          `Straight-tracking trim did not converge within ${DISTANCE_CAL_TRIM_MAX_ATTEMPTS} passes.`,
+        );
+      }
+
+      let rawStep = Math.round(-deltaYaw * DISTANCE_CAL_TRIM_GAIN);
+      if (rawStep === 0 && Math.abs(deltaYaw) > DISTANCE_CAL_TRIM_DEADBAND_DEG) {
+        rawStep = deltaYaw > 0 ? -1 : 1;
+      }
+      const step = Math.max(
+        -DISTANCE_CAL_TRIM_MAX_STEP_DEG,
+        Math.min(DISTANCE_CAL_TRIM_MAX_STEP_DEG, rawStep),
+      );
+      const bounded = Math.max(
+        minCenter,
+        Math.min(maxCenter, candidateCenter + step * ctx.steerPolarity),
+      );
+      const nextCenter = Object.is(bounded, -0) ? 0 : bounded;
+      if (nextCenter === candidateCenter) {
+        await stopDriveOnFailure();
+        throw new Error('Straight-tracking trim reached steering adjustment limit without converging.');
+      }
+      candidateCenter = nextCenter;
+    }
+
+    await stopDriveOnFailure();
+    throw new Error(
+      `Straight-tracking trim did not converge within ${DISTANCE_CAL_TRIM_MAX_ATTEMPTS} passes.`,
+    );
+  } finally {
+    unsubscribeEpoch();
+    unregisterAbort();
+  }
+}
+
+interface PendingDistanceCal {
   hubId: string;
   boundTireDiameterMm: number;
   boundDriveGearRatio: number;
@@ -808,9 +1318,9 @@ interface PendingSpeedCal {
   completed: boolean;
 }
 
-/** Manages the Cancel-free 2-step 1m speed calibration run and atomic save lifecycle. */
-export class SpeedCalibrationSession {
-  private pending: PendingSpeedCal | null = null;
+/** Manages the Cancel-free 2-step 1m distance calibration run and atomic save lifecycle. */
+export class DistanceCalibrationSession {
+  private pending: PendingDistanceCal | null = null;
   private activeAbort: ((err: Error) => void) | null = null;
 
   hasPending(): boolean {
@@ -832,21 +1342,21 @@ export class SpeedCalibrationSession {
     );
   }
 
-  async start(ctx: SpeedCalibrationContext): Promise<void> {
-    const targetDeg = computeSpeedCalTargetDeg(
+  async start(ctx: DistanceCalibrationContext): Promise<void> {
+    const targetDeg = computeDistanceCalTargetDeg(
       ctx.tireDiameterMm,
       ctx.driveGearRatio,
-      SPEED_CAL_TARGET_METERS,
+      DISTANCE_CAL_TARGET_METERS,
     );
     if (!Number.isFinite(targetDeg) || targetDeg < 1) {
-      throw new Error(`Invalid speed calibration target displacement: ${targetDeg}°.`);
+      throw new Error(`Invalid distance calibration target displacement: ${targetDeg}°.`);
     }
 
     const boundEpoch = getHubCalibrationEpoch(ctx.hubId);
     const startAngleDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? 0;
     const runStartAt = Date.now();
 
-    const runState: PendingSpeedCal = {
+    const runState: PendingDistanceCal = {
       hubId: ctx.hubId,
       boundTireDiameterMm: ctx.tireDiameterMm,
       boundDriveGearRatio: ctx.driveGearRatio,
@@ -866,13 +1376,13 @@ export class SpeedCalibrationSession {
 
     const unregisterAbort = ctx.registerAbort(() => {
       aborted = true;
-      this.activeAbort?.(new Error('Speed calibration aborted.'));
+      this.activeAbort?.(new Error('Distance calibration aborted.'));
     });
 
     try {
-      await ctx.send(encodeStartSpeed(ctx.drivePort, SPEED_CAL_DRIVE_SPEED * ctx.drivePolarity));
+      await ctx.send(encodeStartSpeed(ctx.drivePort, DISTANCE_CAL_DRIVE_SPEED * ctx.drivePolarity));
       if (aborted || this.pending !== runState) {
-        throw new Error('Speed calibration aborted.');
+        throw new Error('Distance calibration aborted.');
       }
 
       const outcome = await new Promise<'reached' | 'stalled' | 'timeout'>((resolve, reject) => {
@@ -937,7 +1447,7 @@ export class SpeedCalibrationSession {
 
         const timeoutTimer = setTimeout(() => {
           finishDrive('timeout');
-        }, SPEED_CAL_TIMEOUT_MS);
+        }, DISTANCE_CAL_TIMEOUT_MS);
       });
 
       if (outcome !== 'reached') {
@@ -945,14 +1455,14 @@ export class SpeedCalibrationSession {
         await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
         throw new Error(
           outcome === 'stalled'
-            ? 'Speed calibration aborted due to drive motor stall.'
-            : `Speed calibration timed out after ${SPEED_CAL_TIMEOUT_MS} ms.`,
+            ? 'Distance calibration aborted due to drive motor stall.'
+            : `Distance calibration timed out after ${DISTANCE_CAL_TIMEOUT_MS} ms.`,
         );
       }
 
       await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
       if (aborted || this.pending !== runState) {
-        throw new Error('Speed calibration aborted before stop completed.');
+        throw new Error('Distance calibration aborted before stop completed.');
       }
 
       await waitDriveStopped({
@@ -970,19 +1480,19 @@ export class SpeedCalibrationSession {
         },
         isAborted: () =>
           aborted || this.pending !== runState
-            ? new Error('Speed calibration aborted before stop completed.')
+            ? new Error('Distance calibration aborted before stop completed.')
             : null,
       });
 
       if (aborted || this.pending !== runState) {
-        throw new Error('Speed calibration aborted before stop completed.');
+        throw new Error('Distance calibration aborted before stop completed.');
       }
 
       await ctx.send(encodeStartPower(ctx.drivePort, 0));
       if (this.pending === runState && !aborted) {
         runState.completed = true;
       } else {
-        throw new Error('Speed calibration aborted before stop completed.');
+        throw new Error('Distance calibration aborted before stop completed.');
       }
     } catch (error) {
       if (this.pending === runState) {
@@ -1003,14 +1513,14 @@ export class SpeedCalibrationSession {
   ): Promise<HubProfile> {
     const runState = this.pending;
     if (!runState || !runState.completed) {
-      throw new Error('No completed speed calibration run is ready to save.');
+      throw new Error('No completed distance calibration run is ready to save.');
     }
     if (typeof measuredMeters !== 'number' || !Number.isFinite(measuredMeters) || measuredMeters <= 0) {
       throw new Error('Measured distance must be a finite number greater than 0.');
     }
     if (currentTireDiameterMm !== runState.boundTireDiameterMm) {
       this.pending = null;
-      throw new Error('Tire diameter changed since speed calibration run started.');
+      throw new Error('Tire diameter changed since distance calibration run started.');
     }
 
     const theoreticalMeters = computeTheoreticalMeters(
@@ -1028,7 +1538,7 @@ export class SpeedCalibrationSession {
         onCommitted,
         () => {
           if (this.pending !== runState || !runState.completed) {
-            throw new Error('Pending speed calibration run was aborted before save completed.');
+            throw new Error('Pending distance calibration run was aborted before save completed.');
           }
           beforeCommit?.();
         },
@@ -1040,7 +1550,7 @@ export class SpeedCalibrationSession {
     }
   }
 
-  abort(reason = 'Speed calibration aborted.'): void {
+  abort(reason = 'Distance calibration aborted.'): void {
     this.pending = null;
     this.activeAbort?.(new Error(reason));
   }

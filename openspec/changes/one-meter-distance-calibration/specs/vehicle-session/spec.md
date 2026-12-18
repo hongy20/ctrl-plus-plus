@@ -18,7 +18,7 @@ The session SHALL provide state-based availability flags for connect, disconnect
 ## ADDED Requirements
 
 ### Requirement: Guided steering and distance calibration coordination
-The session SHALL coordinate steering calibration, steering-gated 1-meter distance calibration, saving measured distance, and calibration reset. It SHALL provide the latest steering summary (reflecting any confirmed center trim) and expected calibration distance, and SHALL log steps when diagnostic recording is active.
+The session SHALL coordinate steering calibration, steering-gated 1-meter distance calibration, saving measured distance, and calibration reset. It SHALL provide the latest steering summary (reflecting any confirmed center trim), fallback warning state, and expected calibration distance, and SHALL log steps when diagnostic recording is active.
 
 #### Scenario: Steering calibration unlocks distance calibration with diagnostic logging
 - **WHEN** steering calibration finishes while diagnostic recording is active, followed by starting 1-meter distance calibration and saving `1.04 m`.
@@ -27,3 +27,7 @@ The session SHALL coordinate steering calibration, steering-gated 1-meter distan
 #### Scenario: Session exposes steering summary and expected distance readout
 - **WHEN** user interfaces read the steering calibration summary and expected distance-calibration distance.
 - **THEN** the session returns the latest steering result (or empty if unavailable/reset) alongside the expected travel distance in meters.
+
+#### Scenario: Fallback warning can be read and dismissed through the session
+- **WHEN** distance calibration skips straight-tracking trim due to missing orientation data and the user dismisses the warning.
+- **THEN** the session exposes the active warning immediately upon fallback and clears it when dismissed, saved, reset, or disconnected.

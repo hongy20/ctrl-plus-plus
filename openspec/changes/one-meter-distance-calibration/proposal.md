@@ -14,7 +14,7 @@
   - When settled drift stays within `±2°`, confirm straight tracking, update the active session's home steering center (`centerPos`) and steering summary, and start the actual `1.0 m` drive from the start mark.
   - When drift exceeds `±2°`, adjust the candidate home steering center proportionally toward straight (capped at `±8°` per pass, bounded within `50%` of each calibrated half-span inside `[leftLimit, rightLimit]`) and run the next verification pass.
   - Abort cleanly (brake and release the drive motor, leave session home center and saved calibration unchanged, return to Ready) if straight tracking fails to confirm within `5` passes or hits trim bounds while still drifting, if clear space drops below `0.2 m` or exhausts `2` obstacle retries, if return reverse stalls, if a roll times out, or if orientation updates go stale (`> 300 ms`) mid-trim.
-  - When a hub provides no orientation data within `500 ms`, fall back to starting the `1.0 m` drive directly from the homed center (flagged in `design.md` as an open review question).
+  - When a hub provides no orientation data within `500 ms`, fall back to starting the `1.0 m` drive directly from the homed center while recording a diagnostic entry and raising a dismissible warning in the UI so the operator knows straight-tracking trim was skipped.
 - **Live heading hold only during the `1.0 m` drive phase:**
   - Keep heading hold off during pre-drive straight-tracking trim passes so trim verifies pure mechanical straightness at each candidate home center.
   - Engage heading hold only once the actual `1.0 m` drive begins (when enabled and fresh heading exists), returning steering to the confirmed session home center on completion.
