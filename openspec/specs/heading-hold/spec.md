@@ -21,40 +21,6 @@ The system SHALL remember the user's steering intention across operations. Sessi
 - **WHEN** the user commands steering outside the center deadband and stops, then later starts driving again before returning steering inside center.
 - **THEN** the remembered non-center steering intention stays active and heading hold remains disengaged until the user commands steering back inside center.
 
-### Requirement: Heading hold engagement conditions
-While heading hold is enabled, the system SHALL engage it during non-zero driving speed and during 1-meter speed calibration runs. Engagement SHALL also require calibrated session steering, straight steering intention, and fresh hub heading telemetry (`<= 300 ms`).
-
-#### Scenario: Centered forward drive engages heading hold
-- **WHEN** steering is calibrated, steering intention is straight, hub heading updates stay fresh, and forward driving starts.
-- **THEN** the system engages heading hold.
-
-#### Scenario: One-meter speed calibration engages heading hold
-- **WHEN** 1-meter speed calibration starts driving after centering with heading hold enabled and fresh hub heading updates.
-- **THEN** the system engages heading hold for the calibration run.
-
-#### Scenario: No heading telemetry means no heading hold
-- **WHEN** hub heading is unavailable or older than `300 ms`.
-- **THEN** heading hold does not engage, and straight steering holds calibrated center directly.
-
-#### Scenario: Disabled heading hold never engages
-- **WHEN** the user turns heading hold off and the vehicle drives with straight steering intention.
-- **THEN** the system sends no automatic steering adjustments for heading hold.
-
-### Requirement: Heading hold reference capture
-When engaging from standstill during driving, reversing direction, returning steering to center while driving, or regaining fresh heading, the system SHALL clear prior drift correction, wait `300 ms` to settle, and lock current heading as the straight reference. When engaging at the start of a 1-meter speed calibration run with freshly centered wheels, it SHALL clear prior correction and lock the starting heading immediately.
-
-#### Scenario: Reference is captured after the settle window during driving
-- **WHEN** heading hold engages from standstill during driving.
-- **THEN** the system sends no correction during the `300 ms` settle window. Live heading then becomes the reference heading.
-
-#### Scenario: Speed calibration locks starting heading immediately
-- **WHEN** heading hold engages at the start of a 1-meter speed calibration drive after centering steering.
-- **THEN** the system locks the starting heading immediately without waiting `300 ms`.
-
-#### Scenario: Reversing direction records a new reference
-- **WHEN** heading hold is active during forward drive and the user commands reverse speed.
-- **THEN** the controller resets and locks a new reference heading for reverse travel after the `300 ms` settle window.
-
 ### Requirement: Direction-aware steering correction
 While heading hold is active, the system SHALL track heading error from the locked reference. It SHALL apply smooth proportional and steady-bias steering corrections for forward or reverse motion within the `50%` limit through calibrated steering.
 
@@ -89,7 +55,7 @@ Steering commands for heading hold SHALL send only when the new steering angle d
 - **THEN** the system sends no redundant steering command to the hub.
 
 ### Requirement: Heading hold disengagement triggers
-Heading hold SHALL disengage immediately without trailing steering writes whenever the user steers outside center, speed reaches zero, braking finishes, or 1-meter speed calibration finishes or aborts. It SHALL also disengage when heading stalls (`> 300 ms`), heading diverges while correction saturates, heading hold disables, or emergency stop, low battery, drive stall, disconnect, steering calibration, or reset occurs.
+Heading hold SHALL disengage immediately without trailing steering writes whenever the user steers outside center, speed reaches zero, braking finishes, or 1-meter distance calibration finishes or aborts. It SHALL also disengage when heading stalls (`> 300 ms`), heading diverges while correction saturates, heading hold disables, or emergency stop, low battery, drive stall, disconnect, steering calibration, or reset occurs.
 
 #### Scenario: User steering overrides heading hold
 - **WHEN** heading hold is active and the user steers away from center.
@@ -106,21 +72,6 @@ Heading hold SHALL disengage immediately without trailing steering writes whenev
 #### Scenario: Steering calibration disengages heading hold without stale writes
 - **WHEN** steering calibration starts or hub calibration resets while heading hold holds a non-zero correction.
 - **THEN** heading hold disengages immediately and sends no trailing hold or re-center writes.
-
-### Requirement: Steering re-center on heading hold exit
-When heading hold exits on stop, stale heading, completed 1-meter speed calibration, or user disable while steering intention stays straight, the system SHALL send one command to calibrated center. Other exits SHALL NOT send this command.
-
-#### Scenario: Stopping returns steering to exact center
-- **WHEN** heading hold is active with a non-zero trim correction and the user brakes smoothly to a stop.
-- **THEN** heading hold disengages on entering Ready and returns steering once to calibrated center.
-
-#### Scenario: Stale heading telemetry stops correcting
-- **WHEN** heading hold is active and no heading update arrives for `300 ms`.
-- **THEN** heading hold disengages and returns steering once to calibrated center.
-
-#### Scenario: Completed speed calibration returns steering to exact center
-- **WHEN** heading hold finishes assisting a 1-meter speed calibration drive after the drive motor stops.
-- **THEN** heading hold disengages and sends one command returning steering to calibrated center.
 
 ### Requirement: Heading hold session control and status
 The session SHALL default heading hold to enabled per session without storing hub settings and allow toggling it on or off. It SHALL report active status (reference heading, error, correction) or inactive status and notify UIs.
@@ -146,3 +97,56 @@ The bench workspace SHALL show a `Heading Hold` toggle bound to session heading-
 #### Scenario: Bench shows the toggle and readout
 - **WHEN** the bench workspace is connected and heading hold is active.
 - **THEN** the `Heading Hold` toggle shows checked, and the reserved readout shows reference heading, error, and correction.
+
+### Requirement: Heading hold engagement rules
+While heading hold is enabled, the system SHALL engage it during non-zero driving speed and during the `1.0 m` drive phase of 1-meter distance calibration after pre-drive straight-tracking trim finishes. It SHALL stay disengaged during pre-drive straight-tracking trim passes. Engagement SHALL also require calibrated session steering, straight steering intention, and fresh hub heading telemetry (`<= 300 ms`).
+
+#### Scenario: Centered forward drive engages heading hold
+- **WHEN** steering is calibrated, steering intention is straight, hub heading updates stay fresh, and forward driving starts.
+- **THEN** the system engages heading hold.
+
+#### Scenario: One-meter distance calibration engages heading hold
+- **WHEN** the 1-meter distance calibration drive starts after pre-drive trim completes with heading hold enabled and fresh hub heading updates.
+- **THEN** the system engages heading hold for the 1-meter drive.
+
+#### Scenario: Pre-drive straight-tracking trim runs without heading hold interference
+- **WHEN** 1-meter distance calibration runs back-and-forth straight-tracking trim passes with heading hold enabled.
+- **THEN** heading hold stays disengaged while trimming so each pass tests the candidate home steering angle directly.
+
+#### Scenario: No heading telemetry means no heading hold
+- **WHEN** hub heading is unavailable or older than `300 ms`.
+- **THEN** heading hold does not engage, and straight steering holds calibrated center directly.
+
+#### Scenario: Disabled heading hold never engages
+- **WHEN** the user turns heading hold off and the vehicle drives with straight steering intention.
+- **THEN** the system sends no automatic steering adjustments for heading hold.
+
+### Requirement: Heading reference capture for driving and distance calibration
+When engaging from standstill during driving, reversing direction, returning steering to center while driving, or regaining fresh heading, the system SHALL clear prior drift correction, wait `300 ms` to settle, and lock current heading as the straight reference. When engaging at the start of the `1.0 m` drive after pre-drive straight-tracking trim confirms straight wheels, it SHALL clear prior correction and lock the starting heading immediately.
+
+#### Scenario: Reference is captured after the settle window during driving
+- **WHEN** heading hold engages from standstill during driving.
+- **THEN** the system sends no correction during the `300 ms` settle window. Live heading then becomes the reference heading.
+
+#### Scenario: Distance calibration locks starting heading immediately
+- **WHEN** heading hold engages at the start of the 1-meter calibration drive after pre-drive trim settles steering at the confirmed center.
+- **THEN** the system locks the starting heading immediately without waiting `300 ms`.
+
+#### Scenario: Reversing direction records a new reference
+- **WHEN** heading hold is active during forward drive and the user commands reverse speed.
+- **THEN** the controller resets and locks a new reference heading for reverse travel after the `300 ms` settle window.
+
+### Requirement: Steering recentering on heading hold exit
+When heading hold exits on stop, stale heading, completed 1-meter distance calibration, or user disable while steering intention stays straight, the system SHALL send one command to the confirmed session home center. Other exits SHALL NOT send this command.
+
+#### Scenario: Stopping returns steering to exact center
+- **WHEN** heading hold is active with a non-zero trim correction and the user brakes smoothly to a stop.
+- **THEN** heading hold disengages on entering Ready and returns steering once to calibrated center.
+
+#### Scenario: Stale heading telemetry stops correcting
+- **WHEN** heading hold is active and no heading update arrives for `300 ms`.
+- **THEN** heading hold disengages and returns steering once to calibrated center.
+
+#### Scenario: Completed distance calibration returns steering to exact center
+- **WHEN** heading hold finishes assisting a 1-meter distance calibration drive after the drive motor stops.
+- **THEN** heading hold disengages and sends one command returning steering to the confirmed session home center.
