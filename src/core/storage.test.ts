@@ -220,7 +220,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(overridden.ledColor).toBe('cyan');
     expect(overridden.tireDiameterMm).toBe(81.6);
     expect(overridden.calibration).toEqual({ kCal: 1.0 });
-    expect(observed).toEqual([{ hubId: 'hub-1', scope: 'speed' }]);
+    expect(observed).toEqual([{ hubId: 'hub-1', scope: 'distance' }]);
 
     await expect(
       saveHubCalibration('hub-1', { kCal: 1.3 }, 'prior-epoch'),
@@ -248,7 +248,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(switched.tireDiameterMm).toBe(75.1);
     expect(switched.calibration).toEqual({ kCal: 1.0 });
     expect(observed).toEqual([
-      { hubId: 'hub-1', scope: 'speed' },
+      { hubId: 'hub-1', scope: 'distance' },
       { hubId: 'hub-1', scope: 'full' },
     ]);
     unsubscribe();
@@ -319,7 +319,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
 
     for (const listener of storageListeners) {
       listener({ key: 'ctrlpp:epoch:hub-remote', newValue: 'epoch-remote' } as StorageEvent);
-      listener({ key: 'ctrlpp:epoch:hub-remote-speed', newValue: 'speed:remote-2' } as StorageEvent);
+      listener({ key: 'ctrlpp:epoch:hub-remote-distance', newValue: 'distance:remote-2' } as StorageEvent);
     }
 
     const epochBeforeForget = getHubCalibrationEpoch('hub-new');
@@ -338,9 +338,9 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
       scope: 'full',
     });
     expect(observedEvents).toContainEqual({
-      hubId: 'hub-remote-speed',
-      epoch: 'speed:remote-2',
-      scope: 'speed',
+      hubId: 'hub-remote-distance',
+      epoch: 'distance:remote-2',
+      scope: 'distance',
     });
     expect(observedEvents.some((e) => e.hubId === 'hub-new' && e.scope === 'full')).toBe(true);
     unsubscribe();

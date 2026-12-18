@@ -3,6 +3,24 @@ import {
   BRAKE_FULL_STOP_DURATION_MS,
   BRAKE_MIN_DURATION_MS,
   DEFAULT_BRAKE_INTENSITY,
+  DISTANCE_CAL_DRIVE_SPEED,
+  DISTANCE_CAL_IMU_WAIT_MS,
+  DISTANCE_CAL_RULER_HALF_SPAN_METERS,
+  DISTANCE_CAL_RULER_STEP_METERS,
+  DISTANCE_CAL_TARGET_METERS,
+  DISTANCE_CAL_TIMEOUT_MS,
+  DISTANCE_CAL_TRIM_DEADBAND_DEG,
+  DISTANCE_CAL_TRIM_EARLY_YAW_DEG,
+  DISTANCE_CAL_TRIM_GAIN,
+  DISTANCE_CAL_TRIM_MAX_ATTEMPTS,
+  DISTANCE_CAL_TRIM_MAX_OFFSET_RATIO,
+  DISTANCE_CAL_TRIM_MAX_STALL_RETRIES,
+  DISTANCE_CAL_TRIM_MAX_STEP_DEG,
+  DISTANCE_CAL_TRIM_METERS,
+  DISTANCE_CAL_TRIM_MIN_METERS,
+  DISTANCE_CAL_TRIM_SHRINK_RATIO,
+  DISTANCE_CAL_TRIM_SPEED,
+  DISTANCE_CAL_TRIM_TIMEOUT_MS,
   HEADING_HOLD_DEADBAND_DEG,
   HEADING_HOLD_IMU_STALE_MS,
   HEADING_HOLD_KI,
@@ -16,8 +34,6 @@ import {
   HUB_IMU_DELTA_DEG,
   HUB_IMU_ORIENTATION_IO_TYPE_ID,
   HUB_IMU_ORIENTATION_PORT,
-  SPEED_CAL_RULER_HALF_SPAN_METERS,
-  SPEED_CAL_RULER_STEP_METERS,
   STEER_CAL_MAX_ROLL_METERS,
   STEER_CAL_RETURN_TIMEOUT_MS,
   STEER_CAL_ROLL_SPEED,
@@ -71,7 +87,7 @@ describe('Vehicle Catalog (src/core/catalog.ts)', () => {
     expect(MOTOR_POLARITIES).toContain(buggy.imuYawPolarity);
   });
 
-  it('exports canonical driver brake default, IMU, rolling homing, heading-hold, and speed ruler constants', () => {
+  it('exports canonical driver brake default, IMU, rolling homing, heading-hold, and distance calibration constants', () => {
     expect(BRAKE_FULL_STOP_DURATION_MS).toBe(800);
     expect(BRAKE_MIN_DURATION_MS).toBe(100);
     expect(DEFAULT_BRAKE_INTENSITY).toBe(0.6);
@@ -97,8 +113,24 @@ describe('Vehicle Catalog (src/core/catalog.ts)', () => {
     expect(HEADING_HOLD_MIN_STEP_DEG).toBe(2);
     expect(HEADING_HOLD_MAX_HZ).toBe(10);
     expect(HEADING_HOLD_DISENGAGE_REASONS).toContain('diverging');
-    expect(SPEED_CAL_RULER_HALF_SPAN_METERS).toBe(0.2);
-    expect(SPEED_CAL_RULER_STEP_METERS).toBe(0.01);
+    expect(DISTANCE_CAL_TARGET_METERS).toBe(1.0);
+    expect(DISTANCE_CAL_DRIVE_SPEED).toBe(40);
+    expect(DISTANCE_CAL_TIMEOUT_MS).toBe(10000);
+    expect(DISTANCE_CAL_RULER_HALF_SPAN_METERS).toBe(0.2);
+    expect(DISTANCE_CAL_RULER_STEP_METERS).toBe(0.01);
+    expect(DISTANCE_CAL_IMU_WAIT_MS).toBe(500);
+    expect(DISTANCE_CAL_TRIM_METERS).toBe(0.4);
+    expect(DISTANCE_CAL_TRIM_MIN_METERS).toBe(0.2);
+    expect(DISTANCE_CAL_TRIM_SPEED).toBe(35);
+    expect(DISTANCE_CAL_TRIM_TIMEOUT_MS).toBe(6000);
+    expect(DISTANCE_CAL_TRIM_MAX_ATTEMPTS).toBe(5);
+    expect(DISTANCE_CAL_TRIM_DEADBAND_DEG).toBe(2.0);
+    expect(DISTANCE_CAL_TRIM_EARLY_YAW_DEG).toBe(15.0);
+    expect(DISTANCE_CAL_TRIM_GAIN).toBe(0.35);
+    expect(DISTANCE_CAL_TRIM_MAX_STEP_DEG).toBe(8);
+    expect(DISTANCE_CAL_TRIM_MAX_OFFSET_RATIO).toBe(0.5);
+    expect(DISTANCE_CAL_TRIM_SHRINK_RATIO).toBe(0.75);
+    expect(DISTANCE_CAL_TRIM_MAX_STALL_RETRIES).toBe(2);
   });
 
   it('falls back to 42124 when legoSetId is omitted or unknown', () => {

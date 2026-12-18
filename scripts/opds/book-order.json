@@ -1,6 +1,6 @@
 [
   { "id": "lwp-transport", "title": "Bluetooth Hub Connection" },
-  { "id": "vehicle-calibration", "title": "Steering & Speed Calibration" },
+  { "id": "vehicle-calibration", "title": "Steering & Distance Calibration" },
   { "id": "calibration-ui-controls", "title": "Calibration Distance Ruler" },
   { "id": "vehicle-session", "title": "Session Controls & Logging" },
   { "id": "vehicle-driver", "title": "Driving, Braking & Safety" },

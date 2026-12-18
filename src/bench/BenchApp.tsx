@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { SpeedCalRuler } from '../components/SpeedCalRuler.tsx';
-import { SPEED_CAL_TARGET_METERS, STATUS_TOAST_MS } from '../core/constants.ts';
+import { DistanceCalRuler } from '../components/DistanceCalRuler.tsx';
+import { DISTANCE_CAL_TARGET_METERS, STATUS_TOAST_MS } from '../core/constants.ts';
 import { HUB_LED_COLORS, type HubLedColor } from '../core/contracts.ts';
 import { installMobileLifecycleGuards } from '../lifecycle/mobile-guards.ts';
 import type { VehicleSession } from '../session/vehicle-session.ts';
@@ -42,7 +42,7 @@ const STEER_PRESETS = [
 /** Minimal functional hardware bench test UI wired exclusively to VehicleSession. */
 export function BenchApp({ session }: BenchAppProps) {
   const [, setTick] = useState(0);
-  const [measuredMeters, setMeasuredMeters] = useState<number>(SPEED_CAL_TARGET_METERS);
+  const [measuredMeters, setMeasuredMeters] = useState<number>(DISTANCE_CAL_TARGET_METERS);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [tracePreview, setTracePreview] = useState<string | null>(null);
 
@@ -87,7 +87,7 @@ export function BenchApp({ session }: BenchAppProps) {
   const lastSteerCal = session.calibration.getLastSteeringCalibrationResult();
   const headingHoldEnabled = session.drive.isHeadingHoldEnabled();
   const headingHoldStatus = session.drive.getHeadingHoldStatus();
-  const theoreticalMeters = session.calibration.getSpeedTheoreticalMeters();
+  const theoreticalMeters = session.calibration.getDistanceTheoreticalMeters();
   const logEnabled = session.debugLog.isEnabled();
   const logEntries = session.debugLog.getEntries();
 
@@ -102,7 +102,21 @@ export function BenchApp({ session }: BenchAppProps) {
     }
   };
 
+  const calWarning = session.calibration.getWarning();
   const toasts: ToastItem[] = [];
+  if (calWarning) {
+    toasts.push({
+      id: 'distance-cal-warning',
+      tone: 'warning',
+      role: 'alert',
+      testId: 'distance-cal-warning-toast',
+      message: calWarning,
+      action: {
+        label: 'Dismiss',
+        onClick: () => session.calibration.clearWarning(),
+      },
+    });
+  }
   if (session.drive.isBlocked()) {
     toasts.push({
       id: 'drive-blocked',
@@ -233,14 +247,14 @@ export function BenchApp({ session }: BenchAppProps) {
           </button>
           <button
             type="button"
-            disabled={!caps.canStartSpeedCalibration}
+            disabled={!caps.canStartDistanceCalibration}
             onClick={() => {
-              setMeasuredMeters(SPEED_CAL_TARGET_METERS);
-              void runAction('Start Speed Cal', () => session.calibration.startSpeed());
+              setMeasuredMeters(DISTANCE_CAL_TARGET_METERS);
+              void runAction('Start Distance Cal', () => session.calibration.startDistance());
             }}
             className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
           >
-            Start 1m Speed Cal
+            Start 1m Distance Cal
           </button>
           <button
             type="button"
@@ -260,21 +274,21 @@ export function BenchApp({ session }: BenchAppProps) {
             : 'Steering Cal: --'}
         </div>
         <div className="space-y-2">
-          <SpeedCalRuler
+          <DistanceCalRuler
             valueMeters={measuredMeters}
             theoreticalMeters={theoreticalMeters}
-            disabled={!caps.canSaveSpeedCalibration}
+            disabled={!caps.canSaveDistanceCalibration}
             onChange={setMeasuredMeters}
           />
           <button
             type="button"
-            disabled={!caps.canSaveSpeedCalibration}
+            disabled={!caps.canSaveDistanceCalibration}
             onClick={() =>
-              void runAction('Save Speed Cal', () => session.calibration.saveSpeed(measuredMeters))
+              void runAction('Save Distance Cal', () => session.calibration.saveDistance(measuredMeters))
             }
             className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
           >
-            Save Speed Cal
+            Save Distance Cal
           </button>
         </div>
       </section>

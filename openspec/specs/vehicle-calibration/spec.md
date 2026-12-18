@@ -7,34 +7,38 @@ Defines mechanical steering homing, straight-roll center trim, two-step 1-meter 
 ## Requirements
 
 ### Requirement: Session steering auto-homing calibration
-When steering calibration starts in Ready, the system SHALL mark steering unready. It SHALL drive steering slowly left and right to find mechanical stops across at least `20°`. It SHALL run straight-roll trim if heading data exists, apply valid limits and center for the session, and return to Ready.
+When steering calibration starts in Ready, the system SHALL mark steering unready. For each side, it SHALL drive slowly forward while sweeping steering gently to the stop, brake, and reverse back toward start. During the second return, it SHALL center steering with driving hold power if stops span at least `20°`. It SHALL release drive, apply limits and center, remember straight intention, and return to Ready.
 
 #### Scenario: Successful steering calibration computes center and applies session limits
-- **WHEN** mechanical homing finds left and right steering stops without hub heading data.
-- **THEN** the system moves steering to the midpoint, applies limits and center for the session, marks steering ready, returns to Ready, and reports homing-fallback mode.
+- **WHEN** steering calibration runs in Ready with clear floor space.
+- **THEN** for each side, the vehicle rolls forward slowly while seeking the stop, brakes, and reverses the measured travel back toward start. During the second return pass, steering centers to the midpoint with driving hold power. The drive motor releases, session limits and center apply, steering intention starts as straight, and state returns to Ready.
 
 #### Scenario: Steering calibration detects stall despite ±1° mechanical stop chatter
-- **WHEN** the steering motor reaches a mechanical stop and chatters back and forth by `±1°`.
-- **THEN** calibration detects the stop without waiting for the `5 s` timeout, reverses to find the opposite stop, and completes normally.
+- **WHEN** the steering motor reaches a mechanical stop while rolling forward and chatters back and forth by `±1°`.
+- **THEN** calibration detects the stop without waiting for the `5 s` homing timeout, reverses back toward start, and completes normally.
 
 #### Scenario: Steering calibration rejects stale completion after profile reset or forget
 - **WHEN** calibration reset, hub deletion, or a vehicle preset change occurs while steering calibration runs.
-- **THEN** steering calibration stops the motor without applying stale limits or marking steering ready, returns to Ready, and rejects.
+- **THEN** steering calibration stops the drive and steering motors without applying stale limits or marking steering ready, returns to Ready, and rejects.
 
 #### Scenario: Steering calibration rejects while driving
 - **WHEN** the caller triggers steering calibration while the vehicle drives.
 - **THEN** the system rejects the request without stopping the vehicle or interrupting drive monitoring.
 
 #### Scenario: Steering calibration times out if no stall occurs
-- **WHEN** steering fails to reach a mechanical stop within the `5 s` homing timeout.
-- **THEN** the system stops the steering motor and fails calibration. Steering stays unready without invalid limits.
+- **WHEN** steering fails to reach a mechanical stop within the `5 s` homing timeout or within the `0.6 m` forward travel limit, or a return pass exceeds `6 s`.
+- **THEN** the system brakes and releases the drive motor, cuts steering power, and fails calibration. Steering stays unready without invalid limits, and state returns to Ready.
 
 #### Scenario: Steering calibration rejects zero-span mechanical jam
 - **WHEN** detected left and right steering stops span less than `20°`.
-- **THEN** calibration fails without applying session limits and restores Ready state (or Emergency Stop if a fault occurred).
+- **THEN** calibration brakes and releases the drive motor and cuts steering power without reversing or applying session limits, fails, and restores Ready state (or Emergency Stop if a fault occurred).
+
+#### Scenario: Steering calibration aborts on drive stall during forward homing or return pass
+- **WHEN** the drive wheels hit an obstacle and stall during either forward homing sweep or either return-reverse pass.
+- **THEN** the system brakes and releases the drive motor, cuts steering power, keeps steering unready without invalid limits, returns to Ready, and fails calibration.
 
 ### Requirement: One-meter speed calibration run
-Starting 1-meter speed calibration SHALL require Ready state and calibrated session steering. The system SHALL center the wheels and drive about `1.0 m` straight regardless of motor wiring direction. It SHALL brake smoothly to a stop, release the motor, and abort without saving on stall or timeout.
+Starting 1-meter speed calibration SHALL require Ready state and calibrated session steering. The system SHALL center the wheels and drive about `1.0 m` straight regardless of motor wiring direction, using heading hold when heading hold is enabled and fresh hub heading data exists. It SHALL brake smoothly to a stop, release the motor, and abort without saving on stall or timeout.
 
 #### Scenario: Speed calibration rejects while driving
 - **WHEN** the user starts 1-meter speed calibration while the vehicle drives.
@@ -64,6 +68,14 @@ Starting 1-meter speed calibration SHALL require Ready state and calibrated sess
 - **WHEN** 1-meter speed calibration begins after steering calibration finds a center.
 - **THEN** steering moves to that center and waits to settle before starting the 1-meter drive.
 
+#### Scenario: Speed calibration uses heading hold when enabled and fresh heading exists
+- **WHEN** 1-meter speed calibration drives after centering with heading hold enabled and fresh hub heading updates.
+- **THEN** heading hold locks the starting heading immediately and trims steering within its limits to keep the 1-meter run straight, returning steering to exact center once stopped.
+
+#### Scenario: Speed calibration holds calibrated center directly when heading hold is unavailable or disabled
+- **WHEN** 1-meter speed calibration runs with heading hold disabled or without fresh hub heading data.
+- **THEN** the system sends no heading-hold steering adjustments and holds calibrated center directly across the 1-meter drive.
+
 ### Requirement: Exclusive vehicle control during calibration
 While a calibration routine runs, the system SHALL reject manual drive speed, steering, and braking commands. Calibration SHALL keep exclusive control over the vehicle's motors.
 
@@ -71,40 +83,20 @@ While a calibration routine runs, the system SHALL reject manual drive speed, st
 - **WHEN** the user sends a speed, steering, or brake command while steering or speed calibration runs.
 - **THEN** the system rejects the manual command without interrupting the running calibration.
 
-### Requirement: Session straight-roll steering trim
-If hub heading data exists after homing, steering calibration SHALL run up to `3` test rolls up to `40 cm`. Each roll SHALL reverse back after stopping to trim center within `2°` drift. It SHALL shrink distance on obstacles down to `20 cm` or use mechanical midpoint without heading.
+### Requirement: Calibration steering positioning uses driving hold power
+After gentle pushes find left and right stops during rolling steering homing, every calibration centering move SHALL use normal driving hold stiffness. This applies to midpoint centering during the second return pass and 1-meter speed centering so floor friction holds center consistently.
 
-#### Scenario: Converges straight tracking across forward roll and return pass
-- **WHEN** mechanical homing finds a center midpoint, forward roll 1 drifts clockwise by `12°`, the car reverses to start, and roll 2 drifts `1.0°`.
-- **THEN** trimming stops inside the `2°` deadband, releases the drive motor, applies the refined center for the session, marks steering ready, and reports `2` trim attempts.
+#### Scenario: Rolling homing centers to midpoint with driving hold power
+- **WHEN** rolling homing finds valid left and right stops and centers steering during the second return pass.
+- **THEN** steering moves to the midpoint using the same hold stiffness used during normal driving.
 
-#### Scenario: Finishes in one roll when initial homing is already straight
-- **WHEN** the first `40 cm` forward roll finishes with settled heading drift within `2°`.
-- **THEN** no return reverse or additional roll runs, the drive motor releases, steering applies the initial midpoint for the session, and calibration reports `1` attempt.
+#### Scenario: Homing stop-seeking pushes stay gentle
+- **WHEN** rolling steering calibration sweeps toward the left and right mechanical stops while rolling forward.
+- **THEN** the stop-seeking pushes continue using gentle calibration power.
 
-#### Scenario: Selects best measured center if yaw drift worsens or fails to converge
-- **WHEN** roll 1 drifts `6°` and later trimmed rolls drift worse (`14°` and `10°`).
-- **THEN** calibration picks the straightest center (`6°` drift), releases the drive motor, centers steering there, and applies it for the session.
-
-#### Scenario: Falls back to mechanical midpoint when heading telemetry is absent
-- **WHEN** mechanical stop-to-stop homing finishes on a hub without heading telemetry.
-- **THEN** no test drive roll runs, the system applies the mechanical midpoint for the session, and calibration reports homing-fallback mode.
-
-#### Scenario: Shrinks roll distance on forward stall when enough clear space remains
-- **WHEN** forward roll 1 hits an obstacle and stalls while at least `20 cm` (`75%` of reached travel) remains available.
-- **THEN** the driver brakes, discards the skewed heading reading, and shrinks the roll distance to `75%` of reached travel. It then reverses to start and retries outside the `3`-attempt budget.
-
-#### Scenario: Aborts without applying limits when clear space drops below minimum or stall retries exhaust
-- **WHEN** a forward obstacle cuts available roll space below `20 cm` or exceeds `2` obstacle retries.
-- **THEN** the drive motor brakes and releases, steering stays unready without session limits, the vehicle returns to Ready, and calibration reports an insufficient-space error.
-
-#### Scenario: Stops forward roll early on sharp veer and reverses exact distance
-- **WHEN** live heading drifts by `15°` mid-roll before reaching `40 cm`.
-- **THEN** the forward roll brakes early, waits for coasting to stop, trims steering from settled drift, and reverses the exact traveled distance before the next attempt.
-
-#### Scenario: Aborts without applying limits if return-reverse stalls or straight roll times out
-- **WHEN** the vehicle stalls during a return-reverse pass or exceeds the `6 s` roll timeout.
-- **THEN** the drive motor brakes and releases, steering stays unready without session limits, the vehicle returns to Ready, and calibration fails.
+#### Scenario: Speed calibration centers with driving hold power
+- **WHEN** 1-meter speed calibration centers steering before driving straight.
+- **THEN** steering moves using normal driving hold stiffness.
 
 ### Requirement: Saving measured speed calibration
 After a completed 1-meter speed calibration run, the system SHALL save speed correction from a positive distance matching the run's tire size and epoch. It SHALL then return to Ready and SHALL reject early, invalid, or stale saves.

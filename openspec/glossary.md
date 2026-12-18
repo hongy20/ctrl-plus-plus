@@ -13,7 +13,7 @@
 ### Operating States & Safety
 
 - **Operating states:** The six enforced states: **Disconnected**, **Connecting**, **Ready**, **Calibrating**, **Driving**, and **Emergency Stop**.
-- **Telemetry watchdog:** Active-motion safety timer that monitors the active motor (polling as needed). It turns on automatically in Driving (drive motor) and Calibrating (steering motor during homing, drive motor during straight-roll trim and speed calibration), and turns off in Ready, Emergency Stop, or Disconnected. Each new motor update restarts the timer. If updates stop and the timer runs out, it triggers an emergency stop.
+- **Telemetry watchdog:** Active-motion safety timer that monitors the active motor (polling as needed). It turns on automatically in Driving (drive motor) and Calibrating (steering and drive motors during rolling homing, drive motor during homing return passes and 1-meter distance calibration (including pre-drive straight-tracking trim)), and turns off in Ready, Emergency Stop, or Disconnected. Each new motor update restarts the timer. If updates stop and the timer runs out, it triggers an emergency stop.
 - **Drive stall (Blocked condition):** Protective check while Driving detecting near-zero measured wheel speed during non-zero target speed past startup grace; brakes drive motor to hold and returns to Ready (not Emergency Stop), flagging a blocked alert until the next drive, brake, emergency stop, or disconnect action.
 - **Low-battery cutoff:** Safety latch when reported hub battery drops below `10%`, triggering emergency stop and blocking driving, steering, calibration, and resume until battery recovers to `>= 10%` or the hub disconnects.
 - **Progressive braking:** Smooth slowdown ramp (`60%` default intensity) for full stops or partial slowdowns without locking wheels; engages electrical brake hold below `0.05 m/s` and returns to Ready.
@@ -21,8 +21,9 @@
 ### Calibration, Sensors & Profiles
 
 - **Vehicle preset:** Read-only built-in LEGO set baseline (default `42124` Off-Road Buggy) defining motor ports/directions, sensor alignment, stock tire diameter, gear ratio, and max RPM.
-- **Hub profile:** Saved per-hub settings (preset, nickname, LED color, tire diameter, speed correction); steering limits are never stored here.
-- **Session steering calibration:** Per-connection stop-to-stop mechanical homing plus optional heading-guided straight-roll center trim; required before manual steering or 1-meter speed calibration and resets on every reconnect.
-- **Speed correction:** Positive per-hub multiplier (default `1.0`) from the 1-meter speed calibration run (`measured / expected`) aligning commanded speed with real floor travel; resets to `1.0` when tire diameter or vehicle preset changes.
+- **Hub profile:** Saved per-hub settings (preset, nickname, LED color, tire diameter, distance correction); steering limits are never stored here.
+- **Session steering calibration:** Per-connection rolling stop-to-stop mechanical homing with reverse-to-start returns and midpoint centering; initializes straight steering intention, is required before manual steering or 1-meter distance calibration (which may refine the session center via pre-drive orientation trim), and resets on every reconnect.
+- **Distance correction:** Positive per-hub multiplier (default `1.0`, persisted as `kCal`) from the 1-meter distance calibration run (`measured / expected`) aligning commanded travel with real floor distance; resets to `1.0` when tire diameter or vehicle preset changes.
 - **Continuous heading:** Unwrapped yaw in degrees from the hub's built-in orientation sensor (IMU, which fuses its gyroscope and accelerometer), tracking smoothly across `±180°` turns.
+- **Heading hold:** Session-scoped closed-loop steering assist using continuous heading to keep a straight course when steering intention is straight during driving or the 1-meter distance calibration drive (disengaged during pre-drive straight-tracking trim).
 - **Diagnostic session recording (trace):** Opt-in timestamped log of commands, hub traffic, state changes, and errors exported as JSON for offline replay (off by default in session; on by default on the bench workspace).

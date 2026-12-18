@@ -36,8 +36,8 @@ export interface SessionCapabilities {
   canDisconnect: boolean;
   canSetLed: boolean;
   canCalibrate: boolean;
-  canStartSpeedCalibration: boolean;
-  canSaveSpeedCalibration: boolean;
+  canStartDistanceCalibration: boolean;
+  canSaveDistanceCalibration: boolean;
   canDrive: boolean;
   canSteer: boolean;
   canBrake: boolean;
@@ -155,11 +155,13 @@ export class VehicleSession {
   public readonly calibration: {
     runSteering: () => Promise<SteeringCalibrationResult>;
     getLastSteeringCalibrationResult: () => SteeringCalibrationResult | null;
-    startSpeed: () => Promise<void>;
-    saveSpeed: (measuredMeters: number) => Promise<HubProfile>;
+    startDistance: () => Promise<void>;
+    saveDistance: (measuredMeters: number) => Promise<HubProfile>;
     reset: (hubId?: string) => Promise<HubProfile>;
-    isSpeedRunCompleted: () => boolean;
-    getSpeedTheoreticalMeters: () => number;
+    isDistanceRunCompleted: () => boolean;
+    getDistanceTheoreticalMeters: () => number;
+    getWarning: () => string | null;
+    clearWarning: () => void;
   };
 
   public readonly drive: {
@@ -228,12 +230,12 @@ export class VehicleSession {
       runSteering: () =>
         this.runLogged('calibration.runSteering', () => this.driver.runSteeringCalibration()),
       getLastSteeringCalibrationResult: () => this.driver.getLastSteeringCalibrationResult(),
-      startSpeed: () =>
-        this.runLogged('calibration.startSpeed', () => this.driver.startSpeedCalibration()),
-      saveSpeed: (measuredMeters) =>
+      startDistance: () =>
+        this.runLogged('calibration.startDistance', () => this.driver.startDistanceCalibration()),
+      saveDistance: (measuredMeters) =>
         this.runLogged(
-          'calibration.saveSpeed',
-          () => this.driver.saveSpeedCalibration(measuredMeters),
+          'calibration.saveDistance',
+          () => this.driver.saveDistanceCalibration(measuredMeters),
           String(measuredMeters),
         ),
       reset: async (hubId) => {
@@ -247,8 +249,10 @@ export class VehicleSession {
         }
         return resetProfile;
       },
-      isSpeedRunCompleted: () => this.driver.isSpeedCalibrationCompleted(),
-      getSpeedTheoreticalMeters: () => this.driver.getSpeedCalibrationTheoreticalMeters(),
+      isDistanceRunCompleted: () => this.driver.isDistanceCalibrationCompleted(),
+      getDistanceTheoreticalMeters: () => this.driver.getDistanceCalibrationTheoreticalMeters(),
+      getWarning: () => this.driver.getDistanceCalibrationWarning(),
+      clearWarning: () => this.driver.clearDistanceCalibrationWarning(),
     };
 
     this.drive = {
@@ -328,16 +332,16 @@ export class VehicleSession {
       canDisconnect: canPerformAction(state, 'disconnect') && connected,
       canSetLed: canPerformAction(state, 'setHubLed') && connected,
       canCalibrate: canPerformAction(state, 'runSteeringCalibration') && connected && batteryOk,
-      canStartSpeedCalibration:
-        canPerformAction(state, 'startSpeedCalibration') &&
+      canStartDistanceCalibration:
+        canPerformAction(state, 'startDistanceCalibration') &&
         connected &&
         batteryOk &&
         this.driver.isSteeringReady(),
-      canSaveSpeedCalibration:
-        canPerformAction(state, 'saveSpeedCalibration') &&
+      canSaveDistanceCalibration:
+        canPerformAction(state, 'saveDistanceCalibration') &&
         connected &&
         batteryOk &&
-        this.driver.isSpeedCalibrationCompleted(),
+        this.driver.isDistanceCalibrationCompleted(),
       canDrive: canPerformAction(state, 'setSpeed') && connected && batteryOk,
       canSteer:
         canPerformAction(state, 'setSteering') &&

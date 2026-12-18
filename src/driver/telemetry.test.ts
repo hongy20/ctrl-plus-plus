@@ -10,8 +10,8 @@ import {
 } from '../core/constants.ts';
 import {
   TelemetryStore,
+  computeDistanceCalTargetDeg,
   computeMaxSpeedMps,
-  computeSpeedCalTargetDeg,
   computeSpeedMpsFromDegPerSec,
   computeTheoreticalMeters,
 } from './telemetry.ts';
@@ -63,7 +63,7 @@ describe('Driver Telemetry & Watchdog (src/driver/telemetry.ts, src/driver/watch
     const forwardMps = computeSpeedMpsFromDegPerSec(-360, buggy, 75.1, 1.0);
     expect(forwardMps).toBeCloseTo((1 / (28 / 36)) * circumferenceM, 6);
 
-    const targetDeg = computeSpeedCalTargetDeg(75.1, 28 / 36, 1.0);
+    const targetDeg = computeDistanceCalTargetDeg(75.1, 28 / 36, 1.0);
     expect(targetDeg).toBe(Math.round((1.0 / circumferenceM) * 360 * (28 / 36)));
     expect(computeTheoreticalMeters(targetDeg, 75.1, 28 / 36)).toBeCloseTo(1.0, 3);
   });
