@@ -11,12 +11,18 @@ import {
   HEADING_HOLD_SETTLE_MS,
   HOLD_BRAKE_SPEED_MPS,
   HUB_IMU_ORIENTATION_PORT,
+  HUB_VOLTAGE_PORT,
+  HUB_VOLTAGE_RAW_MAX,
+  HUB_VOLTAGE_SCALE_MV,
   STALL_HOLD_MS,
   STEER_CAL_MAX_ROLL_METERS,
   STEER_CAL_SETTLE_MS,
   STEER_MAX_POWER,
   STEER_RELEASE_POWER,
   STEER_STALL_SETTLE_MS,
+  UTURN_STALL_GRACE_MS,
+  UTURN_STALL_WINDOW_MS,
+  UTURN_STEER_SETTLE_MS,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
 import { HUB_LED_COLORS } from '../core/contracts.ts';
@@ -82,6 +88,12 @@ function encodeImuPacket(port: number, x: number, y: number, z: number): Uint8Ar
   view.setInt16(6, y, true);
   view.setInt16(8, z, true);
   return buf;
+}
+
+/** Hub `0x3c` pack-voltage notification for the given pack millivolts (nearest raw ADC step). */
+function encodeVoltagePacket(packMv: number): Uint8Array {
+  const raw = Math.round((packMv * HUB_VOLTAGE_RAW_MAX) / HUB_VOLTAGE_SCALE_MV);
+  return new Uint8Array([0x06, 0x00, 0x45, HUB_VOLTAGE_PORT, raw & 0xff, (raw >> 8) & 0xff]);
 }
 
 async function flushMicrotasks(ticks = 50): Promise<void> {
@@ -856,6 +868,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     // Guided 1m distance calibration centers steering with STEER_MAX_POWER, runs straight trim with HH off, then engages HH for 1m drive
     const trimDeg = computeDistanceCalTargetDeg(75.1, 28 / 36, DISTANCE_CAL_TRIM_METERS);
     adapter.clearSentPackets();
+    adapter.echoSteerGoTos();
     const speedRun = session.calibration.startDistance();
     await flushMicrotasks();
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
@@ -1694,6 +1707,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     const targetDeg = computeDistanceCalTargetDeg(75.1, 28 / 36);
     adapter.clearSentPackets();
 
+    adapter.echoSteerGoTos();
     const distPromise = session.calibration.startDistance();
     await flushMicrotasks();
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
@@ -1738,6 +1752,13 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       rightLimit: 90,
       centerPos: -4,
     });
+    // Initial centering, then each trim pass pre-loads 10° below its candidate (backlash) before moving onto it
+    expect(
+      adapter.sentPackets
+        .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
+        .map((p) => new DataView(p.buffer).getInt32(6, true))
+        .slice(0, 5),
+    ).toEqual([0, -10, 0, -14, -4]);
     expect(session.calibration.getWarning()).toBeNull();
     expect(session.drive.getHeadingHoldStatus()).toEqual({
       active: true,
@@ -1777,6 +1798,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     let drivePos = 0;
 
     // 1. Obstacle shrink (0.75x) + 15 deg early veer cutoff -> returns exact travel and converges on pass 2
+    adapter.echoSteerGoTos();
     const edgeRun = session.calibration.startDistance();
     await flushMicrotasks();
     adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
@@ -1951,5 +1973,170 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await disconnectSecond;
     await warn2Assert;
     expect(noImuSession.calibration.getWarning()).toBeNull();
+  });
+
+  it('estimates battery from the chemistry curve end to end, ignores load sag, re-evaluates on chemistry switch, and gates E-STOP on connection', async () => {
+    const adapter = new MockHubAdapter('42124-battery-curves', 'Technic Hub');
+    const session = new VehicleSession(adapter);
+
+    // Disconnected: E-STOP unavailable for UI, direct call is a safe local no-op without BLE writes
+    expect(session.getCapabilities().canEmergencyStop).toBe(false);
+    await session.drive.emergencyStop();
+    expect(session.getState()).toBe('DISCONNECTED');
+    expect(adapter.sentPackets).toHaveLength(0);
+
+    // Before any voltage arrives, effective battery falls back to raw hub 0x06
+    await connectWithBattery(session, adapter, 85);
+    expect(session.getCapabilities().canEmergencyStop).toBe(true);
+    expect(session.hub.getBatteryPct()).toBe(85);
+    expect(session.hub.getHubBatteryPct()).toBe(85);
+    expect(session.hub.getVoltageMv()).toBeNull();
+
+    // Idle 7.63 V on alkaline -> 50%, raw hub stays independent
+    adapter.emitMessage(encodeBatteryPacket(100));
+    adapter.emitMessage(encodeVoltagePacket(7630));
+    expect(session.hub.getHubBatteryPct()).toBe(100);
+    expect(Math.abs((session.hub.getVoltageMv() ?? 0) - 7630)).toBeLessThanOrEqual(3);
+    expect(session.hub.getBatteryPct()).toBe(50);
+
+    // Motor-load sag while driving updates live voltage only; no false cutoff
+    await session.drive.setSpeed(0.5);
+    expect(session.getState()).toBe('DRIVING');
+    adapter.emitMessage(encodeVoltagePacket(6000));
+    await flushMicrotasks();
+    expect(Math.abs((session.hub.getVoltageMv() ?? 0) - 6000)).toBeLessThanOrEqual(3);
+    expect(session.hub.getBatteryPct()).toBe(50);
+    expect(session.drive.isLowBatteryCutoff()).toBe(false);
+    expect(session.getState()).toBe('DRIVING');
+    await session.drive.setSpeed(0);
+    expect(session.getState()).toBe('READY');
+
+    // Pack drifts down to 6.80 V at rest (EMA converges): alkaline stays above cutoff
+    for (let i = 0; i < 40; i += 1) {
+      adapter.emitMessage(encodeVoltagePacket(6800));
+    }
+    await flushMicrotasks();
+    expect(session.hub.getBatteryPct()).toBeGreaterThanOrEqual(18);
+    expect(session.drive.isLowBatteryCutoff()).toBe(false);
+    expect(session.getState()).toBe('READY');
+
+    // Switching to NiMH live re-maps 6.80 V to ~4% and latches the cutoff immediately
+    const profile = session.hub.getProfile();
+    expect(profile?.batteryType).toBe('alkaline');
+    await session.hub.updateParameters(profile?.hubId ?? '', { batteryType: 'nimh' });
+    await flushMicrotasks();
+    expect(session.hub.getProfile()?.batteryType).toBe('nimh');
+    expect(session.hub.getBatteryPct()).toBe(4);
+    expect(session.drive.isLowBatteryCutoff()).toBe(true);
+    expect(session.getState()).toBe('EMERGENCY_STOP');
+    expect(session.getCapabilities().canResume).toBe(false);
+    await expect(session.drive.resetEmergencyStop()).rejects.toThrow(/battery/i);
+
+    await session.hub.disconnect();
+    expect(session.getCapabilities().canEmergencyStop).toBe(false);
+  });
+
+  it('runs closed-loop U-turns end to end: wall-stall K-turn, trapped corridor, and teleop/reset preemption without stale packets', async () => {
+    const adapter = new MockHubAdapter('hub-int-uturn', 'Buggy');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 90);
+    await completeRollingHoming(session, adapter, -90, 90);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    const sim = { angle: session.drive.getDriveTelemetry()?.angleDeg ?? 0, raw: 0 };
+    const step = async (ms: number, fn?: (s: typeof sim) => void) => {
+      for (let t = 0; t < ms; t += 25) {
+        fn?.(sim);
+        adapter.emitMessage(encodePosPacket(0x00, sim.angle));
+        adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, sim.raw, 0, 0));
+        await vi.advanceTimersByTimeAsync(25);
+      }
+    };
+    const start = async (direction: 'left' | 'right') => {
+      sim.raw = 0;
+      adapter.clearSentPackets();
+      const p = session.drive.runUTurn(direction);
+      await flushMicrotasks();
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+      await flushMicrotasks();
+      expect(session.getState()).toBe('DRIVING');
+      await step(UTURN_STEER_SETTLE_MS + 25);
+      return { p };
+    };
+    const steerTargets = () =>
+      adapter.sentPackets
+        .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
+        .map((p) => new DataView(p.buffer).getInt32(6, true));
+
+    // 1) Narrow space: leg 1 hits a wall at 95°, reverses with opposite lock, finishes at >= 172°
+    {
+      const { p } = await start('left');
+      await step(1000, (s) => {
+        s.raw = Math.min(95, s.raw + 4);
+        s.angle -= 4;
+      });
+      await step(UTURN_STALL_WINDOW_MS + 100); // wall contact: encoder frozen
+      expect(session.drive.isBlocked()).toBe(false);
+      await step(UTURN_STEER_SETTLE_MS + 25);
+      await step(2000, (s) => {
+        s.raw = Math.min(176, s.raw + 4);
+        s.angle += 4;
+      });
+      const result = await p;
+      expect(result).toMatchObject({ completed: true, reason: 'target_reached', legsUsed: 2 });
+      expect(steerTargets()).toEqual([-90, 90, 0]);
+      expect(session.getState()).toBe('READY');
+      expect(session.hub.getHeadingDeg()).toBeNull();
+    }
+
+    // 2) Trapped corridor: two consecutive dead stalls abort as trapped in Ready, centered
+    {
+      const { p } = await start('right');
+      await step(UTURN_STALL_GRACE_MS + UTURN_STALL_WINDOW_MS + 50);
+      await step(UTURN_STEER_SETTLE_MS + 25);
+      await step(UTURN_STALL_GRACE_MS + UTURN_STALL_WINDOW_MS + 50);
+      const result = await p;
+      expect(result).toMatchObject({ completed: false, reason: 'trapped', legsUsed: 2 });
+      expect(steerTargets()).toEqual([90, -90, 0]);
+      expect(session.getState()).toBe('READY');
+    }
+
+    // 3) Brake preempts mid-turn: aborted, ramps to a held stop, no maneuver packets afterwards
+    {
+      const { p } = await start('left');
+      await step(300, (s) => {
+        s.raw += 2;
+        s.angle -= 6;
+      });
+      const brake = session.drive.brake('full');
+      expect((await p).reason).toBe('aborted');
+      await step(1500);
+      expect(await brake).toEqual({ completed: true });
+      expect(session.getState()).toBe('READY');
+      expect(steerTargets()).toEqual([-90]);
+      const after = adapter.sentPackets.length;
+      await step(7000);
+      // Only the passive steering release may follow; no drive or GoTo commands
+      expect(
+        adapter.sentPackets.slice(after).filter((p) => p[2] === 0x81 && !(p[3] === 0x01 && p[5] === 0x51)),
+      ).toEqual([]);
+    }
+
+    // 4) Calibration reset mid-turn aborts, parks in Ready, and invalidates steering readiness
+    {
+      const { p } = await start('right');
+      await step(200, (s) => {
+        s.raw -= 2;
+        s.angle -= 4;
+      });
+      await session.calibration.reset();
+      expect((await p).reason).toBe('aborted');
+      expect(session.getState()).toBe('READY');
+      expect(session.drive.isSteeringReady()).toBe(false);
+      expect(session.getCapabilities().canRunUTurn).toBe(false);
+      const after = adapter.sentPackets.length;
+      await step(7000);
+      expect(adapter.sentPackets.slice(after).filter((p) => p[2] === 0x81)).toEqual([]);
+    }
   });
 });

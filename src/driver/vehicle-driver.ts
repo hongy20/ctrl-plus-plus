@@ -1,3 +1,4 @@
+import { estimateBatteryPctFromVoltage } from '../core/battery-curves.ts';
 import { getVehicleProfile } from '../core/catalog.ts';
 import {
   DEFAULT_LEGO_SET_ID,
@@ -24,6 +25,7 @@ import {
   STEER_MAX_POWER,
   STEER_RELEASE_POWER,
   STEER_SPEED,
+  UTURN_IMU_WAIT_MS,
   WATCHDOG_POLL_HZ,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
@@ -40,6 +42,8 @@ import {
   type MotorTelemetry,
   type SteeringCalibrationLimits,
   type SteeringCalibrationResult,
+  type UTurnDirection,
+  type UTurnResult,
   type VehicleProfile,
 } from '../core/contracts.ts';
 import {
@@ -68,6 +72,7 @@ import {
 } from './calibration.ts';
 import { DriveStallMonitor } from './drive-stall.ts';
 import { HeadingHoldController } from './heading-hold.ts';
+import { UTurnController } from './maneuvers.ts';
 import { assertActionAllowed, type DriverAction } from './state-machine.ts';
 import { SteeringReleaseController } from './steering-release.ts';
 import {
@@ -81,6 +86,8 @@ import {
 import { AbortRegistry, HeartbeatPoller, WatchdogTimer } from './watchdog.ts';
 
 const HANDSHAKE_BATTERY_TIMEOUT_MS = 3000;
+/** Smoothing factor for the idle pack-voltage EMA used for battery percentage. */
+const REST_VOLTAGE_EMA_ALPHA = 0.25;
 const DISCONNECT_HOLD_POLL_MS = 25;
 const WATCHDOG_POLL_SKIP_WINDOW_MS = 120;
 
@@ -129,12 +136,18 @@ export class VehicleDriver {
   private distanceCalTrimFallbackWarning: string | null = null;
   private unexpectedDisconnect = false;
   private lowBatteryCutoff = false;
+  /** EMA-smoothed pack voltage sampled only while no motor is running; null until the first idle sample. */
+  private restVoltageMv: number | null = null;
   private blocked = false;
   private emergencyStopPending = false;
   private disconnecting = false;
   private commandEpoch = 0;
   private commandedSpeedMps = 0;
   private monitoredPorts: number[] = [];
+  private activeUTurn: UTurnController | null = null;
+  private uTurnStarting = false;
+  private uTurnStartToken = 0;
+  private uTurnStartCancel: (() => void) | null = null;
 
   private unsubMessage: (() => void) | null = null;
   private unsubDisconnect: (() => void) | null = null;
@@ -198,6 +211,153 @@ export class VehicleDriver {
     return this.headingHold.getStatus();
   }
 
+  /** True while an autonomous maneuver (U-turn) is starting or owns DRIVING. */
+  isManeuverActive(): boolean {
+    return this.activeUTurn !== null || this.uTurnStarting;
+  }
+
+  /**
+   * Closed-loop autonomous U-turn from Ready. Subscribes orientation on demand and waits
+   * for a fresh heading before moving any motor; resolves `aborted` on teleop/safety preemption.
+   */
+  async runUTurn(direction: UTurnDirection = 'left'): Promise<UTurnResult> {
+    if (direction !== 'left' && direction !== 'right') {
+      throw new Error(`Invalid U-turn direction: ${String(direction)}.`);
+    }
+    this.assertCanStartUTurn();
+
+    const startToken = ++this.uTurnStartToken;
+    this.uTurnStarting = true;
+    this.notify();
+    let hasHeading: boolean;
+    try {
+      this.enableImuNotifications();
+      hasHeading = await this.waitForUTurnHeading(startToken);
+    } finally {
+      if (this.uTurnStartToken === startToken) {
+        this.uTurnStartCancel = null;
+      }
+      this.uTurnStarting = false;
+    }
+
+    if (this.uTurnStartToken !== startToken) {
+      if (this.state === 'READY' && !this.disconnecting) {
+        this.disableImuNotifications();
+      }
+      this.notify();
+      throw new Error('U-turn start was preempted.');
+    }
+    try {
+      if (!hasHeading || this.telemetry.getHeadingDeg() === null) {
+        throw new Error('Cannot start U-turn without live heading.');
+      }
+      this.assertCanStartUTurn();
+    } catch (error) {
+      if (this.state === 'READY' && !this.disconnecting) {
+        this.disableImuNotifications();
+      }
+      this.notify();
+      throw error;
+    }
+
+    const cal = this.sessionSteering as SteeringCalibrationLimits;
+    const hub = this.hubProfile as HubProfile;
+    const drivePort = this.vehicleProfile.drivePort;
+    const drivePolarity = this.vehicleProfile.drivePolarity;
+    const driveGearRatio = this.vehicleProfile.driveGearRatio;
+
+    this.brakeController.cancel();
+    this.cancelSteerSettleRelease();
+    this.steerCommandEpoch += 1;
+    this.headingHoldDivergedLatch = false;
+    this.disengageHeadingHold('user_steer', false);
+    this.blocked = false;
+    this.driveStall.reset();
+    const epoch = ++this.commandEpoch;
+
+    const owns = () =>
+      this.activeUTurn === controller &&
+      this.commandEpoch === epoch &&
+      !this.disconnecting &&
+      !this.lowBatteryCutoff &&
+      this.state === 'DRIVING' &&
+      this.adapter.isConnected();
+
+    const controller: UTurnController = new UTurnController({
+      direction,
+      getHeadingDeg: () => this.telemetry.getHeadingDeg(),
+      getDriveTravelDeg: () => {
+        const tel = this.telemetry.getPortTelemetry(drivePort);
+        return tel ? tel.angleDeg * drivePolarity : null;
+      },
+      driveDegToMeters: (deg) =>
+        computeTheoreticalMeters(Math.abs(deg), hub.tireDiameterMm, driveGearRatio) *
+        hub.calibration.kCal,
+      sendDriveSpeed: async (mps) => {
+        if (!owns()) return;
+        const speedPct = this.mapMpsToSpeedPct(mps);
+        this.commandedSpeedMps = speedPct === 0 ? 0 : mps;
+        await this.sendOrdinary(encodeStartSpeed(drivePort, speedPct, 100, 0));
+      },
+      sendSteer: async (norm) => {
+        if (!owns()) return;
+        // Non-straight lock clears straight intention so heading hold can never engage mid-maneuver.
+        this.userSteerNorm = norm;
+        this.steerCommandEpoch += 1;
+        this.cancelSteerSettleRelease();
+        await this.sendOrdinary(
+          encodeGoToAbsolutePosition(
+            this.vehicleProfile.steerPort,
+            this.computeSteerTarget(norm, cal),
+            STEER_SPEED,
+            STEER_MAX_POWER,
+            STEER_END_STATE,
+            0,
+          ),
+        );
+      },
+      sendBrakeHold: async () => {
+        if (!owns()) return;
+        this.commandedSpeedMps = 0;
+        await this.sendOrdinary(encodeStartPower(drivePort, 127));
+      },
+      subscribeDriveTelemetry: (listener) =>
+        this.subscribeTelemetry((portId) => {
+          if (portId === drivePort) listener();
+        }),
+      subscribeImu: (listener) => this.subscribeImu(() => listener()),
+    });
+
+    this.activeUTurn = controller;
+    this.transitionState('DRIVING');
+    this.startWatchdog(drivePort);
+    this.logger?.record({ dir: 'state', tag: 'UTurn', detail: `start dir=${direction}` });
+    this.notify();
+
+    const result = await controller.run();
+
+    if (this.activeUTurn === controller) {
+      this.activeUTurn = null;
+      if (!this.disconnecting && this.state === 'DRIVING' && this.commandEpoch === epoch) {
+        this.commandedSpeedMps = 0;
+        this.driveStall.reset();
+        this.stopWatchdog();
+        this.userSteerNorm = 0;
+        this.steerCommandEpoch += 1;
+        this.disableImuNotifications();
+        this.transitionState('READY');
+        this.armSteerSettleRelease(this.steerReleaseEpoch);
+      }
+    }
+    this.logger?.record({
+      dir: 'state',
+      tag: 'UTurn',
+      detail: `end reason=${result.reason} legs=${result.legsUsed} turned=${result.turnedDeg.toFixed(1)}° ms=${result.durationMs}`,
+    });
+    this.notify();
+    return result;
+  }
+
   getLastSteeringCalibrationResult(): SteeringCalibrationResult | null {
     return this.lastSteeringCalResult ? { ...this.lastSteeringCalResult } : null;
   }
@@ -251,7 +411,19 @@ export class VehicleDriver {
     return this.lowBatteryCutoff;
   }
 
+  /** Chemistry-curved battery estimate from idle voltage; falls back to raw Hub `0x06` before the first idle voltage. */
   getBatteryPct(): number | null {
+    if (this.restVoltageMv !== null) {
+      return estimateBatteryPctFromVoltage(
+        this.restVoltageMv,
+        this.hubProfile?.batteryType ?? 'alkaline',
+      );
+    }
+    return this.telemetry.getBatteryPct();
+  }
+
+  /** Raw Hub Property `0x06` battery percentage. */
+  getHubBatteryPct(): number | null {
     return this.telemetry.getBatteryPct();
   }
 
@@ -349,6 +521,7 @@ export class VehicleDriver {
       this.vehicleProfile.imuYawAxis,
       this.vehicleProfile.imuYawPolarity,
     );
+    this.evaluateBatteryCutoff();
     if (found.legoSetId !== prevLegoSetId) {
       this.steerCommandEpoch += 1;
       this.cancelSteerSettleRelease();
@@ -389,6 +562,7 @@ export class VehicleDriver {
     this.commandedSpeedMps = 0;
     this.driveStall.reset();
     this.telemetry.reset();
+    this.restVoltageMv = null;
     this.notify();
 
     this.attachAdapterListeners();
@@ -437,8 +611,9 @@ export class VehicleDriver {
         encodeSetDecTime(this.vehicleProfile.drivePort, DRIVE_DEC_TIME_MS),
       );
 
-      const batteryPct = await freshBatteryPromise;
+      const hubBatteryPct = await freshBatteryPromise;
       this.attachEpochListener(profile.hubId);
+      const batteryPct = this.getBatteryPct() ?? hubBatteryPct;
 
       if (batteryPct < LOW_BATTERY_CUTOFF_PCT) {
         this.lowBatteryCutoff = true;
@@ -455,6 +630,7 @@ export class VehicleDriver {
       this.distanceCal.abort('Disconnected during handshake.');
       this.driveStall.reset();
       this.telemetry.reset();
+      this.restVoltageMv = null;
       this.hubProfile = null;
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
@@ -479,6 +655,7 @@ export class VehicleDriver {
       return;
     }
 
+    this.abortUTurn();
     this.disconnecting = true;
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
@@ -520,6 +697,7 @@ export class VehicleDriver {
       this.detachAllListeners();
       this.driveStall.reset();
       this.telemetry.reset();
+      this.restVoltageMv = null;
       this.hubProfile = null;
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
@@ -546,6 +724,7 @@ export class VehicleDriver {
       throw new Error('targetMps must be a finite number.');
     }
 
+    this.abortUTurn();
     const wasBlocked = this.blocked;
     this.blocked = false;
     this.brakeController.cancel();
@@ -615,6 +794,15 @@ export class VehicleDriver {
       throw new Error('Steering is not calibrated and ready for this session.');
     }
 
+    if (this.abortUTurn() && this.state === 'DRIVING' && this.commandedSpeedMps === 0) {
+      // Preempted while stopped between legs or during steer settle: hand back a parked Ready.
+      this.driveStall.reset();
+      this.stopWatchdog();
+      this.disableImuNotifications();
+      this.transitionState('READY');
+      this.notify();
+    }
+
     const clamped = Math.max(-1, Math.min(1, angleNorm));
     const normalizedInput = Object.is(clamped, -0) ? 0 : clamped;
     this.userSteerNorm = normalizedInput;
@@ -659,6 +847,9 @@ export class VehicleDriver {
 
   async brake(mode: BrakeMode = 'full'): Promise<BrakeResult> {
     this.assertCanControl('brake');
+    if (mode === 'full' || mode === 'step') {
+      this.abortUTurn();
+    }
     let lastSentSpeedPct: number | null = null;
 
     return this.brakeController.brake(mode, {
@@ -1126,6 +1317,7 @@ export class VehicleDriver {
     const reason: HeadingHoldDisengageReason = this.lowBatteryCutoff
       ? 'low_battery'
       : 'emergency_stop';
+    this.abortUTurn();
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
     this.cancelSteerSettleRelease();
@@ -1178,13 +1370,76 @@ export class VehicleDriver {
       throw new Error('Cannot resume while BLE hub is disconnected.');
     }
     assertActionAllowed(this.state, 'resetEmergencyStop');
-    const batteryPct = this.telemetry.getBatteryPct();
+    const batteryPct = this.getBatteryPct();
     if (this.lowBatteryCutoff || (batteryPct !== null && batteryPct < LOW_BATTERY_CUTOFF_PCT)) {
       throw new Error(`Cannot resume while battery is below ${LOW_BATTERY_CUTOFF_PCT}%.`);
     }
 
     this.transitionState('READY');
     this.notify();
+  }
+
+  private assertCanStartUTurn(): void {
+    if (this.disconnecting) {
+      throw new Error('Cannot call runUTurn while disconnecting.');
+    }
+    if (this.lowBatteryCutoff) {
+      throw new Error('Cannot call runUTurn during low-battery cutoff.');
+    }
+    if (this.state !== 'READY') {
+      throw new Error(`Cannot call runUTurn while driver is in ${this.state} state.`);
+    }
+    if (!this.adapter.isConnected() || !this.hubProfile) {
+      throw new Error('Cannot call runUTurn: hub is not connected.');
+    }
+    const batteryPct = this.getBatteryPct();
+    if (batteryPct !== null && batteryPct < LOW_BATTERY_CUTOFF_PCT) {
+      throw new Error(`Cannot call runUTurn while battery is below ${LOW_BATTERY_CUTOFF_PCT}%.`);
+    }
+    if (!this.sessionSteering) {
+      throw new Error('Steering is not calibrated and ready for this session.');
+    }
+    if (this.activeUTurn !== null) {
+      throw new Error('A maneuver is already active.');
+    }
+  }
+
+  private waitForUTurnHeading(startToken: number): Promise<boolean> {
+    if (this.isImuFresh(Date.now())) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (value: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsubImu();
+        resolve(value);
+      };
+      const unsubImu = this.subscribeImu(() => finish(true));
+      const timer = setTimeout(() => finish(this.isImuFresh(Date.now())), UTURN_IMU_WAIT_MS);
+      if (this.uTurnStartToken === startToken) {
+        this.uTurnStartCancel = () => finish(false);
+      }
+    });
+  }
+
+  /** Synchronously cancel a starting or active U-turn; returns true when one was running. */
+  private abortUTurn(): boolean {
+    if (this.uTurnStarting) {
+      this.uTurnStartToken += 1;
+      const cancel = this.uTurnStartCancel;
+      this.uTurnStartCancel = null;
+      cancel?.();
+    }
+    const active = this.activeUTurn;
+    if (!active) {
+      return false;
+    }
+    this.activeUTurn = null;
+    active.abort();
+    return true;
   }
 
   private assertCanControl(operation: DriverAction): void {
@@ -1269,6 +1524,7 @@ export class VehicleDriver {
 
   private maybeEngageDrivingHeadingHold(now: number): void {
     if (
+      this.activeUTurn !== null ||
       !this.headingHoldEnabled ||
       this.headingHoldDivergedLatch ||
       this.disconnecting ||
@@ -1753,6 +2009,10 @@ export class VehicleDriver {
         return;
       }
       const wasCalibrating = this.state === 'CALIBRATING';
+      const wasUTurn = this.abortUTurn();
+      if (wasUTurn) {
+        this.commandEpoch += 1;
+      }
       this.activeCalibrationRunId += 1;
       this.steerCommandEpoch += 1;
       this.distanceCalDrivePhase = false;
@@ -1791,6 +2051,17 @@ export class VehicleDriver {
           );
           this.transitionState('READY');
         }
+      }
+      if (wasUTurn && this.state === 'DRIVING') {
+        this.stopWatchdog();
+        this.commandedSpeedMps = 0;
+        this.driveStall.reset();
+        if (this.adapter.isConnected() && !this.disconnecting) {
+          void this.sendOrdinary(encodeStartPower(this.vehicleProfile.drivePort, 127)).catch(
+            () => undefined,
+          );
+        }
+        this.transitionState('READY');
       }
       this.notify();
     });
@@ -1837,17 +2108,24 @@ export class VehicleDriver {
         waiter.resolve(decoded.value);
       }
 
-      if (decoded.value < LOW_BATTERY_CUTOFF_PCT) {
-        this.lowBatteryCutoff = true;
-        if (
-          this.state !== 'DISCONNECTED' &&
-          this.state !== 'CONNECTING' &&
-          this.state !== 'EMERGENCY_STOP'
-        ) {
-          void this.emergencyStop();
-        }
-      } else {
-        this.lowBatteryCutoff = false;
+      this.evaluateBatteryCutoff();
+    }
+
+    if (
+      decoded.messageType === 0x45 &&
+      'port' in decoded &&
+      decoded.port === HUB_VOLTAGE_PORT &&
+      (this.state === 'CONNECTING' ||
+        this.state === 'READY' ||
+        this.state === 'EMERGENCY_STOP')
+    ) {
+      const voltageMv = this.telemetry.getVoltageMv();
+      if (voltageMv !== null) {
+        this.restVoltageMv =
+          this.restVoltageMv === null
+            ? voltageMv
+            : this.restVoltageMv + REST_VOLTAGE_EMA_ALPHA * (voltageMv - this.restVoltageMv);
+        this.evaluateBatteryCutoff();
       }
     }
 
@@ -1902,6 +2180,7 @@ export class VehicleDriver {
         if (
           decoded.port === this.vehicleProfile.drivePort &&
           this.state === 'DRIVING' &&
+          this.activeUTurn === null &&
           !this.disconnecting &&
           !this.lowBatteryCutoff
         ) {
@@ -1953,6 +2232,7 @@ export class VehicleDriver {
       return;
     }
     const wasActive = this.state === 'DRIVING' || this.state === 'CALIBRATING';
+    this.abortUTurn();
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
     this.cancelSteerSettleRelease();
@@ -1969,6 +2249,7 @@ export class VehicleDriver {
     this.rejectBatteryWaiter(new Error('BLE disconnected during handshake.'));
     this.detachAllListeners();
     this.telemetry.reset();
+    this.restVoltageMv = null;
     this.hubProfile = null;
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
@@ -1984,6 +2265,26 @@ export class VehicleDriver {
     this.unexpectedDisconnect = wasActive;
     this.transitionState('DISCONNECTED');
     this.notify();
+  }
+
+  /** Latch or clear low-battery protection from the effective battery percentage. */
+  private evaluateBatteryCutoff(): void {
+    const pct = this.getBatteryPct();
+    if (pct === null) {
+      return;
+    }
+    if (pct < LOW_BATTERY_CUTOFF_PCT) {
+      this.lowBatteryCutoff = true;
+      if (
+        this.state !== 'DISCONNECTED' &&
+        this.state !== 'CONNECTING' &&
+        this.state !== 'EMERGENCY_STOP'
+      ) {
+        void this.emergencyStop();
+      }
+    } else {
+      this.lowBatteryCutoff = false;
+    }
   }
 
   private awaitFreshBattery(): Promise<number> {

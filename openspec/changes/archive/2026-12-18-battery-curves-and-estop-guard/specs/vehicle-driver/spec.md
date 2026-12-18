@@ -6,7 +6,7 @@
 When effective hub battery percentage drops below `10%` while connected, the system SHALL trigger an emergency stop immediately and latch low-battery protection. It SHALL reject driving, steering, calibration, and resume until effective battery recovers to `10%` or higher or the hub disconnects.
 
 #### Scenario: Battery below cutoff halts vehicle and locks controls
-- **WHEN** a hub reports raw battery under `10%` before a voltage sample, or idle voltage maps under `10%` on the active chemistry curve.
+- **WHEN** a connected hub reports raw battery at `9%` (below the `10%` cutoff) before any idle voltage sample, or idle voltage maps below `10%` on the active chemistry curve.
 - **THEN** emergency stop triggers immediately, and later driving, steering, calibration, and resume attempts reject.
 
 #### Scenario: Transient motor load voltage sag does not falsely trip low-battery cutoff

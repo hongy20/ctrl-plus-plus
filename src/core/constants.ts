@@ -36,6 +36,8 @@ export const DISTANCE_CAL_TRIM_MAX_STEP_DEG = 8;
 export const DISTANCE_CAL_TRIM_MAX_OFFSET_RATIO = 0.5;
 export const DISTANCE_CAL_TRIM_SHRINK_RATIO = 0.75;
 export const DISTANCE_CAL_TRIM_MAX_STALL_RETRIES = 2;
+/** Pre-load offset below each trim candidate so steering always reaches it from the same side (gear backlash). */
+export const DISTANCE_CAL_TRIM_APPROACH_OFFSET_DEG = 10;
 
 // Control & Safety Constants
 export const BRAKE_TICK_HZ = 20;
@@ -49,7 +51,8 @@ export const LOW_BATTERY_WARNING_PCT = 20;
 export const HUB_TEMP_PORT = 0x60;
 export const HUB_TEMP_DELTA_DECI_C = 10;
 export const HUB_VOLTAGE_PORT = 0x3c;
-export const HUB_VOLTAGE_DELTA_RAW = 40;
+export const HUB_VOLTAGE_DELTA_RAW = 10;
+export const HUB_BATTERY_CELL_COUNT = 6;
 export const HUB_VOLTAGE_RAW_MAX = 3893;
 export const HUB_VOLTAGE_SCALE_MV = 9600;
 export const HUB_IMU_ORIENTATION_PORT = 0x63;
@@ -80,6 +83,23 @@ export const HEADING_HOLD_SETTLE_MS = 300;
 export const HEADING_HOLD_IMU_STALE_MS = 300;
 export const HEADING_HOLD_MIN_STEP_DEG = 2;
 export const HEADING_HOLD_MAX_HZ = 10;
+
+// Autonomous U-Turn Constants
+export const UTURN_TARGET_YAW_DEG = 180;
+export const UTURN_YAW_TOLERANCE_DEG = 8;
+export const UTURN_SPEED_MPS = 0.25;
+export const UTURN_MAX_LEG_METERS = 0.6;
+export const UTURN_MAX_LEGS = 7;
+export const UTURN_LEG_TIMEOUT_MS = 6000;
+export const UTURN_STEER_SETTLE_MS = 250;
+export const UTURN_STALL_GRACE_MS = 350;
+export const UTURN_STALL_WINDOW_MS = 250;
+export const UTURN_STALL_MIN_PROGRESS_DEG = 2;
+export const UTURN_TRAPPED_MIN_YAW_DEG = 5;
+export const UTURN_TRAPPED_MIN_METERS = 0.05;
+export const UTURN_TRAPPED_STALL_COUNT = 2;
+export const UTURN_IMU_WAIT_MS = 500;
+export const UTURN_TICK_MS = 25;
 
 // Drive Cockpit UI Constants
 export const BRAKE_TAP_MAX_MS = 250;

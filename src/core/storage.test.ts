@@ -59,6 +59,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     expect(seeded.legoSetId).toBe('42124');
     expect(seeded.name).toBe('Buggy Hub');
     expect(HUB_LED_COLORS).toContain(seeded.ledColor);
+    expect(seeded.batteryType).toBe('alkaline');
     expect(seeded.tireDiameterMm).toBe(75.1);
     expect(seeded.calibration).toEqual({ kCal: 1.0 });
 
@@ -352,6 +353,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
       name: 'Control Buggy',
       legoSetId: '42124',
       ledColor: 'green',
+      batteryType: 'alkaline',
       tireDiameterMm: 75.1,
       calibration: { kCal: 1.05 },
       lastConnectedAt: 9000,
@@ -472,6 +474,7 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
       name: 'Valid Hub',
       legoSetId: '42124',
       ledColor: 'blue',
+      batteryType: 'alkaline',
       tireDiameterMm: 75.1,
       calibration: { kCal: 1.05 },
       lastConnectedAt: 5000,
@@ -552,6 +555,55 @@ describe('Per-Hub Profile Storage (src/core/storage.ts)', () => {
     await expect(saveHubCalibration('hub-corrupt-epoch', { kCal: 1.2 }, priorEpoch)).rejects.toThrow(
       /epoch/i,
     );
+  });
+
+  it('persists battery chemistry, rejects unsupported values, and keeps it across resets and preset switches', async () => {
+    await getOrCreateHubProfile('hub-bat', 'Battery Hub');
+    const nimh = await updateHubParameters('hub-bat', { batteryType: 'nimh' });
+    expect(nimh.batteryType).toBe('nimh');
+
+    await expect(
+      updateHubParameters('hub-bat', { batteryType: 'lipo' as unknown as 'nimh' }),
+    ).rejects.toThrow(/batteryType/i);
+    expect(listRememberedHubs().find((h) => h.hubId === 'hub-bat')?.batteryType).toBe('nimh');
+
+    const switched = await updateHubParameters('hub-bat', { legoSetId: 'other-set' });
+    expect(switched.batteryType).toBe('nimh');
+    const reset = await resetHubCalibration('hub-bat');
+    expect(reset.batteryType).toBe('nimh');
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
+    const reconnected = await getOrCreateHubProfile('hub-bat', 'Technic Hub');
+    expect(reconnected.batteryType).toBe('nimh');
+  });
+
+  it('deletes stored profiles missing or holding unsupported battery chemistry and re-seeds alkaline', async () => {
+    const base = {
+      name: 'Old Hub',
+      legoSetId: '42124',
+      ledColor: 'blue',
+      tireDiameterMm: 75.1,
+      calibration: { kCal: 1.05 },
+      lastConnectedAt: 5000,
+    };
+    mockStorage.setItem(
+      'ctrlpp:hub:hub-ok',
+      JSON.stringify({ ...base, hubId: 'hub-ok', batteryType: 'nimh' }),
+    );
+    mockStorage.setItem('ctrlpp:hub:hub-legacy', JSON.stringify({ ...base, hubId: 'hub-legacy' }));
+    mockStorage.setItem(
+      'ctrlpp:hub:hub-lipo',
+      JSON.stringify({ ...base, hubId: 'hub-lipo', batteryType: 'lipo' }),
+    );
+
+    expect(listRememberedHubs().map((h) => h.hubId)).toEqual(['hub-ok']);
+    expect(mockStorage.getItem('ctrlpp:hub:hub-legacy')).toBeNull();
+    expect(mockStorage.getItem('ctrlpp:hub:hub-lipo')).toBeNull();
+
+    mockStorage.setItem('ctrlpp:hub:hub-legacy', JSON.stringify({ ...base, hubId: 'hub-legacy' }));
+    const reseeded = await getOrCreateHubProfile('hub-legacy', 'Fresh');
+    expect(reseeded.batteryType).toBe('alkaline');
+    expect(reseeded.name).toBe('Fresh');
   });
 
   it('serializes concurrent operations with in-process mutex and navigator.locks when present', async () => {

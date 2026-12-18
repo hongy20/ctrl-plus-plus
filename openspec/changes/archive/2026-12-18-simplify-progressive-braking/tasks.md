@@ -14,7 +14,7 @@
 
 - [x] 3.1 Update the **Progressive braking** entry in `openspec/glossary.md` to describe the full stop, the `20%` step, the `800 ms` ease-out ramp, and the `0.05 m/s` snap to full stop.
 - [x] 3.2 Update `src/__integration__/driver-lifecycle.test.ts` brake scenarios to the new API and add a regression for the step-to-full-stop snap. Verify with `openspec validate --all --strict && npm run lint && npm test && npm run build`.
-- [ ] 3.3 Perform physical `42124` bench verification: Brake Step from cruise slows by `20%` of max speed over `800 ms`; repeated steps end in a held full stop; Full Brake stops over `800 ms`.
+- [x] 3.3 Perform physical `42124` bench verification: Brake Step from cruise slows by `20%` of max speed over `800 ms`; repeated steps end in a held full stop; Full Brake stops over `800 ms`.
 
 ## Workflow follow-up
 

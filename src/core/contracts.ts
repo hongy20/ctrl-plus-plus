@@ -59,18 +59,23 @@ export interface SteeringCalibrationLimits {
   centerPos: number;
 }
 
+export const BATTERY_TYPES = ['alkaline', 'nimh'] as const;
+
+export type BatteryType = (typeof BATTERY_TYPES)[number];
+
 export interface HubProfile {
   hubId: string;
   name: string;
   legoSetId: string;
   ledColor: HubLedColor;
+  batteryType: BatteryType;
   tireDiameterMm: number;
   calibration: HubCalibration;
   lastConnectedAt: number;
 }
 
 export type HubParametersPatch = Partial<
-  Pick<HubProfile, 'name' | 'ledColor' | 'legoSetId' | 'tireDiameterMm'>
+  Pick<HubProfile, 'name' | 'ledColor' | 'batteryType' | 'legoSetId' | 'tireDiameterMm'>
 >;
 
 export interface MotorTelemetry {
@@ -128,6 +133,23 @@ export interface BrakeResult {
 
 /** Progressive brake mode: `full` brakes to a held stop; `step` lowers target speed by `BRAKE_TAP_STEP_RATIO` of max speed. */
 export type BrakeMode = 'full' | 'step';
+
+export const UTURN_DIRECTIONS = ['left', 'right'] as const;
+
+export type UTurnDirection = (typeof UTURN_DIRECTIONS)[number];
+
+export const UTURN_EXIT_REASONS = ['target_reached', 'trapped', 'max_legs', 'aborted'] as const;
+
+export type UTurnExitReason = (typeof UTURN_EXIT_REASONS)[number];
+
+export interface UTurnResult {
+  completed: boolean;
+  reason: UTurnExitReason;
+  direction: UTurnDirection;
+  legsUsed: number;
+  turnedDeg: number;
+  durationMs: number;
+}
 
 export interface HubAdapter {
   connect(): Promise<void>;
