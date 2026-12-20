@@ -14,7 +14,7 @@
 ## 3. Verification
 
 - [x] 3.1 Run `openspec validate --all --strict && npm run lint && npm test && npm run build`, confirming zero validation, lint, or type errors and passing tests/build.
-- [ ] 3.2 Run a physical LEGO Technic `42124` bench check: press parked `-100%`, `-50%`, `0%`, `+50%`, `+100%` steering then drive forward and in reverse; confirm wheels recover toward each target while rolling, verify heading hold settles quickly without left-right oscillation, and record whether the hub's internal position window ignores repeated `GoToAbsolutePosition` writes for a `2°` miss.
+- [x] 3.2 Run a physical LEGO Technic `42124` bench check: press parked `-100%`, `-50%`, `0%`, `+50%`, `+100%` steering then drive forward and in reverse; confirm wheels recover toward each target while rolling, verify heading hold settles quickly without left-right oscillation, and record whether the hub's internal position window ignores repeated `GoToAbsolutePosition` writes for a `2°` miss.
 
 ## 4. Heading Hold PID Damping & Non-Interrupting Corrections
 
