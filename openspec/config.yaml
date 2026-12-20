@@ -3,6 +3,7 @@ schema: spec-driven
 context: |
   - Send only session-only BLE commands (resetting on power-off): never persist Hub properties (`0x01` Set / `0x04` Reset) or modify hub firmware.
   - Cover every runtime spec scenario with a unit or integration test (and add `src/__integration__/` regressions for bug fixes when feasible); do not unit-test build/CI config files.
+  - Keep `openspec/glossary.md` up to date and synced with specs whenever specs add, rename, or change recurring terms or behaviors.
 
 rules:
   specs:

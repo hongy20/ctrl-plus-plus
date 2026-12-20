@@ -386,7 +386,7 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
 
     expect(container.textContent).toContain('Heading: --');
     expect(findButton('Start 1m Distance Cal').disabled).toBe(true);
-    expect(findButton('Save Distance Cal').disabled).toBe(true);
+    expect(findButton('Save Distance Cal').disabled).toBe(false);
 
     // Passive IMU frame in READY stays ignored
     await act(async () => {
@@ -482,7 +482,8 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
     });
     expect(container.textContent).toContain('Heading: --');
 
-    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('CALIBRATING');
+    expect(container.querySelector('[data-testid="driver-state"]')?.textContent).toBe('READY');
+    expect(session.hub.getProfile()?.calibration.kCal).toBe(1.0);
     expect(findButton('Save Distance Cal').disabled).toBe(false);
     expect(container.querySelector('[data-testid="distance-cal-k-preview"]')?.textContent).toBe(
       'Distance correction: 1.000',

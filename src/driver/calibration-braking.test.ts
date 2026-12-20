@@ -31,11 +31,11 @@ import {
 } from '../core/storage.ts';
 import { BrakeController } from './braking.ts';
 import {
-  DistanceCalibrationSession,
+  runDistanceCalibrationDrive,
   runSteeringCalibrationFlow,
   runStraightTrackingTrimFlow,
 } from './calibration.ts';
-import { computeDistanceCalTargetDeg, computeTheoreticalMeters } from './telemetry.ts';
+import { computeDistanceCalTargetDeg } from './telemetry.ts';
 import { AbortRegistry } from './watchdog.ts';
 import { decodeLwpMessage } from '../lwp/codec.ts';
 
@@ -668,16 +668,15 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     });
   });
 
-  it('handles 2-step distance calibration, save validation, stall/timeout aborts, and abort cleanup', async () => {
+  it('handles stateless 1m distance calibration drive, stall/timeout/epoch aborts, and abort cleanup', async () => {
     await getOrCreateHubProfile('hub-dst', 'Buggy');
-    const session = new DistanceCalibrationSession();
     const abortRegistry = new AbortRegistry();
     const sent: Uint8Array[] = [];
     let currentDrive: MotorTelemetry | null = null;
     const listeners = new Set<(portId: number, tel: MotorTelemetry) => void>();
 
     await expect(
-      session.start({
+      runDistanceCalibrationDrive({
         hubId: 'hub-dst',
         drivePort: 0x00,
         drivePolarity: -1,
@@ -694,7 +693,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(sent.length).toBe(0);
 
     const targetDeg = computeDistanceCalTargetDeg(75.1, 28 / 36);
-    const runPromise = session.start({
+    let resolved = false;
+    const runPromise = runDistanceCalibrationDrive({
       hubId: 'hub-dst',
       drivePort: 0x00,
       drivePolarity: -1,
@@ -709,33 +709,25 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
         return () => listeners.delete(l);
       },
       registerAbort: (c) => abortRegistry.register(c),
+    }).then(() => {
+      resolved = true;
     });
 
     await Promise.resolve();
-    expect(session.getBoundTheoreticalMeters()).toBeCloseTo(
-      computeTheoreticalMeters(targetDeg, 75.1, 28 / 36),
-      6,
-    );
-    await expect(session.save(1.0, 75.1, () => undefined)).rejects.toThrow(/no completed/i);
-
     currentDrive = { portId: 0x00, angleDeg: -targetDeg, speedDegPerSec: -200, updatedAt: Date.now() };
     for (const l of listeners) {
       l(0x00, currentDrive);
     }
     await Promise.resolve();
-    expect(session.isCompleted()).toBe(false);
+    expect(resolved).toBe(false);
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await runPromise;
+    expect(resolved).toBe(true);
     expect(Array.from(sent[sent.length - 2])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127]);
     expect(Array.from(sent[sent.length - 1])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0]);
 
-    const theoretical = computeTheoreticalMeters(targetDeg, 75.1, 28 / 36);
-    expect(session.getBoundTheoreticalMeters()).toBeCloseTo(theoretical, 6);
-    const saved = await session.save(1.08, 75.1, () => undefined);
-    expect(saved.calibration.kCal).toBeCloseTo(1.08 / theoretical, 6);
-    expect(session.getBoundTheoreticalMeters()).toBeNull();
-
-    const run2 = session.start({
+    // Tire diameter change mid-run aborts via epoch rotation
+    const epochRun = runDistanceCalibrationDrive({
       hubId: 'hub-dst',
       drivePort: 0x00,
       drivePolarity: -1,
@@ -749,18 +741,13 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       },
       registerAbort: (c) => abortRegistry.register(c),
     });
+    const epochAssert = expect(epochRun).rejects.toThrow(/invalidated/i);
     await Promise.resolve();
-    const doneTel = { portId: 0x00, angleDeg: targetDeg, speedDegPerSec: 200, updatedAt: Date.now() };
-    for (const l of listeners) {
-      l(0x00, doneTel);
-    }
-    await Promise.resolve();
-    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
-    await run2;
     await updateHubParameters('hub-dst', { tireDiameterMm: 80 });
-    await expect(session.save(1.0, 80, () => undefined)).rejects.toThrow(/diameter changed/i);
+    await epochAssert;
 
-    const run3 = session.start({
+    // External abort registry cancels active run
+    const abortRun = runDistanceCalibrationDrive({
       hubId: 'hub-dst',
       drivePort: 0x00,
       drivePolarity: -1,
@@ -774,28 +761,13 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       },
       registerAbort: (c) => abortRegistry.register(c),
     });
+    const abortAssert = expect(abortRun).rejects.toThrow(/aborted/i);
     await Promise.resolve();
-    const doneTel3 = { portId: 0x00, angleDeg: targetDeg, speedDegPerSec: 200, updatedAt: Date.now() };
-    for (const l of listeners) {
-      l(0x00, doneTel3);
-    }
-    await Promise.resolve();
-    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
-    await run3;
-    await expect(
-      session.save(
-        1.25,
-        80,
-        () => undefined,
-        () => {
-          throw new Error('Guarded abort');
-        },
-      ),
-    ).rejects.toThrow(/guarded abort/i);
-    expect(listRememberedHubs().find((h) => h.hubId === 'hub-dst')?.calibration.kCal).toBe(1.0);
+    abortRegistry.abortAll();
+    await abortAssert;
 
     const timeoutSent: Uint8Array[] = [];
-    const timeoutRun = session.start({
+    const timeoutRun = runDistanceCalibrationDrive({
       hubId: 'hub-dst',
       drivePort: 0x00,
       drivePolarity: -1,
@@ -815,15 +787,10 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(Array.from(timeoutSent[timeoutSent.length - 1])).toEqual([0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 0]);
 
     await forgetHub('hub-dst');
-    session.abort();
-    expect(session.hasPending()).toBe(false);
-    expect(session.isCompleted()).toBe(false);
-    expect(session.getBoundTheoreticalMeters()).toBeNull();
   });
 
   it('aborts distance calibration on drive stall despite +-1 deg encoder chatter', async () => {
     await getOrCreateHubProfile('hub-chatter-distance', 'Buggy');
-    const session = new DistanceCalibrationSession();
     const abortRegistry = new AbortRegistry();
     const sent: Uint8Array[] = [];
     let currentDrive: MotorTelemetry | null = null;
@@ -836,7 +803,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       }
     };
 
-    const runPromise = session.start({
+    const runPromise = runDistanceCalibrationDrive({
       hubId: 'hub-chatter-distance',
       drivePort: 0x00,
       drivePolarity: -1,
@@ -1122,12 +1089,12 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       centerPos: 8,
     });
 
-    // DistanceCalibrationSession waits for drive coast frames past 250ms and releases brake hold (0)
-    const distSession = new DistanceCalibrationSession();
+    // runDistanceCalibrationDrive waits for drive coast frames past 250ms and releases brake hold (0)
     const distSent: Uint8Array[] = [];
     const distTargetDeg = computeDistanceCalTargetDeg(75.1, 28 / 36);
+    let distResolved = false;
     driveTel = { portId: 0x00, angleDeg: 0, speedDegPerSec: 0, updatedAt: Date.now() };
-    const distPromise = distSession.start({
+    const distPromise = runDistanceCalibrationDrive({
       hubId: 'hub-stream-coast',
       drivePort: 0x00,
       drivePolarity: -1,
@@ -1142,6 +1109,8 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
         return () => listeners.delete(l);
       },
       registerAbort: (c) => abortRegistry.register(c),
+    }).then(() => {
+      distResolved = true;
     });
 
     await flush();
@@ -1150,11 +1119,11 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(200);
     emitDrive(-distTargetDeg - 40, -90);
     await vi.advanceTimersByTimeAsync(120);
-    expect(distSession.isCompleted()).toBe(false);
+    expect(distResolved).toBe(false);
     emitDrive(-distTargetDeg - 70, 0);
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS + 25);
     await distPromise;
-    expect(distSession.isCompleted()).toBe(true);
+    expect(distResolved).toBe(true);
     expect(Array.from(distSent[distSent.length - 2])).toEqual([
       0x08, 0x00, 0x81, 0x00, 0x11, 0x51, 0x00, 127,
     ]);

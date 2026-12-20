@@ -163,7 +163,6 @@ export class VehicleSession {
     startDistance: () => Promise<void>;
     saveDistance: (measuredMeters: number) => Promise<HubProfile>;
     reset: (hubId?: string) => Promise<HubProfile>;
-    isDistanceRunCompleted: () => boolean;
     getDistanceTheoreticalMeters: () => number;
     getWarning: () => string | null;
     clearWarning: () => void;
@@ -257,7 +256,6 @@ export class VehicleSession {
         }
         return resetProfile;
       },
-      isDistanceRunCompleted: () => this.driver.isDistanceCalibrationCompleted(),
       getDistanceTheoreticalMeters: () => this.driver.getDistanceCalibrationTheoreticalMeters(),
       getWarning: () => this.driver.getDistanceCalibrationWarning(),
       clearWarning: () => this.driver.clearDistanceCalibrationWarning(),
@@ -347,8 +345,7 @@ export class VehicleSession {
       canSaveDistanceCalibration:
         canPerformAction(state, 'saveDistanceCalibration') &&
         connected &&
-        batteryOk &&
-        this.driver.isDistanceCalibrationCompleted(),
+        this.driver.getHubProfile() !== null,
       canDrive: canPerformAction(state, 'setSpeed') && connected && batteryOk,
       canSteer:
         canPerformAction(state, 'setSteering') &&
