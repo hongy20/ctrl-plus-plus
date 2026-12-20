@@ -7,11 +7,11 @@ Defines vehicle operating states, session setup, calibrated steering and speed c
 ## Requirements
 
 ### Requirement: Vehicle operating states and allowed actions
-The system SHALL enforce six operating states: Disconnected, Connecting, Ready, Calibrating, Driving, and Emergency Stop. It SHALL permit only safe actions for each state as the single gating authority across control and UI layers.
+The system SHALL enforce six operating states: Disconnected, Connecting, Ready, Calibrating, Driving, and Emergency Stop. It SHALL permit only safe actions for each state as the single gating authority across control and UI layers. Saving distance correction is a browser-only update allowed in Ready, Driving, and Emergency Stop, and blocked in Calibrating, Connecting, and Disconnected.
 
 #### Scenario: Operating states permit and reject actions consistently
 - **WHEN** the caller requests actions across vehicle operating states.
-- **THEN** Calibrating blocks driving, steering, and braking, and Driving blocks calibration. Disconnected allows only connect and local emergency stop, and Emergency Stop allows only safe resume or disconnect.
+- **THEN** Calibrating blocks driving, steering, braking, and saving distance correction, and Driving blocks calibration routines while allowing saving distance correction. Ready and Emergency Stop allow saving distance correction. Disconnected allows only connect and local emergency stop, and Emergency Stop allows only safe resume, saving distance correction, or disconnect.
 
 ### Requirement: Connecting and initializing a hub session
 On connect, the system SHALL query hub identity and status, load the hub profile, apply LED color, configure drive ramping, and subscribe to live telemetry. It SHALL require fresh session steering calibration, wait for battery `>= 10%` before Ready, and disconnect on setup errors.

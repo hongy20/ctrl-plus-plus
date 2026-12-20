@@ -10,8 +10,8 @@ Provides state-based control availability, temporary hub LED color control, opt-
 The session SHALL provide state-based availability flags for connect, disconnect, Hub LED, calibration, distance calibration, and saving distance calibration. It SHALL also provide flags for driving, steering, braking, emergency stop (only while connected), and resume. It SHALL expose curved battery, raw hub battery, and pack voltage, and SHALL notify subscribers on changes.
 
 #### Scenario: Control availability reflects vehicle state and readiness
-- **WHEN** the session changes across Disconnected, Ready, Calibrating, Driving, and Emergency Stop states.
-- **THEN** control availability reports which actions are allowed, enabling distance calibration only when calibration is allowed and session steering is ready.
+- **WHEN** the session changes across Disconnected, Connecting, Ready, Calibrating, Driving, and Emergency Stop states.
+- **THEN** control availability reports which actions are allowed, enabling distance calibration only when calibration is allowed and session steering is ready, and enabling saving distance calibration whenever connected with an active hub profile in Ready, Driving, or Emergency Stop (regardless of battery cutoff or prior 1-meter runs).
 
 #### Scenario: E-STOP control is disabled while disconnected while direct local stop stays safe
 - **WHEN** the vehicle is Disconnected before any hub connects.
@@ -44,11 +44,11 @@ Diagnostic session recording SHALL default to off with zero retained entries. Wh
 - **THEN** trace export produces valid JSON containing timestamped sent/received frames and state transitions for offline replay.
 
 ### Requirement: Guided steering and distance calibration coordination
-The session SHALL coordinate steering calibration, steering-gated 1-meter distance calibration, saving measured distance, and calibration reset. It SHALL provide the latest steering summary (reflecting any confirmed center trim), fallback warning state, and expected calibration distance, and SHALL log steps when diagnostic recording is active.
+The session SHALL coordinate steering calibration, steering-gated 1-meter distance calibration (which resets distance correction to `1.0` and returns immediately to Ready on completion), anytime browser-only saving of measured distance, and calibration reset. It SHALL provide the latest steering summary (reflecting any confirmed center trim), fallback warning state, and expected calibration distance, and SHALL log steps when diagnostic recording is active.
 
 #### Scenario: Steering calibration unlocks distance calibration with diagnostic logging
-- **WHEN** steering calibration finishes while diagnostic recording is active, followed by starting 1-meter distance calibration and saving `1.04 m`.
-- **THEN** distance calibration unlocks after steering finishes, saving updates distance correction, and the diagnostic log records each step.
+- **WHEN** steering calibration finishes while diagnostic recording is active, followed by running 1-meter distance calibration and saving `1.04 m` after returning to Ready.
+- **THEN** distance calibration unlocks after steering finishes, the 1-meter run resets distance correction to `1.0` and returns straight to Ready, saving updates distance correction without blocking, and the diagnostic log records each step.
 
 #### Scenario: Session exposes steering summary and expected distance readout
 - **WHEN** user interfaces read the steering calibration summary and expected distance-calibration distance.

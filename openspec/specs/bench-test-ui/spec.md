@@ -33,7 +33,7 @@ The bench workspace SHALL show temporary status, error, and safety notices in a 
 - **THEN** the reserved steering summary slot shows `Steering Cal: --`.
 
 ### Requirement: Hardware bench test and distance-calibration workspace
-The bench workspace SHALL provide Hub Connect and Disconnect controls, a Hub LED section with named color buttons, a battery type selector, and live battery and heading telemetry. It SHALL provide steering calibration with a homing summary, cancel-free 1-meter distance calibration with a ruler, distance correction preview, fallback warnings, and calibration reset. It SHALL provide drive and log controls, disabling E-STOP while disconnected and distance calibration until steering finishes.
+The bench workspace SHALL provide Hub Connect/Disconnect, a named-color Hub LED section, battery type selector, live battery/heading telemetry, and steering calibration with a homing summary. It SHALL provide cancel-free 1-meter distance calibration, an anytime ruler synced to the active profile, fallback warnings, calibration reset, drive/log controls, and disabled E-STOP while disconnected.
 
 #### Scenario: LED controls live in their own block and are labeled by color name
 - **WHEN** the bench workspace opens.
@@ -44,8 +44,8 @@ The bench workspace SHALL provide Hub Connect and Disconnect controls, a Hub LED
 - **THEN** Start 1m Distance Cal stays disabled until Steering Cal finishes. Distance calibration then becomes enabled, and the homing summary shows the calibrated limits and center.
 
 #### Scenario: Distance calibration adjusts distance via ruler and saves distance correction
-- **WHEN** the operator starts 1-meter distance calibration, pre-drive straight-tracking trim confirms or refines the session center, the operator adjusts the ruler from 1.00 m to the measured distance, and clicks Save Distance Cal.
-- **THEN** the workspace updates the displayed center if trimmed, shows a live preview of the distance correction, and provides no Cancel button. Once the run finishes, the system saves the selected distance.
+- **WHEN** the operator connects to a hub, adjusts the ruler and clicks Save Distance Cal before or after running 1-meter distance calibration, or runs Start 1m Distance Cal to reset distance correction.
+- **THEN** the ruler and Save Distance Cal are enabled whenever connected outside Calibrating and synced to the active profile's current distance correction. Start 1m Distance Cal updates the displayed center if trimmed, resets distance correction to `1.0`, provides no Cancel button, and returns straight to Ready.
 
 #### Scenario: Missing orientation data shows a warning toast while falling back to homed center
 - **WHEN** the operator starts 1-meter distance calibration and no hub orientation data arrives.
