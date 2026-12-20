@@ -26,36 +26,40 @@ See `proposal.md` (`Why`) for the issue #57 bench trace behind this change. Curr
 1. **Constants (`src/core/constants.ts`)**
    - Add `STEER_TARGET_TOLERANCE_DEG = 1` so `2°` misses (e.g. `-9°` vs `-7°`, `+7°` vs `+9°`) exceed tolerance while `±1°` encoder chatter counts as reached.
    - Add `STEER_CORRECTION_MIN_INTERVAL_MS = 150` (~6.7 commands/s ceiling) to bound BLE traffic while keeping rolling corrections responsive.
-   - Leave `STEER_SPEED`, `STEER_MAX_POWER`, `STEER_END_STATE`, `STEER_STALL_SETTLE_MS`, `STEER_STALL_MOTION_MIN_DEG`, `STEER_STALL_MAX_WAIT_MS`, and `STEER_RELEASE_POWER` unchanged.
+   - Raise `STEER_SPEED` from `12` to `50` so small Heading Hold and manual adjustments break stiction quickly and reduce servo phase lag.
+   - Update Heading Hold gains: reduce `HEADING_HOLD_KI` from `0.02` to `0.008`, and add `HEADING_HOLD_KD = 0.015` with `HEADING_HOLD_DERIVATIVE_TAU_SEC = 0.15` for EMA-filtered yaw-rate damping.
+   - Leave `STEER_MAX_POWER`, `STEER_END_STATE`, `STEER_STALL_SETTLE_MS`, `STEER_STALL_MOTION_MIN_DEG`, `STEER_STALL_MAX_WAIT_MS`, and `STEER_RELEASE_POWER` unchanged.
 
 2. **Single Remembered Target (`lastSteerTargetPos` in `VehicleDriver`)**
-   - Add `private lastSteerTargetPos: number | null = null` and `private lastSteerCorrectionAt = 0` on `VehicleDriver`.
+   - Add `private lastSteerTargetPos: number | null = null`, `private lastSteerCorrectionAt = 0`, `private lastSteerObservedDeg: number | null = null`, and `private lastSteerProgressAt = 0` on `VehicleDriver`.
    - Update `lastSteerTargetPos` at every `encodeGoToAbsolutePosition` write path:
      - `setSteering()` (around line 825)
      - U-turn `sendSteer` callback (around line 309)
      - `maybeEngageDrivingHeadingHold()` / `engageDistanceCalHeadingHold()` (alongside `headingHoldLastSentPos` at lines 1546, 1574) and `stepHeadingHoldOnImu()` (line 1898)
      - `disengageHeadingHold()` post-stop recenter (line 1630)
+   - Record actual send time (`sentAt = Date.now()`, `0` when engaging heading hold without sending) in `rememberSteerTarget()` so `steer:correct` does not double-send within `150 ms`.
    - Keep `lastSteerTargetPos` intact when `SteeringReleaseController` fires in `READY`.
-   - Reset `lastSteerTargetPos = null` and `lastSteerCorrectionAt = 0` wherever `sessionSteering` is cleared (disconnect, unexpected drop, new session reset, calibration reset).
-   - *Alternative considered:* Tracking target inside `SteeringReleaseController`. Rejected because `SteeringReleaseController` only lives during `READY` settle windows, whereas target tracking spans `READY`, `DRIVING`, U-turn, and heading hold.
+   - Reset all four tracking fields wherever `sessionSteering` is cleared or committed.
 
 3. **Suppress Stall-Settle Release in `DRIVING`**
-   - Restrict `armSteerSettleRelease()` and its `isStillValid()` callback (`src/driver/vehicle-driver.ts:1486-1510`) to `this.state === 'READY'` only.
-   - Skip arming at `setSteering()` line 844 when `this.state === 'DRIVING'`, and cancel any pending release on transition into `DRIVING`.
-   - Keep `armSteerSettleRelease(this.steerReleaseEpoch)` on `DRIVING -> READY` transitions (U-turn end at line 349, post-stop recenter at line 1640, and clean stop / brake-to-stop / stall-blocked transitions so parked wheels always release).
-   - *Alternative considered:* Passing a mode flag into `SteeringReleaseController`. Keeping the `READY`-only guard in `VehicleDriver` is simpler and prevents accidental release scheduling from any `DRIVING` call site.
+   - Restrict `armSteerSettleRelease()` and its `isStillValid()` callback to `this.state === 'READY' && this.sessionSteering !== null`.
+   - Skip arming at `setSteering()` when `this.state === 'DRIVING'`, and cancel any pending release on transition into `DRIVING`.
+   - Keep `armSteerSettleRelease(this.steerReleaseEpoch)` on `DRIVING -> READY` transitions (U-turn end, post-stop recenter, clean stop, brake-to-stop, stall-blocked).
 
-4. **Telemetry-Driven Correction Loop in `DRIVING`**
-   - Subscribe on `steerPort` telemetry updates (reusing `subscribeTelemetry` inside `VehicleDriver`).
-   - Run only when all guards hold: `this.state === 'DRIVING'`, `this.sessionSteering !== null`, `this.lastSteerTargetPos !== null`, `this.adapter.isConnected()`, `!this.disconnecting`, `!this.lowBatteryCutoff`, and `!this.headingHoldWriteInFlight`.
-   - Also trigger one check when entering `DRIVING` (if fresh steering telemetry is already available) so a parked miss or stall immediately schedules its re-send as driving begins without waiting for the next steering encoder delta.
-   - Compute `error = Math.abs(tel.angleDeg - this.lastSteerTargetPos)`. If `error > STEER_TARGET_TOLERANCE_DEG` and `now - this.lastSteerCorrectionAt >= STEER_CORRECTION_MIN_INTERVAL_MS`, set `lastSteerCorrectionAt = now` and dispatch `sendOrdinary(encodeGoToAbsolutePosition(steerPort, targetPos, STEER_SPEED, STEER_MAX_POWER, STEER_END_STATE, 0))` guarded by `steerCommandEpoch`.
-   - When `headingHold.isEngaged()` is true, `lastSteerTargetPos` already holds heading hold's latest written target (or `cal.centerPos` on engage), so the correction loop only reinforces that exact target and never writes a conflicting angle.
-   - *Alternative considered:* Polling on a separate `setInterval`. Rejected because driving telemetry + the `READY -> DRIVING` entry check covers both parked misses (immediate) and in-flight drift with no extra timer lifecycle. (If bench testing reveals the hub stops emitting `steerPort` updates while wheels are scrubbed stationary, the entry check still fires the initial re-send.)
+4. **Non-Interrupting Telemetry-Driven Correction Loop in `DRIVING`**
+   - Subscribe on `steerPort` telemetry updates (reusing `subscribeTelemetry` inside `VehicleDriver`), plus run one check on `READY -> DRIVING` entry.
+   - Run only when all guards hold: `this.state === 'DRIVING'`, `this.sessionSteering !== null`, `this.lastSteerTargetPos !== null`, `this.adapter.isConnected()`, `!this.disconnecting`, `!this.lowBatteryCutoff`, `!this.headingHold.isEngaged()`, and `!this.headingHoldWriteInFlight`.
+   - Skip re-sends when steering is actively moving closer to `target` by `>= STEER_STALL_MOTION_MIN_DEG` (`2°`), updating `lastSteerProgressAt = now` so in-flight moves are never interrupted (`0x82 0x05`).
+   - Re-send `encodeGoToAbsolutePosition(steerPort, target, STEER_SPEED, STEER_MAX_POWER, STEER_END_STATE, 0)` only when `|angleDeg - target| > STEER_TARGET_TOLERANCE_DEG` and both `lastSteerProgressAt` and `lastSteerCorrectionAt` are at least `STEER_CORRECTION_MIN_INTERVAL_MS` (`150 ms`) old.
 
-5. **Alternatives Rejected**
-   - **Stronger parked move (Option C):** Raising `STEER_SPEED`/`STEER_MAX_POWER` while parked may still stall on high-grip surfaces and does not fix drift while driving.
-   - **Aim-past-and-return overshoot:** Adds extra steering travel, gear backlash complexity, and calibration-stop risk before we confirm whether simple re-sends are ignored by the hub's internal completion window.
+5. **PID Yaw-Rate Damping & Anti-Windup (`src/driver/heading-hold.ts`)**
+   - Compute EMA-filtered error derivative `filteredErrorRateDegSec` with `alpha = dtSec / (HEADING_HOLD_DERIVATIVE_TAU_SEC + dtSec)`.
+   - Apply `dTerm = HEADING_HOLD_KD * filteredErrorRateDegSec` when `|liveSpeedMps| >= HEADING_HOLD_MIN_SPEED_MPS` and not sitting steadily inside the `±1°` deadband (so a fast swing back across reference counter-steers early before overshoot).
+   - Gate integral accumulation when the controller is already saturated in the same direction as `errorDeg` (conditional anti-windup), keeping `integralDegSec` clamped to `±(HEADING_HOLD_MAX_CORRECTION_NORM / HEADING_HOLD_KI)`.
+
+6. **Alternatives Rejected**
+   - **BLE queue coalescing (issue #61):** Solves bursts of unsent commands in `WebBleHubAdapter.ordinaryQueue`, not on-hub `0x82 0x05` interruption of an actively executing `GoTo` move. Dropped for this change.
+   - **Aim-past-and-return overshoot:** Deferred unless bench testing shows simple re-sends are ignored by the hub's internal completion window.
 
 ## Risks / Trade-offs
 

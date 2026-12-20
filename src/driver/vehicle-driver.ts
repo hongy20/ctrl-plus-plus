@@ -26,6 +26,7 @@ import {
   STEER_MAX_POWER,
   STEER_RELEASE_POWER,
   STEER_SPEED,
+  STEER_STALL_MOTION_MIN_DEG,
   STEER_TARGET_TOLERANCE_DEG,
   UTURN_IMU_WAIT_MS,
   WATCHDOG_POLL_HZ,
@@ -120,6 +121,8 @@ export class VehicleDriver {
   private userSteerNorm: number | null = null;
   private lastSteerTargetPos: number | null = null;
   private lastSteerCorrectionAt = 0;
+  private lastSteerObservedDeg: number | null = null;
+  private lastSteerProgressAt = 0;
   private steerCommandEpoch = 0;
   private steerReleaseEpoch = 0;
   private headingHoldEnabled = true;
@@ -1496,11 +1499,16 @@ export class VehicleDriver {
   private rememberSteerTarget(targetPos: number, sentAt = Date.now()): void {
     this.lastSteerTargetPos = targetPos;
     this.lastSteerCorrectionAt = sentAt;
+    this.lastSteerObservedDeg =
+      this.telemetry.getPortTelemetry(this.vehicleProfile.steerPort)?.angleDeg ?? null;
+    this.lastSteerProgressAt = sentAt;
   }
 
   private clearSteerTarget(): void {
     this.lastSteerTargetPos = null;
     this.lastSteerCorrectionAt = 0;
+    this.lastSteerObservedDeg = null;
+    this.lastSteerProgressAt = 0;
   }
 
   private maybeCorrectSteerTarget(tel: MotorTelemetry | null, now: number): void {
@@ -1512,13 +1520,32 @@ export class VehicleDriver {
       !this.adapter.isConnected() ||
       this.disconnecting ||
       this.lowBatteryCutoff ||
+      this.headingHold.isEngaged() ||
       this.headingHoldWriteInFlight
     ) {
       return;
     }
 
     const target = this.lastSteerTargetPos;
+    if (this.lastSteerObservedDeg === null) {
+      this.lastSteerObservedDeg = tel.angleDeg;
+    } else if (Math.abs(tel.angleDeg - this.lastSteerObservedDeg) >= STEER_STALL_MOTION_MIN_DEG) {
+      const prevDist = Math.abs(this.lastSteerObservedDeg - target);
+      const nextDist = Math.abs(tel.angleDeg - target);
+      this.lastSteerObservedDeg = tel.angleDeg;
+      if (nextDist < prevDist) {
+        this.lastSteerProgressAt = now;
+        return;
+      }
+    }
+
     if (Math.abs(tel.angleDeg - target) <= STEER_TARGET_TOLERANCE_DEG) {
+      return;
+    }
+    if (
+      this.lastSteerProgressAt !== 0 &&
+      now - this.lastSteerProgressAt < STEER_CORRECTION_MIN_INTERVAL_MS
+    ) {
       return;
     }
     if (
@@ -1529,6 +1556,8 @@ export class VehicleDriver {
     }
 
     this.lastSteerCorrectionAt = now;
+    this.lastSteerProgressAt = now;
+    this.lastSteerObservedDeg = tel.angleDeg;
     void this.sendOrdinary(
       encodeGoToAbsolutePosition(
         this.vehicleProfile.steerPort,
@@ -2443,10 +2472,9 @@ export class VehicleDriver {
     });
     if (next === 'DRIVING') {
       this.cancelSteerSettleRelease();
-      this.maybeCorrectSteerTarget(
-        this.telemetry.getPortTelemetry(this.vehicleProfile.steerPort),
-        Date.now(),
-      );
+      const steerTel = this.telemetry.getPortTelemetry(this.vehicleProfile.steerPort);
+      this.lastSteerObservedDeg = steerTel?.angleDeg ?? null;
+      this.maybeCorrectSteerTarget(steerTel, Date.now());
     } else if (prev === 'DRIVING' && next === 'READY') {
       this.armSteerSettleRelease(this.steerReleaseEpoch);
     }

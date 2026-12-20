@@ -56,7 +56,7 @@ In Ready or Driving, steering SHALL reject unless calibrated in the current sess
 - **THEN** active steering hold releases to silent passive braking once steering settles for `250 ms` or hits the `1500 ms` fallback timeout.
 
 ### Requirement: Steering target hold while driving
-The system SHALL remember the latest steering target from manual steering, heading hold, U-turn, or post-stop recenter. It SHALL keep it across Ready release and clear it when session steering calibration resets. Steering counts as reached only within `±1°`. In Driving, when off by over `1°`, it SHALL re-send the same target at most once per `150 ms`. When heading hold is engaged, its latest correction is the target. It SHALL NOT correct outside Driving or in safety states.
+The system SHALL remember the latest steering target from manual steering, heading hold, U-turn, or post-stop recenter, keep it across Ready release, and clear it when session calibration resets. Steering counts as reached within `±1°`. In Driving, when stalled off target by over `1°`, it SHALL re-send the target at most once per `150 ms`. It SHALL NOT interrupt wheels moving toward target, correct while heading hold is engaged, or correct outside Driving or in safety states.
 
 #### Scenario: Parked steering miss re-sends target when driving starts
 - **WHEN** the vehicle is in Ready, the user commands steering to `-7°`, the wheels settle at `-9°` (2° off), the motor releases to passive braking, and the user then starts driving.
@@ -78,9 +78,13 @@ The system SHALL remember the latest steering target from manual steering, headi
 - **WHEN** the vehicle is in Driving and steering stays more than `1°` off target across rapid steering updates.
 - **THEN** the system sends at most one correction command every `150 ms`.
 
+#### Scenario: Actively moving steering is not interrupted mid-travel
+- **WHEN** the vehicle is in Driving and steering moves steadily closer to its remembered target in steps of at least `2°`.
+- **THEN** the system does not re-send the target while motion continues toward it, and re-sends only if steering stalls off target for `150 ms` or drifts away.
+
 #### Scenario: Heading hold supplies the remembered target while driving
 - **WHEN** heading hold is engaged while driving and commands a steering correction angle.
-- **THEN** the remembered steering target becomes heading hold's latest correction, and the hold correction loop does not send a different target that conflicts with heading hold.
+- **THEN** heading hold owns steering using its latest correction as the remembered target, and the hold correction loop does not send competing re-sends while heading hold stays engaged.
 
 #### Scenario: Non-driving and safety states send no steering corrections
 - **WHEN** the vehicle is in Ready, Calibrating, Emergency Stop, Disconnected, low-battery cutoff, or disconnecting, even if the measured steering angle is more than `1°` from the remembered target.

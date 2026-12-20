@@ -12,6 +12,7 @@ Issue #57 reports that steering moves commanded while the car is parked on the g
 - Hold steering continuously while in `DRIVING`: suppress stall-settle release during `DRIVING`, and re-send the remembered target (simple re-send, without overshoot-and-return) whenever measured steering angle differs from the target by more than `1°`, rate-limited to at most once every `150 ms`.
 - Use heading hold's latest steering correction as the remembered target when heading hold is engaged so the correction loop never fights heading hold.
 - Resume post-stop settle release when returning from `DRIVING` to `READY` (clean stop, full brake to stop, drive stall `Blocked`, or U-turn end), and disable corrections during `CALIBRATING`, `EMERGENCY_STOP`, `DISCONNECTED`, low-battery cutoff, or disconnect.
+- Raise steering positioning speed (`STEER_SPEED = 50`), pause `steer:correct` while steering is actively moving toward target or while heading hold is engaged, and add filtered PID yaw-rate damping with softer integral gain and saturation anti-windup to heading hold to eliminate left-right oscillation while driving forward and in reverse.
 - Clear the remembered target whenever session steering calibration is cleared.
 
 ## Capabilities
@@ -20,7 +21,8 @@ Issue #57 reports that steering moves commanded while the car is parked on the g
 <!-- None -->
 
 ### Modified Capabilities
-- `vehicle-driver`: Replaces `Full-range calibrated steering control` with `Calibrated steering range and parked release` (Ready-only release) and `Steering target hold while driving` (`±1°` reached, remembered target, rate-limited re-send while Driving).
+- `vehicle-driver`: Replaces `Full-range calibrated steering control` with `Calibrated steering range and parked release` (Ready-only release) and `Steering target hold while driving` (`±1°` reached, remembered target, non-interrupting rate-limited re-send while Driving, paused during heading hold).
+- `heading-hold`: Updates `Direction-aware steering correction` to include filtered derivative yaw-rate damping and saturation anti-windup alongside proportional and steady-bias terms.
 
 ## Impact
 

@@ -14,4 +14,10 @@
 ## 3. Verification
 
 - [x] 3.1 Run `openspec validate --all --strict && npm run lint && npm test && npm run build`, confirming zero validation, lint, or type errors and passing tests/build.
-- [ ] 3.2 Run a physical LEGO Technic `42124` bench check: press parked `-100%`, `-50%`, `0%`, `+50%`, `+100%` steering then drive forward; confirm wheels recover toward each target while rolling and record whether the hub's internal position window ignores repeated `GoToAbsolutePosition` writes for a `2°` miss.
+- [ ] 3.2 Run a physical LEGO Technic `42124` bench check: press parked `-100%`, `-50%`, `0%`, `+50%`, `+100%` steering then drive forward and in reverse; confirm wheels recover toward each target while rolling, verify heading hold settles quickly without left-right oscillation, and record whether the hub's internal position window ignores repeated `GoToAbsolutePosition` writes for a `2°` miss.
+
+## 4. Heading Hold PID Damping & Non-Interrupting Corrections
+
+- [x] 4.1 Raise `STEER_SPEED` to `50`, soften `HEADING_HOLD_KI` to `0.008`, add `HEADING_HOLD_KD = 0.015` and `HEADING_HOLD_DERIVATIVE_TAU_SEC = 0.15` in `src/core/constants.ts`, and implement EMA-filtered derivative damping plus saturation anti-windup in `src/driver/heading-hold.ts`.
+- [x] 4.2 Skip `steer:correct` in `src/driver/vehicle-driver.ts` while `headingHold.isEngaged()` or while steering is actively moving closer to `target` by `>= STEER_STALL_MOTION_MIN_DEG` (tracking `lastSteerObservedDeg` and `lastSteerProgressAt`).
+- [x] 4.3 Update/add tests in `src/driver/heading-hold.test.ts`, `src/driver/vehicle-driver.test.ts`, and `src/__integration__/steering-target-hold.test.ts`, then run `openspec validate --all --strict && npm run lint && npm test && npm run build`.

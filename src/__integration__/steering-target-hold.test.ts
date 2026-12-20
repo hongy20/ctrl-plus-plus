@@ -182,18 +182,24 @@ describe('Steering target hold integration regression (issue #57)', () => {
     await flushMicrotasks();
     expect(getSteerGoToTargets(adapter)).toEqual([27]);
 
+    // Active progress toward +27 (8 -> 12 -> 16) does NOT trigger mid-travel interruptions
     let driveDeg = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
-    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
     driveDeg -= 40;
     adapter.emitMessage(encodePosPacket(0x00, driveDeg));
-    adapter.emitMessage(encodePosPacket(0x01, 10)); // still < 150 ms -> rate-limited
+    adapter.emitMessage(encodePosPacket(0x01, 12)); // moving closer -> no interrupt
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+    driveDeg -= 40;
+    adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    adapter.emitMessage(encodePosPacket(0x01, 16)); // still moving closer -> no interrupt
     await flushMicrotasks();
     expect(getSteerGoToTargets(adapter)).toEqual([27]);
 
+    // Once stalled off target at 16 for >= 150 ms, target +27 is re-sent again
     await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
     driveDeg -= 60;
     adapter.emitMessage(encodePosPacket(0x00, driveDeg));
-    adapter.emitMessage(encodePosPacket(0x01, 14)); // >= 150 ms -> re-sent again
+    adapter.emitMessage(encodePosPacket(0x01, 16)); // stalled off target >= 150 ms -> re-sent
     await flushMicrotasks();
     expect(getSteerGoToTargets(adapter)).toEqual([27, 27]);
     expect(getSteerPowers(adapter)).toEqual([]);

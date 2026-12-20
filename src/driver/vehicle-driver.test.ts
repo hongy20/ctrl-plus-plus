@@ -2420,7 +2420,30 @@ describe('VehicleDriver steering target hold (issue #57)', () => {
     expect(getSteerPowers(adapter)).toEqual([]);
   });
 
-  it('uses heading hold latest correction as the remembered target while driving', async () => {
+  it('does not interrupt steering actively moving toward target, and re-sends once stalled off target', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-27, 45);
+    await driver.setSteering(0.5); // target 27
+    adapter.emitMessage(encodePosPacket(0x01, 8));
+    await driver.setSpeed(0.5);
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+
+    // Moving steadily closer toward 27 (8 -> 12 -> 17 -> 23) does not trigger mid-travel interrupts
+    adapter.clearSentPackets();
+    for (const angle of [12, 17, 23]) {
+      await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+      adapter.emitMessage(encodePosPacket(0x01, angle));
+    }
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
+
+    // Stall at 23 for >= 150 ms -> re-send fires
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+    adapter.emitMessage(encodePosPacket(0x01, 23));
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([27]);
+  });
+
+  it('pauses steer:correct while heading hold is engaged so it never competes with heading hold', async () => {
     const { adapter, driver } = await setupCalibratedDriver(-36, 44); // centerPos = 4
     let driveDeg = driver.getDriveTelemetry()?.angleDeg ?? 0;
     await driver.setSpeed(0.6);
@@ -2441,15 +2464,14 @@ describe('VehicleDriver steering target hold (issue #57)', () => {
     await flushMicrotasks();
     const hhTargets = getSteerGoToTargets(adapter);
     expect(hhTargets.length).toBe(1);
-    const hhTarget = hhTargets[0]!;
-    expect(hhTarget).not.toBe(4);
+    expect(hhTargets[0]).not.toBe(4);
 
-    // After 150 ms with steady yaw and wheel stuck at centerPos (4), hold loop re-sends heading hold's target
+    // Even after 150 ms with wheel stuck at centerPos (4), steer:correct stays silent while heading hold owns steering
     adapter.clearSentPackets();
-    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS + 50);
     adapter.emitMessage(encodePosPacket(0x01, 4));
     await flushMicrotasks();
-    expect(getSteerGoToTargets(adapter)).toEqual([hhTarget]);
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
   });
 
   it('resumes passive-brake release after clean stop returns from DRIVING to READY', async () => {
