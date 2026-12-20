@@ -21,10 +21,12 @@ import {
   LOW_BATTERY_CUTOFF_PCT,
   LWP_USE_PROFILE_BOTH,
   SPEED_ZERO_DEADBAND_MPS,
+  STEER_CORRECTION_MIN_INTERVAL_MS,
   STEER_END_STATE,
   STEER_MAX_POWER,
   STEER_RELEASE_POWER,
   STEER_SPEED,
+  STEER_TARGET_TOLERANCE_DEG,
   UTURN_IMU_WAIT_MS,
   WATCHDOG_POLL_HZ,
   WATCHDOG_TIMEOUT_MS,
@@ -116,6 +118,8 @@ export class VehicleDriver {
   private sessionSteering: SteeringCalibrationLimits | null = null;
   private lastSteeringCalResult: SteeringCalibrationResult | null = null;
   private userSteerNorm: number | null = null;
+  private lastSteerTargetPos: number | null = null;
+  private lastSteerCorrectionAt = 0;
   private steerCommandEpoch = 0;
   private steerReleaseEpoch = 0;
   private headingHoldEnabled = true;
@@ -305,10 +309,12 @@ export class VehicleDriver {
         this.userSteerNorm = norm;
         this.steerCommandEpoch += 1;
         this.cancelSteerSettleRelease();
+        const targetPos = this.computeSteerTarget(norm, cal);
+        this.rememberSteerTarget(targetPos);
         await this.sendOrdinary(
           encodeGoToAbsolutePosition(
             this.vehicleProfile.steerPort,
-            this.computeSteerTarget(norm, cal),
+            targetPos,
             STEER_SPEED,
             STEER_MAX_POWER,
             STEER_END_STATE,
@@ -511,6 +517,7 @@ export class VehicleDriver {
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
       this.userSteerNorm = null;
+      this.clearSteerTarget();
       this.distanceCalTrimFallbackWarning = null;
       this.notify();
       return;
@@ -529,6 +536,7 @@ export class VehicleDriver {
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
       this.userSteerNorm = null;
+      this.clearSteerTarget();
       this.distanceCalTrimFallbackWarning = null;
     }
     this.notify();
@@ -552,6 +560,7 @@ export class VehicleDriver {
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
     this.userSteerNorm = null;
+    this.clearSteerTarget();
     this.imuSubscribedPort = null;
     this.imuSubscriptionEpoch += 1;
     this.lastImuPollAt = 0;
@@ -635,6 +644,7 @@ export class VehicleDriver {
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
       this.userSteerNorm = null;
+      this.clearSteerTarget();
       this.imuSubscribedPort = null;
       this.imuSubscriptionEpoch += 1;
       this.lastImuPollAt = 0;
@@ -702,6 +712,7 @@ export class VehicleDriver {
       this.sessionSteering = null;
       this.lastSteeringCalResult = null;
       this.userSteerNorm = null;
+      this.clearSteerTarget();
       this.imuSubscribedPort = null;
       this.imuSubscriptionEpoch += 1;
       this.lastImuPollAt = 0;
@@ -827,6 +838,7 @@ export class VehicleDriver {
       this.headingHoldLastSentPos = targetPos;
     }
 
+    this.rememberSteerTarget(targetPos);
     await this.sendOrdinary(
       encodeGoToAbsolutePosition(
         this.vehicleProfile.steerPort,
@@ -840,7 +852,7 @@ export class VehicleDriver {
     if (this.steerCommandEpoch === epoch && isStraight && this.headingHold.isEngaged()) {
       this.headingHoldLastSentPos = targetPos;
     }
-    if (this.steerCommandEpoch === epoch && !this.headingHold.isEngaged()) {
+    if (this.steerCommandEpoch === epoch && !this.headingHold.isEngaged() && this.state === 'READY') {
       this.armSteerSettleRelease(releaseEpoch);
     }
   }
@@ -925,6 +937,7 @@ export class VehicleDriver {
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
     this.userSteerNorm = null;
+    this.clearSteerTarget();
     this.notify();
     this.startWatchdog([this.vehicleProfile.steerPort, this.vehicleProfile.drivePort]);
 
@@ -974,6 +987,7 @@ export class VehicleDriver {
         onCommitted: (limits) => {
           this.sessionSteering = limits;
           this.userSteerNorm = 0;
+          this.clearSteerTarget();
         },
       });
       if (this.activeCalibrationRunId !== runId) {
@@ -1179,6 +1193,7 @@ export class VehicleDriver {
         this.sessionSteering = updatedLimits;
         this.lastSteeringCalResult = { ...updatedLimits };
         this.userSteerNorm = 0;
+        this.clearSteerTarget();
         this.logger?.record({
           dir: 'state',
           tag: 'DistanceCal',
@@ -1478,6 +1493,59 @@ export class VehicleDriver {
     return imu !== null && now - imu.updatedAt <= HEADING_HOLD_IMU_STALE_MS;
   }
 
+  private rememberSteerTarget(targetPos: number, sentAt = Date.now()): void {
+    this.lastSteerTargetPos = targetPos;
+    this.lastSteerCorrectionAt = sentAt;
+  }
+
+  private clearSteerTarget(): void {
+    this.lastSteerTargetPos = null;
+    this.lastSteerCorrectionAt = 0;
+  }
+
+  private maybeCorrectSteerTarget(tel: MotorTelemetry | null, now: number): void {
+    if (
+      !tel ||
+      this.state !== 'DRIVING' ||
+      this.sessionSteering === null ||
+      this.lastSteerTargetPos === null ||
+      !this.adapter.isConnected() ||
+      this.disconnecting ||
+      this.lowBatteryCutoff ||
+      this.headingHoldWriteInFlight
+    ) {
+      return;
+    }
+
+    const target = this.lastSteerTargetPos;
+    if (Math.abs(tel.angleDeg - target) <= STEER_TARGET_TOLERANCE_DEG) {
+      return;
+    }
+    if (
+      this.lastSteerCorrectionAt !== 0 &&
+      now - this.lastSteerCorrectionAt < STEER_CORRECTION_MIN_INTERVAL_MS
+    ) {
+      return;
+    }
+
+    this.lastSteerCorrectionAt = now;
+    void this.sendOrdinary(
+      encodeGoToAbsolutePosition(
+        this.vehicleProfile.steerPort,
+        target,
+        STEER_SPEED,
+        STEER_MAX_POWER,
+        STEER_END_STATE,
+        0,
+      ),
+    ).catch(() => undefined);
+    this.logger?.record({
+      dir: 'state',
+      tag: 'steer:correct',
+      detail: `target=${target} at=${tel.angleDeg}`,
+    });
+  }
+
   private cancelSteerSettleRelease(): void {
     this.steerReleaseEpoch += 1;
     this.steerRelease.cancel();
@@ -1489,7 +1557,8 @@ export class VehicleDriver {
       !this.adapter.isConnected() ||
       this.disconnecting ||
       this.lowBatteryCutoff ||
-      (this.state !== 'READY' && this.state !== 'DRIVING') ||
+      this.sessionSteering === null ||
+      this.state !== 'READY' ||
       this.headingHold.isEngaged()
     ) {
       return;
@@ -1504,7 +1573,8 @@ export class VehicleDriver {
         this.adapter.isConnected() &&
         !this.disconnecting &&
         !this.lowBatteryCutoff &&
-        (this.state === 'READY' || this.state === 'DRIVING') &&
+        this.sessionSteering !== null &&
+        this.state === 'READY' &&
         !this.headingHold.isEngaged(),
       sendRelease: async () => {
         if (this.steerReleaseEpoch !== releaseEpoch) {
@@ -1544,6 +1614,7 @@ export class VehicleDriver {
     const dir: 1 | -1 = this.commandedSpeedMps >= 0 ? 1 : -1;
     this.headingHoldMode = 'driving';
     this.headingHoldLastSentPos = cal.centerPos;
+    this.rememberSteerTarget(cal.centerPos, 0);
     this.headingHoldLastWriteAt = 0;
     this.headingHoldWriteInFlight = false;
     this.headingHoldEngageLogged = false;
@@ -1626,6 +1697,7 @@ export class VehicleDriver {
     }
 
     if (shouldRecenter && cal) {
+      this.rememberSteerTarget(cal.centerPos);
       void this.sendOrdinary(
         encodeGoToAbsolutePosition(
           this.vehicleProfile.steerPort,
@@ -1881,6 +1953,7 @@ export class VehicleDriver {
     const epoch = this.steerCommandEpoch;
     this.cancelSteerSettleRelease();
     this.headingHoldWriteInFlight = true;
+    this.rememberSteerTarget(targetPos);
     void this.sendOrdinary(
       encodeGoToAbsolutePosition(
         this.vehicleProfile.steerPort,
@@ -2022,6 +2095,7 @@ export class VehicleDriver {
         this.sessionSteering = null;
         this.lastSteeringCalResult = null;
         this.userSteerNorm = null;
+        this.clearSteerTarget();
       } else if (wasCalibrating) {
         this.cancelSteerSettleRelease();
       }
@@ -2177,6 +2251,9 @@ export class VehicleDriver {
         for (const listener of Array.from(this.telemetryListeners)) {
           listener(decoded.port, tel);
         }
+        if (decoded.port === this.vehicleProfile.steerPort) {
+          this.maybeCorrectSteerTarget(tel, now);
+        }
         if (
           decoded.port === this.vehicleProfile.drivePort &&
           this.state === 'DRIVING' &&
@@ -2254,6 +2331,7 @@ export class VehicleDriver {
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
     this.userSteerNorm = null;
+    this.clearSteerTarget();
     this.imuSubscribedPort = null;
     this.imuSubscriptionEpoch += 1;
     this.lastImuPollAt = 0;
@@ -2363,6 +2441,15 @@ export class VehicleDriver {
       tag: 'DriverState',
       detail: `${prev} -> ${next}`,
     });
+    if (next === 'DRIVING') {
+      this.cancelSteerSettleRelease();
+      this.maybeCorrectSteerTarget(
+        this.telemetry.getPortTelemetry(this.vehicleProfile.steerPort),
+        Date.now(),
+      );
+    } else if (prev === 'DRIVING' && next === 'READY') {
+      this.armSteerSettleRelease(this.steerReleaseEpoch);
+    }
   }
 
   private notify(): void {

@@ -70,6 +70,10 @@ export const STEER_STALL_SETTLE_MS = 250;
 export const STEER_STALL_MOTION_MIN_DEG = 2;
 export const STEER_STALL_MAX_WAIT_MS = 1500;
 export const STEER_RELEASE_POWER = 127;
+/** Steering counts as reached only within this many degrees of the remembered target. */
+export const STEER_TARGET_TOLERANCE_DEG = 1;
+/** Minimum spacing between steering target re-sends while Driving. */
+export const STEER_CORRECTION_MIN_INTERVAL_MS = 150;
 export const LWP_USE_PROFILE_BOTH = 0x03;
 
 // Heading Hold Constants
