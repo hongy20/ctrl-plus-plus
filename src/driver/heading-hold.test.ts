@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   HEADING_HOLD_DEADBAND_DEG,
+  HEADING_HOLD_DERIVATIVE_TAU_SEC,
   HEADING_HOLD_IMU_STALE_MS,
+  HEADING_HOLD_KD,
   HEADING_HOLD_KI,
   HEADING_HOLD_KP,
   HEADING_HOLD_MAX_CORRECTION_NORM,
@@ -9,6 +11,16 @@ import {
   HEADING_HOLD_SETTLE_MS,
 } from '../core/constants.ts';
 import { HeadingHoldController } from './heading-hold.ts';
+
+function firstStepPidNorm(errorDeg: number, dtSec: number): number {
+  const alpha = dtSec / (HEADING_HOLD_DERIVATIVE_TAU_SEC + dtSec);
+  const filteredRate = alpha * (errorDeg / dtSec);
+  return (
+    HEADING_HOLD_KP * errorDeg +
+    HEADING_HOLD_KI * errorDeg * dtSec +
+    HEADING_HOLD_KD * filteredRate
+  );
+}
 
 describe('HeadingHoldController (src/driver/heading-hold.ts)', () => {
   it('waits HEADING_HOLD_SETTLE_MS before locking reference and outputs forward/reverse direction signs', () => {
@@ -45,13 +57,13 @@ describe('HeadingHoldController (src/driver/heading-hold.ts)', () => {
     });
     if (fwdStep && 'correctionNorm' in fwdStep) {
       expect(fwdStep.correctionNorm).toBeCloseTo(
-        HEADING_HOLD_KP * 10 + HEADING_HOLD_KI * 10 * 0.05,
+        Math.min(HEADING_HOLD_MAX_CORRECTION_NORM, firstStepPidNorm(10, 0.05)),
         6,
       );
       expect(fwdStep.correctionNorm).toBeGreaterThan(0);
     }
 
-    // Re-engage in reverse -> resets integral and flips correction sign for identical CCW drift
+    // Re-engage in reverse -> resets integral and derivative and flips correction sign
     ctrl.engage(2000, -1);
     expect(ctrl.getDirectionSign()).toBe(-1);
     expect(ctrl.update(2000 + HEADING_HOLD_SETTLE_MS, 15, 2300, -0.4)).toEqual({
@@ -64,7 +76,7 @@ describe('HeadingHoldController (src/driver/heading-hold.ts)', () => {
     });
     if (revStep && 'correctionNorm' in revStep) {
       expect(revStep.correctionNorm).toBeCloseTo(
-        -(HEADING_HOLD_KP * 10 + HEADING_HOLD_KI * 10 * 0.05),
+        -Math.min(HEADING_HOLD_MAX_CORRECTION_NORM, firstStepPidNorm(10, 0.05)),
         6,
       );
       expect(revStep.correctionNorm).toBeLessThan(0);
@@ -86,28 +98,32 @@ describe('HeadingHoldController (src/driver/heading-hold.ts)', () => {
       correctionNorm: 0,
     });
 
-    // Immediate correction on first frame without waiting HEADING_HOLD_SETTLE_MS
+    // Immediate PID correction on first frame without waiting HEADING_HOLD_SETTLE_MS
     const step = ctrl.update(1050, 32, 1050, 0.4);
-    expect(step).toEqual({
-      correctionNorm: HEADING_HOLD_KP * 10 + HEADING_HOLD_KI * 10 * 0.05,
-    });
+    expect(step && 'correctionNorm' in step).toBe(true);
+    if (step && 'correctionNorm' in step) {
+      expect(step.correctionNorm).toBeCloseTo(
+        Math.min(HEADING_HOLD_MAX_CORRECTION_NORM, firstStepPidNorm(10, 0.05)),
+        6,
+      );
+    }
   });
 
   it('ignores proportional correction inside deadband and gates integral at standstill', () => {
     const ctrl = new HeadingHoldController();
     ctrl.engage(1000, 1, 0);
 
-    // Within ±HEADING_HOLD_DEADBAND_DEG -> P = 0 and integral stays 0
+    // Within ±HEADING_HOLD_DEADBAND_DEG -> P = 0, D = 0, and integral stays 0
     const inside = ctrl.update(1100, -HEADING_HOLD_DEADBAND_DEG, 1100, 0.5);
     expect(inside).toEqual({ correctionNorm: 0 });
 
-    // Below HEADING_HOLD_MIN_SPEED_MPS -> P responds to error, integral does not wind up
+    // Below HEADING_HOLD_MIN_SPEED_MPS -> P responds to error, I and D stay 0
     const lowSpeed = ctrl.update(2100, -10, 2100, HEADING_HOLD_MIN_SPEED_MPS - 0.01);
     expect(lowSpeed).toEqual({ correctionNorm: HEADING_HOLD_KP * 10 });
 
     // Same error with speed >= HEADING_HOLD_MIN_SPEED_MPS builds steady-bias integral up to cap
     let lastNorm = 0;
-    for (let t = 2200; t <= 10000; t += 100) {
+    for (let t = 2200; t <= 15000; t += 100) {
       const res = ctrl.update(t, -10, t, 0.5);
       expect(res && 'correctionNorm' in res).toBe(true);
       if (res && 'correctionNorm' in res) {
@@ -117,12 +133,54 @@ describe('HeadingHoldController (src/driver/heading-hold.ts)', () => {
     }
     expect(lastNorm).toBe(HEADING_HOLD_MAX_CORRECTION_NORM);
 
-    // Returning inside deadband drops P while holding converged integral without growing further
-    const settled = ctrl.update(10100, -0.5, 10100, 0.5);
-    const settled2 = ctrl.update(10500, -0.5, 10500, 0.5);
-    expect(settled).toEqual(settled2);
-    if (settled && 'correctionNorm' in settled) {
-      expect(settled.correctionNorm).toBe(HEADING_HOLD_MAX_CORRECTION_NORM);
+    // Returning steadily inside deadband drops P and keeps output bounded without growing integral
+    const settled = ctrl.update(16000, -0.5, 16000, 0.5);
+    const settled2 = ctrl.update(16500, -0.5, 16500, 0.5);
+    expect(settled && 'correctionNorm' in settled).toBe(true);
+    expect(settled2 && 'correctionNorm' in settled2).toBe(true);
+    if (settled2 && 'correctionNorm' in settled2) {
+      expect(settled2.correctionNorm).toBeLessThan(HEADING_HOLD_MAX_CORRECTION_NORM);
+    }
+  });
+
+  it('applies derivative yaw-rate damping when heading swings back toward reference in forward and reverse', () => {
+    for (const dir of [1, -1] as const) {
+      const ctrl = new HeadingHoldController();
+      ctrl.engage(1000, dir, 0);
+
+      // Build error at -10° (error = +10)
+      const peak = ctrl.update(1100, -10, 1100, dir * 0.5);
+      expect(peak && 'correctionNorm' in peak).toBe(true);
+      // Hold steady briefly so derivative decays near zero
+      const steady = ctrl.update(2000, -10, 2000, dir * 0.5);
+      expect(steady && 'correctionNorm' in steady).toBe(true);
+
+      // Swing rapidly back toward reference (-10 -> -4 in 100 ms -> rate = -60°/s)
+      const returning = ctrl.update(2100, -4, 2100, dir * 0.5);
+      expect(returning && 'correctionNorm' in returning).toBe(true);
+      if (returning && 'correctionNorm' in returning && steady && 'correctionNorm' in steady) {
+        // Damping reduces magnitude sharply—even countering below P+I—before crossing 0
+        expect(Math.abs(returning.correctionNorm)).toBeLessThan(Math.abs(steady.correctionNorm));
+        expect(dir * returning.correctionNorm).toBeLessThan(HEADING_HOLD_KP * 4 + 0.05);
+      }
+    }
+  });
+
+  it('freezes integral windup while saturated in the error direction', () => {
+    const ctrl = new HeadingHoldController();
+    ctrl.engage(1000, 1, 0);
+
+    // Drive far into positive saturation (error = +25 -> P = 0.75 > 0.5 cap)
+    for (let t = 1100; t <= 4000; t += 100) {
+      const res = ctrl.update(t, -25, t, 0.5);
+      expect(res).toEqual({ correctionNorm: HEADING_HOLD_MAX_CORRECTION_NORM });
+    }
+
+    // Because integral did not wind up while saturated, dropping back to a small error responds immediately
+    const recovered = ctrl.update(4100, -2, 4100, 0.5);
+    expect(recovered && 'correctionNorm' in recovered).toBe(true);
+    if (recovered && 'correctionNorm' in recovered) {
+      expect(recovered.correctionNorm).toBeLessThan(0.2);
     }
   });
 

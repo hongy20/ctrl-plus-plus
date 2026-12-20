@@ -23,6 +23,7 @@ import {
   LWP_USE_PROFILE_BOTH,
   STALL_HOLD_MS,
   STEER_CAL_SETTLE_MS,
+  STEER_CORRECTION_MIN_INTERVAL_MS,
   STEER_END_STATE,
   STEER_MAX_POWER,
   STEER_RELEASE_POWER,
@@ -1529,7 +1530,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     expect(driver.getHeadingDeg()).toBeNull();
   });
 
-  it('releases steering active hold to passive brake (127) after stall/settle in READY and DRIVING and cancels on overrides/safety', async () => {
+  it('releases steering active hold to passive brake (127) after stall/settle in READY, holds while DRIVING, and cancels on overrides/safety', async () => {
     const adapter = new MockHubAdapter('hub-steer-release', 'Buggy');
     const logger = new DebugLogger({ enabled: true });
     const driver = new VehicleDriver(adapter, logger);
@@ -1559,7 +1560,7 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
       logger.getEntries().some((e) => e.dir === 'state' && e.tag === 'steer:release' && e.detail === 'power=127'),
     ).toBe(true);
 
-    // 2. Manual steering in DRIVING also releases after 250 ms, and stopping mid-turn without heading hold keeps release alive
+    // 2. Manual steering in DRIVING keeps active hold (no passive-brake release)
     await driver.setSpeed(0.5);
     let driveDeg = driver.getDriveTelemetry()?.angleDeg ?? 0;
     const feedDrive = async () => {
@@ -1578,15 +1579,18 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await vi.advanceTimersByTimeAsync(25);
     await flushMicrotasks();
     expect(driver.getState()).toBe('DRIVING');
-    expect(getSteerPowerValues()).toEqual([STEER_RELEASE_POWER]);
+    expect(getSteerPowerValues()).toEqual([]);
 
-    // Mid-turn setSpeed(0) preserves manual turn's pending release when heading hold is not engaged
+    // Mid-turn setSpeed(0) transitions DRIVING -> READY and arms a fresh 250 ms settle release
     adapter.clearSentPackets();
     await driver.setSteering(-0.7);
     await vi.advanceTimersByTimeAsync(100);
     await driver.setSpeed(0);
     expect(driver.getState()).toBe('READY');
     await vi.advanceTimersByTimeAsync(150);
+    await flushMicrotasks();
+    expect(getSteerPowerValues()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(100);
     await flushMicrotasks();
     expect(getSteerPowerValues()).toEqual([STEER_RELEASE_POWER]);
 
@@ -2306,4 +2310,255 @@ describe('VehicleDriver autonomous U-turn (runUTurn)', () => {
       expect(driver.getState()).toBe(expectedState);
     },
   );
+});
+
+describe('VehicleDriver steering target hold (issue #57)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-20T12:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const getSteerGoToTargets = (adapter: MockHubAdapter) =>
+    adapter.sentPackets
+      .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
+      .map((p) => new DataView(p.buffer).getInt32(6, true));
+
+  const getSteerPowers = (adapter: MockHubAdapter) =>
+    adapter.sentPackets
+      .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x51)
+      .map((p) => new DataView(p.buffer).getInt8(7));
+
+  async function setupCalibratedDriver(leftLimit = -27, rightLimit = 45) {
+    const adapter = new MockHubAdapter('hub-steer-hold', 'Buggy');
+    const logger = new DebugLogger({ enabled: true });
+    const driver = new VehicleDriver(adapter, logger);
+    await connectDriver(driver, adapter, 90);
+    await completeSteeringHoming(driver, adapter, leftLimit, rightLimit);
+    return { adapter, logger, driver };
+  }
+
+  it('re-sends a parked 2-deg steering miss when driving starts, without overshoot-and-return', async () => {
+    const { adapter, logger, driver } = await setupCalibratedDriver(-27, 45);
+    // centerPos = 9, -0.5 -> -9 (test 2-deg miss at -11)
+    adapter.clearSentPackets();
+    await driver.setSteering(-0.5);
+    expect(getSteerGoToTargets(adapter)).toEqual([-9]);
+
+    adapter.emitMessage(encodePosPacket(0x01, -11));
+    await vi.advanceTimersByTimeAsync(STEER_STALL_SETTLE_MS);
+    await flushMicrotasks();
+    expect(getSteerPowers(adapter)).toEqual([STEER_RELEASE_POWER]);
+
+    adapter.clearSentPackets();
+    await driver.setSpeed(0.5);
+    await flushMicrotasks();
+    expect(driver.getState()).toBe('DRIVING');
+    expect(getSteerGoToTargets(adapter)).toEqual([-9]);
+    expect(
+      logger.getEntries().some((e) => e.dir === 'state' && e.tag === 'steer:correct' && e.detail === 'target=-9 at=-11'),
+    ).toBe(true);
+  });
+
+  it('re-sends a parked steering stall (+27 held at 8) once driving starts', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-27, 45);
+    adapter.clearSentPackets();
+    await driver.setSteering(0.5);
+    expect(getSteerGoToTargets(adapter)).toEqual([27]);
+
+    adapter.emitMessage(encodePosPacket(0x01, 8));
+    await vi.advanceTimersByTimeAsync(STEER_STALL_SETTLE_MS);
+    await flushMicrotasks();
+    expect(getSteerPowers(adapter)).toEqual([STEER_RELEASE_POWER]);
+
+    adapter.clearSentPackets();
+    await driver.setSpeed(0.5);
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([27]);
+  });
+
+  it('does not re-send when measured steering is within +-1 deg of target', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-27, 45);
+    await driver.setSteering(-0.5); // target -9
+    adapter.emitMessage(encodePosPacket(0x01, -9));
+    await driver.setSpeed(0.5);
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+
+    adapter.clearSentPackets();
+    for (const angle of [-8, -9, -10]) {
+      adapter.emitMessage(encodePosPacket(0x01, angle));
+      await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+    }
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
+    expect(getSteerPowers(adapter)).toEqual([]);
+  });
+
+  it('re-sends target on 3-deg drift while driving and rate-limits corrections to 150 ms', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-27, 45);
+    await driver.setSteering(0.5); // target 27
+    adapter.emitMessage(encodePosPacket(0x01, 27));
+    await driver.setSpeed(0.5);
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+
+    adapter.clearSentPackets();
+    adapter.emitMessage(encodePosPacket(0x01, 24)); // 3 deg off -> fires
+    await vi.advanceTimersByTimeAsync(50);
+    adapter.emitMessage(encodePosPacket(0x01, 24)); // within 150 ms -> suppressed
+    await vi.advanceTimersByTimeAsync(50);
+    adapter.emitMessage(encodePosPacket(0x01, 23)); // within 150 ms -> suppressed
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([27]);
+
+    await vi.advanceTimersByTimeAsync(50); // total 150 ms elapsed
+    adapter.emitMessage(encodePosPacket(0x01, 23)); // allowed again
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([27, 27]);
+    expect(getSteerPowers(adapter)).toEqual([]);
+  });
+
+  it('does not interrupt steering actively moving toward target, and re-sends once stalled off target', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-27, 45);
+    await driver.setSteering(0.5); // target 27
+    adapter.emitMessage(encodePosPacket(0x01, 8));
+    await driver.setSpeed(0.5);
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+
+    // Moving steadily closer toward 27 (8 -> 12 -> 17 -> 23) does not trigger mid-travel interrupts
+    adapter.clearSentPackets();
+    for (const angle of [12, 17, 23]) {
+      await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+      adapter.emitMessage(encodePosPacket(0x01, angle));
+    }
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
+
+    // Stall at 23 for >= 150 ms -> re-send fires
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+    adapter.emitMessage(encodePosPacket(0x01, 23));
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([27]);
+  });
+
+  it('pauses steer:correct while heading hold is engaged so it never competes with heading hold', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-36, 44); // centerPos = 4
+    let driveDeg = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    await driver.setSpeed(0.6);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+
+    for (let i = 0; i < 7; i += 1) {
+      await vi.advanceTimersByTimeAsync(45);
+      driveDeg -= 38;
+      adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+      adapter.emitMessage(encodePosPacket(0x01, 4));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    }
+    expect(driver.getHeadingHoldStatus()?.active).toBe(true);
+
+    // Yaw drift causes heading hold to write a non-center target
+    adapter.clearSentPackets();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 6, 0, 0));
+    await flushMicrotasks();
+    const hhTargets = getSteerGoToTargets(adapter);
+    expect(hhTargets.length).toBe(1);
+    expect(hhTargets[0]).not.toBe(4);
+
+    // Even after 150 ms with wheel stuck at centerPos (4), steer:correct stays silent while heading hold owns steering
+    adapter.clearSentPackets();
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS + 50);
+    adapter.emitMessage(encodePosPacket(0x01, 4));
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
+  });
+
+  it('resumes passive-brake release after clean stop returns from DRIVING to READY', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-27, 45);
+    await driver.setSpeed(0.5);
+    await driver.setSteering(0.5);
+    adapter.emitMessage(encodePosPacket(0x01, 20));
+    await vi.advanceTimersByTimeAsync(STEER_STALL_SETTLE_MS + 100);
+    await flushMicrotasks();
+    expect(getSteerPowers(adapter)).toEqual([]);
+
+    adapter.clearSentPackets();
+    await driver.setSpeed(0);
+    expect(driver.getState()).toBe('READY');
+    await vi.advanceTimersByTimeAsync(STEER_STALL_SETTLE_MS);
+    await flushMicrotasks();
+    expect(getSteerPowers(adapter)).toEqual([STEER_RELEASE_POWER]);
+  });
+
+  it('sends no steering corrections in READY, CALIBRATING, EMERGENCY_STOP, low-battery cutoff, or after calibration reset', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-27, 45);
+    await driver.setSteering(0.5); // target 27
+    await vi.advanceTimersByTimeAsync(STEER_STALL_SETTLE_MS);
+
+    // READY
+    adapter.clearSentPackets();
+    adapter.emitMessage(encodePosPacket(0x01, 5));
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS + 50);
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
+
+    // EMERGENCY_STOP
+    await driver.emergencyStop();
+    adapter.clearSentPackets();
+    adapter.emitMessage(encodePosPacket(0x01, 5));
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS + 50);
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
+    await driver.resetEmergencyStop();
+
+    // Calibration reset clears remembered target -> re-entering DRIVING sends no stale GoTo
+    await driver.refreshHubProfile();
+    await completeSteeringHoming(driver, adapter, -27, 45);
+    adapter.clearSentPackets();
+    adapter.emitMessage(encodePosPacket(0x01, 5));
+    await driver.setSpeed(0.5);
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS + 50);
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
+
+    // Low-battery cutoff stops corrections immediately
+    await driver.setSteering(0.5);
+    adapter.emitMessage(encodePosPacket(0x01, 5));
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS);
+    adapter.emitMessage(encodeBatteryPacket(5));
+    await flushMicrotasks();
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+    adapter.clearSentPackets();
+    adapter.emitMessage(encodePosPacket(0x01, 5));
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS + 50);
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
+
+    // Disconnect clears session/target cleanly
+    await driver.disconnect();
+    adapter.clearSentPackets();
+    adapter.emitMessage(encodePosPacket(0x01, 5));
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS + 50);
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
+  });
+
+  it('sends no steering corrections while CALIBRATING', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-27, 45);
+    await driver.setSteering(0.5); // target 27
+    await vi.advanceTimersByTimeAsync(STEER_STALL_SETTLE_MS);
+
+    const calPromise = driver.runSteeringCalibration();
+    await flushMicrotasks();
+    expect(driver.getState()).toBe('CALIBRATING');
+    adapter.clearSentPackets();
+    adapter.emitMessage(encodePosPacket(0x01, 5));
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS + 50);
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([]);
+
+    await driver.emergencyStop();
+    await expect(calPromise).rejects.toThrow();
+  });
 });

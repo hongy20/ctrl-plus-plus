@@ -1660,7 +1660,7 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await flushMicrotasks();
     expect(getSteerPowers()).toEqual([STEER_RELEASE_POWER]);
 
-    // 2. Manual turn while DRIVING also releases after 250 ms without interrupting driving
+    // 2. Manual turn while DRIVING keeps active hold (no passive-brake release) until returning to READY
     await session.drive.setSpeed(0.6);
     let driveDeg = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
     const feedDrive = () => {
@@ -1679,6 +1679,13 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await vi.advanceTimersByTimeAsync(25);
     await flushMicrotasks();
     expect(session.getState()).toBe('DRIVING');
+    expect(getSteerPowers()).toEqual([]);
+
+    // Returning to READY arms the passive-brake settle release
+    await session.drive.setSpeed(0);
+    await vi.advanceTimersByTimeAsync(STEER_STALL_SETTLE_MS);
+    await flushMicrotasks();
+    expect(session.getState()).toBe('READY');
     expect(getSteerPowers()).toEqual([STEER_RELEASE_POWER]);
 
     // 3. Rapid steering override and E-STOP suppress stale passive-brake writes
