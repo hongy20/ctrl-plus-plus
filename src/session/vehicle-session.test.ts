@@ -127,7 +127,7 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
       canSetLed: true,
       canCalibrate: true,
       canStartDistanceCalibration: false,
-      canSaveDistanceCalibration: false,
+      canSaveDistanceCalibration: true,
       canDrive: true,
       canSteer: false,
     });
@@ -212,8 +212,10 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await distancePromise;
-    expect(sessionNoImu.calibration.isDistanceRunCompleted()).toBe(true);
+    expect(sessionNoImu.getState()).toBe('READY');
+    expect(sessionNoImu.hub.getProfile()?.calibration.kCal).toBe(1.0);
     expect(sessionNoImu.getCapabilities().canSaveDistanceCalibration).toBe(true);
+    expect('isDistanceRunCompleted' in sessionNoImu.calibration).toBe(false);
     const saved = await sessionNoImu.calibration.saveDistance(1.04);
     expect(saved.calibration.kCal).toBeGreaterThan(1.03);
     expect(sessionNoImu.calibration.getWarning()).toBeNull();

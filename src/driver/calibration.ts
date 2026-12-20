@@ -31,7 +31,6 @@ import {
   STEER_SPEED,
 } from '../core/constants.ts';
 import type {
-  HubProfile,
   ImuOrientationTelemetry,
   MotorPolarity,
   MotorTelemetry,
@@ -39,7 +38,6 @@ import type {
   SteeringCalibrationResult,
 } from '../core/contracts.ts';
 import {
-  commitHubCalibration,
   getHubCalibrationEpoch,
   onHubCalibrationEpochChange,
   verifyHubCalibrationCommit,
@@ -49,7 +47,7 @@ import {
   encodeStartPower,
   encodeStartSpeed,
 } from '../lwp/codec.ts';
-import { computeDistanceCalTargetDeg, computeTheoreticalMeters } from './telemetry.ts';
+import { computeDistanceCalTargetDeg } from './telemetry.ts';
 
 const STALL_POLL_INTERVAL_MS = 25;
 const STALL_MOTION_MIN_DEG = 2;
@@ -382,6 +380,7 @@ export interface DistanceCalibrationContext {
   getPortTelemetry: (portId: number) => MotorTelemetry | null;
   subscribeTelemetry: (listener: (portId: number, telemetry: MotorTelemetry) => void) => () => void;
   registerAbort: (cleanup: () => void) => () => void;
+  isAborted?: () => Error | null;
 }
 
 export interface StraightTrackingTrimContext {
@@ -1324,249 +1323,177 @@ export async function runStraightTrackingTrimFlow(
   }
 }
 
-interface PendingDistanceCal {
-  hubId: string;
-  boundTireDiameterMm: number;
-  boundDriveGearRatio: number;
-  boundEpoch: string;
-  targetDeg: number;
-  completed: boolean;
-}
-
-/** Manages the Cancel-free 2-step 1m distance calibration run and atomic save lifecycle. */
-export class DistanceCalibrationSession {
-  private pending: PendingDistanceCal | null = null;
-  private activeAbort: ((err: Error) => void) | null = null;
-
-  hasPending(): boolean {
-    return this.pending !== null;
+/**
+ * Run the uncalibrated (kCal = 1.0) 1-meter forward distance calibration drive, brake, wait for
+ * coasting to stop, and release the drive motor. Rejects on stall, timeout, abort, or epoch change.
+ */
+export async function runDistanceCalibrationDrive(
+  ctx: DistanceCalibrationContext,
+): Promise<void> {
+  const targetDeg = computeDistanceCalTargetDeg(
+    ctx.tireDiameterMm,
+    ctx.driveGearRatio,
+    DISTANCE_CAL_TARGET_METERS,
+  );
+  if (!Number.isFinite(targetDeg) || targetDeg < 1) {
+    throw new Error(`Invalid distance calibration target displacement: ${targetDeg}°.`);
   }
 
-  isCompleted(): boolean {
-    return this.pending?.completed === true;
-  }
+  const expectedEpoch = getHubCalibrationEpoch(ctx.hubId);
+  let abortReason: Error | null = null;
+  let activePassAbort: ((err: Error) => void) | null = null;
 
-  getBoundTheoreticalMeters(): number | null {
-    if (!this.pending) {
-      return null;
+  const triggerAbort = (reason: Error) => {
+    if (abortReason) {
+      return;
     }
-    return computeTheoreticalMeters(
-      this.pending.targetDeg,
-      this.pending.boundTireDiameterMm,
-      this.pending.boundDriveGearRatio,
-    );
-  }
+    abortReason = reason;
+    activePassAbort?.(reason);
+  };
 
-  async start(ctx: DistanceCalibrationContext): Promise<void> {
-    const targetDeg = computeDistanceCalTargetDeg(
-      ctx.tireDiameterMm,
-      ctx.driveGearRatio,
-      DISTANCE_CAL_TARGET_METERS,
-    );
-    if (!Number.isFinite(targetDeg) || targetDeg < 1) {
-      throw new Error(`Invalid distance calibration target displacement: ${targetDeg}°.`);
+  const effectiveAbort = (): Error | null => abortReason ?? ctx.isAborted?.() ?? null;
+
+  const unsubscribeEpoch = onHubCalibrationEpochChange((changedHubId) => {
+    if (changedHubId === ctx.hubId) {
+      triggerAbort(new Error('Distance calibration invalidated by profile reset or change.'));
+    }
+  });
+  const unregisterAbort = ctx.registerAbort(() => {
+    triggerAbort(ctx.isAborted?.() ?? new Error('Distance calibration aborted.'));
+  });
+
+  const registerPassAbort = (cleanupFn: () => void) => {
+    const handler = () => cleanupFn();
+    activePassAbort = handler;
+    return () => {
+      if (activePassAbort === handler) {
+        activePassAbort = null;
+      }
+    };
+  };
+
+  const startAngleDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? 0;
+  const runStartAt = Date.now();
+
+  try {
+    const preSendAbort = effectiveAbort();
+    if (preSendAbort) {
+      throw preSendAbort;
     }
 
-    const boundEpoch = getHubCalibrationEpoch(ctx.hubId);
-    const startAngleDeg = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg ?? 0;
-    const runStartAt = Date.now();
+    await ctx.send(encodeStartSpeed(ctx.drivePort, DISTANCE_CAL_DRIVE_SPEED * ctx.drivePolarity));
+    const postSendAbort = effectiveAbort();
+    if (postSendAbort) {
+      throw postSendAbort;
+    }
 
-    const runState: PendingDistanceCal = {
-      hubId: ctx.hubId,
-      boundTireDiameterMm: ctx.tireDiameterMm,
-      boundDriveGearRatio: ctx.driveGearRatio,
-      boundEpoch,
-      targetDeg,
-      completed: false,
-    };
-    this.pending = runState;
+    const outcome = await new Promise<'reached' | 'stalled' | 'timeout'>((resolve, reject) => {
+      let settled = false;
+      const stallTracker = new StallTracker(runStartAt);
 
-    let aborted = false;
-    let activeDriveAbort: ((err: Error) => void) | null = null;
-    let activeStopAbort: (() => void) | null = null;
-    this.activeAbort = (err: Error) => {
-      activeDriveAbort?.(err);
-      activeStopAbort?.();
-    };
+      const cleanup = () => {
+        clearInterval(pollTimer);
+        clearTimeout(timeoutTimer);
+        unsubscribeTelemetry();
+        if (activePassAbort === abortRun) {
+          activePassAbort = null;
+        }
+      };
 
-    const unregisterAbort = ctx.registerAbort(() => {
-      aborted = true;
-      this.activeAbort?.(new Error('Distance calibration aborted.'));
+      const abortRun = (err: Error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      activePassAbort = abortRun;
+
+      const finishDrive = (result: 'reached' | 'stalled' | 'timeout') => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+
+      const evaluateSample = (tel: MotorTelemetry, now: number) => {
+        if (settled || tel.updatedAt < runStartAt) {
+          return;
+        }
+
+        if (Math.abs(tel.angleDeg - startAngleDeg) >= targetDeg) {
+          finishDrive('reached');
+          return;
+        }
+
+        if (stallTracker.evaluate(tel, now)) {
+          finishDrive('stalled');
+        }
+      };
+
+      const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
+        if (portId === ctx.drivePort) {
+          evaluateSample(tel, Date.now());
+        }
+      });
+
+      const pollTimer = setInterval(() => {
+        const current = ctx.getPortTelemetry(ctx.drivePort);
+        if (current) {
+          evaluateSample(current, Date.now());
+        }
+      }, STALL_POLL_INTERVAL_MS);
+
+      const timeoutTimer = setTimeout(() => {
+        finishDrive('timeout');
+      }, DISTANCE_CAL_TIMEOUT_MS);
     });
 
-    try {
-      await ctx.send(encodeStartSpeed(ctx.drivePort, DISTANCE_CAL_DRIVE_SPEED * ctx.drivePolarity));
-      if (aborted || this.pending !== runState) {
-        throw new Error('Distance calibration aborted.');
-      }
-
-      const outcome = await new Promise<'reached' | 'stalled' | 'timeout'>((resolve, reject) => {
-        let settled = false;
-        const stallTracker = new StallTracker(runStartAt);
-
-        const cleanup = () => {
-          clearInterval(pollTimer);
-          clearTimeout(timeoutTimer);
-          unsubscribeTelemetry();
-          if (activeDriveAbort === abortRun) {
-            activeDriveAbort = null;
-          }
-        };
-
-        const abortRun = (err: Error) => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          cleanup();
-          reject(err);
-        };
-        activeDriveAbort = abortRun;
-
-        const finishDrive = (result: 'reached' | 'stalled' | 'timeout') => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          cleanup();
-          resolve(result);
-        };
-
-        const evaluateSample = (tel: MotorTelemetry, now: number) => {
-          if (settled || tel.updatedAt < runStartAt) {
-            return;
-          }
-
-          if (Math.abs(tel.angleDeg - startAngleDeg) >= targetDeg) {
-            finishDrive('reached');
-            return;
-          }
-
-          if (stallTracker.evaluate(tel, now)) {
-            finishDrive('stalled');
-          }
-        };
-
-        const unsubscribeTelemetry = ctx.subscribeTelemetry((portId, tel) => {
-          if (portId === ctx.drivePort) {
-            evaluateSample(tel, Date.now());
-          }
-        });
-
-        const pollTimer = setInterval(() => {
-          const current = ctx.getPortTelemetry(ctx.drivePort);
-          if (current) {
-            evaluateSample(current, Date.now());
-          }
-        }, STALL_POLL_INTERVAL_MS);
-
-        const timeoutTimer = setTimeout(() => {
-          finishDrive('timeout');
-        }, DISTANCE_CAL_TIMEOUT_MS);
-      });
-
-      if (outcome !== 'reached') {
-        await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
-        await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
-        throw new Error(
-          outcome === 'stalled'
-            ? 'Distance calibration aborted due to drive motor stall.'
-            : `Distance calibration timed out after ${DISTANCE_CAL_TIMEOUT_MS} ms.`,
-        );
-      }
-
+    if (outcome !== 'reached') {
       await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
-      if (aborted || this.pending !== runState) {
-        throw new Error('Distance calibration aborted before stop completed.');
-      }
-
-      await waitDriveStopped({
-        drivePort: ctx.drivePort,
-        getPortTelemetry: ctx.getPortTelemetry,
-        subscribeTelemetry: ctx.subscribeTelemetry,
-        registerAbort: (cb) => {
-          const handler = () => cb();
-          activeStopAbort = handler;
-          return () => {
-            if (activeStopAbort === handler) {
-              activeStopAbort = null;
-            }
-          };
-        },
-        isAborted: () =>
-          aborted || this.pending !== runState
-            ? new Error('Distance calibration aborted before stop completed.')
-            : null,
-      });
-
-      if (aborted || this.pending !== runState) {
-        throw new Error('Distance calibration aborted before stop completed.');
-      }
-
-      await ctx.send(encodeStartPower(ctx.drivePort, 0));
-      if (this.pending === runState && !aborted) {
-        runState.completed = true;
-      } else {
-        throw new Error('Distance calibration aborted before stop completed.');
-      }
-    } catch (error) {
-      if (this.pending === runState) {
-        this.pending = null;
-      }
-      throw error;
-    } finally {
-      this.activeAbort = null;
-      unregisterAbort();
-    }
-  }
-
-  async save(
-    measuredMeters: number,
-    currentTireDiameterMm: number,
-    onCommitted: (profile: HubProfile) => void,
-    beforeCommit?: () => void,
-  ): Promise<HubProfile> {
-    const runState = this.pending;
-    if (!runState || !runState.completed) {
-      throw new Error('No completed distance calibration run is ready to save.');
-    }
-    if (typeof measuredMeters !== 'number' || !Number.isFinite(measuredMeters) || measuredMeters <= 0) {
-      throw new Error('Measured distance must be a finite number greater than 0.');
-    }
-    if (currentTireDiameterMm !== runState.boundTireDiameterMm) {
-      this.pending = null;
-      throw new Error('Tire diameter changed since distance calibration run started.');
-    }
-
-    const theoreticalMeters = computeTheoreticalMeters(
-      runState.targetDeg,
-      runState.boundTireDiameterMm,
-      runState.boundDriveGearRatio,
-    );
-    const kCal = measuredMeters / theoreticalMeters;
-
-    try {
-      return await commitHubCalibration(
-        runState.hubId,
-        runState.boundEpoch,
-        { kCal },
-        onCommitted,
-        () => {
-          if (this.pending !== runState || !runState.completed) {
-            throw new Error('Pending distance calibration run was aborted before save completed.');
-          }
-          beforeCommit?.();
-        },
+      await ctx.send(encodeStartPower(ctx.drivePort, 0)).catch(() => undefined);
+      throw new Error(
+        outcome === 'stalled'
+          ? 'Distance calibration aborted due to drive motor stall.'
+          : `Distance calibration timed out after ${DISTANCE_CAL_TIMEOUT_MS} ms.`,
       );
-    } finally {
-      if (this.pending === runState) {
-        this.pending = null;
-      }
     }
-  }
 
-  abort(reason = 'Distance calibration aborted.'): void {
-    this.pending = null;
-    this.activeAbort?.(new Error(reason));
+    await ctx.send(encodeStartPower(ctx.drivePort, 127)).catch(() => undefined);
+    const postBrakeAbort = effectiveAbort();
+    if (postBrakeAbort) {
+      throw postBrakeAbort;
+    }
+
+    await waitDriveStopped({
+      drivePort: ctx.drivePort,
+      getPortTelemetry: ctx.getPortTelemetry,
+      subscribeTelemetry: ctx.subscribeTelemetry,
+      registerAbort: registerPassAbort,
+      isAborted: effectiveAbort,
+    });
+
+    const postStopAbort = effectiveAbort();
+    if (postStopAbort) {
+      throw postStopAbort;
+    }
+    if (getHubCalibrationEpoch(ctx.hubId) !== expectedEpoch) {
+      throw new Error('Distance calibration invalidated by profile reset or change.');
+    }
+
+    await ctx.send(encodeStartPower(ctx.drivePort, 0));
+    const finalAbort = effectiveAbort();
+    if (finalAbort) {
+      throw finalAbort;
+    }
+    if (getHubCalibrationEpoch(ctx.hubId) !== expectedEpoch) {
+      throw new Error('Distance calibration invalidated by profile reset or change.');
+    }
+  } finally {
+    unsubscribeEpoch();
+    unregisterAbort();
   }
 }

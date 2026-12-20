@@ -84,7 +84,7 @@ With heading data arriving within `500 ms`, the system SHALL run up to `5` short
 - **THEN** trimming stops immediately without changing the session home steering center or starting the `1.0 m` drive, and the system enters Ready or Emergency Stop as appropriate.
 
 ### Requirement: One-meter distance calibration run
-Starting 1-meter distance calibration SHALL require Ready state and calibrated session steering. The system SHALL center steering, confirm straight tracking via pre-drive back-and-forth orientation trim when heading data is available, and drive about `1.0 m` straight regardless of motor wiring direction, using heading hold when enabled and fresh heading exists. It SHALL brake smoothly to a stop, release the motor, and abort without saving on stall or timeout.
+Starting 1-meter calibration SHALL require Ready and calibrated steering. The system SHALL center steering, run pre-drive trim when heading exists, and drive `1.0 m` straight at `1.0` distance correction (using heading hold when enabled and fresh). On completion, it SHALL brake, release drive, reset distance correction to `1.0`, recenter steering, and return to Ready immediately. On failure, it SHALL preserve saved correction and return to Ready.
 
 #### Scenario: Distance calibration rejects while driving
 - **WHEN** the user starts 1-meter distance calibration while the vehicle drives.
@@ -95,8 +95,8 @@ Starting 1-meter distance calibration SHALL require Ready state and calibrated s
 - **THEN** the system rejects distance calibration before starting the drive motor and stays in Ready.
 
 #### Scenario: Either motor orientation stops at the one-meter target travel
-- **WHEN** steering is calibrated, pre-drive straightness succeeds or falls back without heading data, and the drive motor completes the `1.0 m` target travel in either forward or reverse motor orientation.
-- **THEN** the drive motor actively brakes, waits for coasting to stop, and releases the wheels.
+- **WHEN** steering is calibrated, pre-drive straightness succeeds or falls back without heading data, and the drive motor completes the `1.0 m` target travel in either forward or reverse motor orientation while a prior non-default distance correction is saved.
+- **THEN** the drive motor actively brakes, waits for coasting to stop, and releases the wheels. Saved distance correction resets to `1.0`, steering recenters, and the vehicle returns to Ready immediately without waiting for a save.
 
 #### Scenario: Distance calibration aborts on drive stall or timeout
 - **WHEN** the vehicle hits an obstacle during the 1-meter run or misses the target distance within `10 s`.
@@ -104,7 +104,7 @@ Starting 1-meter distance calibration SHALL require Ready state and calibrated s
 
 #### Scenario: Distance calibration aborts on drive stall despite minor wheel chatter
 - **WHEN** the vehicle stalls against an obstacle and the wheels chatter back and forth by less than `2°`.
-- **THEN** distance calibration detects the stall, brakes and releases the drive motor, and rejects without changing distance calibration.
+- **THEN** distance calibration detects the stall, brakes and releases the drive motor, and rejects without changing saved distance correction.
 
 #### Scenario: Distance calibration rejects before steering is calibrated
 - **WHEN** the user starts 1-meter distance calibration in the current session before steering calibration finishes.
@@ -137,40 +137,32 @@ After gentle pushes find left and right stops during rolling steering homing, ev
 - **WHEN** 1-meter distance calibration centers steering before straight-tracking trim and between trim passes.
 - **THEN** steering moves using normal driving hold stiffness.
 
-### Requirement: Saving measured distance calibration
-After a completed 1-meter distance calibration run, the system SHALL save distance correction from a positive distance matching the run's tire size and epoch. It SHALL then return to Ready and SHALL reject early, invalid, or stale saves.
+### Requirement: Anytime browser-only distance correction saving
+Saving measured distance SHALL be an optional, browser-only update that sends no hub commands and needs no prior 1-meter run. When connected with an active profile outside Calibrating, the system SHALL save distance correction from a positive finite measured distance and active expected distance without changing state. It SHALL reject invalid values, Calibrating, disconnected, or missing profiles.
 
-#### Scenario: Completed distance calibration run saves empirical distance correction
-- **WHEN** the 1-meter run completes and the user saves a measured distance of `1.08 m` against a `1.00 m` expected distance.
-- **THEN** distance correction updates to `1.08`, the system saves it to the active hub profile, and the vehicle returns to Ready.
+#### Scenario: Saving measured distance works in Ready without running the 1-meter drive
+- **WHEN** the hub is connected in Ready with an expected distance of `1.00 m` and the user saves a measured distance of `1.08 m` before running steering or 1-meter calibration.
+- **THEN** distance correction updates to `1.08` in the active hub profile, no hub commands send, and the vehicle stays in Ready.
 
-#### Scenario: Early save before run completion is rejected
-- **WHEN** the user tries to save a measured distance while the 1-meter calibration trim or drive still runs.
-- **THEN** the system rejects saving without changing stored calibration, and the vehicle stays in calibration.
+#### Scenario: Saving measured distance works in Driving and Emergency Stop
+- **WHEN** the hub is connected in Driving or Emergency Stop and the user saves a positive measured distance.
+- **THEN** distance correction updates in the active hub profile, no hub commands send, and the current operating state stays unchanged.
 
-#### Scenario: Save after tire diameter change is rejected
-- **WHEN** the hub's tire diameter changes after a distance calibration run starts or finishes and saving is attempted.
-- **THEN** the pending run clears, calibration returns to Ready, and the system rejects saving without applying a stale correction.
+#### Scenario: Saving measured distance rejects while calibrating
+- **WHEN** the user tries to save a measured distance while steering calibration or the 1-meter distance calibration run is active.
+- **THEN** the system rejects saving without changing stored calibration, and calibration continues uninterrupted.
 
-#### Scenario: Save after calibration reset with unchanged diameter is rejected
-- **WHEN** calibration resets after a distance run starts or finishes, even with diameter unchanged, and saving is attempted.
-- **THEN** the pending distance run clears, calibration returns to Ready, and the system rejects saving.
+#### Scenario: Saving invalid or non-positive measured distance is rejected
+- **WHEN** the user tries to save zero, negative, or non-finite measured distance.
+- **THEN** the system rejects saving without changing stored calibration.
 
-#### Scenario: Save after forgetting hub is rejected even if profile is recreated
-- **WHEN** the user forgets a hub after a distance run starts or finishes and creates a new profile. The user then tries to save the old run.
-- **THEN** the system rejects saving the stale run without overwriting the recreated profile.
+#### Scenario: Saving measured distance after forgetting hub or disconnecting is rejected
+- **WHEN** the hub disconnects or its profile is deleted and saving is attempted.
+- **THEN** the system rejects saving without writing a profile.
 
-#### Scenario: Stale distance save after emergency stop or disconnect is rejected
-- **WHEN** emergency stop or Bluetooth disconnect occurs after a distance run completes and saving is attempted afterward.
-- **THEN** the system rejects saving without changing calibration. Emergency Stop or Disconnected state stays active.
+### Requirement: Active-profile expected calibration floor distance readout
+The system SHALL always calculate the expected `1.0 m` calibration floor travel distance in meters from the active profile's current wheel and gear settings.
 
-### Requirement: Expected calibration floor distance readout
-The system SHALL report the expected floor travel distance in meters for a pending distance run using that run's bound wheel settings. When no distance run is pending, it SHALL calculate that distance from the active profile's current wheel settings.
-
-#### Scenario: Completed distance run reports bound expected meters
-- **WHEN** a 1-meter distance calibration run completes for the current tire size and gear ratio.
-- **THEN** the expected distance readout returns the exact baseline distance used to compute distance correction.
-
-#### Scenario: Idle session reports expected meters from active profile
-- **WHEN** no distance calibration run is pending.
-- **THEN** the expected distance readout calculates the expected `1.0 m` calibration distance from the active profile's wheel and gear settings.
+#### Scenario: Expected distance uses active profile wheel and gear settings
+- **WHEN** user interfaces read the expected calibration floor distance.
+- **THEN** the readout returns the expected `1.0 m` floor travel distance computed from the active profile's current tire diameter and gear ratio (or the default preset when disconnected).

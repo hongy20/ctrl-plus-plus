@@ -255,7 +255,8 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await speedRun;
-    expect(session.calibration.isDistanceRunCompleted()).toBe(true);
+    expect(session.getState()).toBe('READY');
+    expect(session.hub.getProfile()?.calibration.kCal).toBe(1.0);
     const updated = await session.calibration.saveDistance(1.08);
     expect(updated.calibration.kCal).toBeGreaterThan(1.05);
     expect(session.getState()).toBe('READY');
@@ -353,8 +354,10 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     expect(listRememberedHubs().some((h) => h.hubId === 'hub-e2e-reset')).toBe(false);
     expect(session.getState()).toBe('READY');
     expect(session.drive.isSteeringReady()).toBe(false);
+    await expect(session.calibration.saveDistance(1.0)).rejects.toThrow(/not found/i);
     await getOrCreateHubProfile('hub-e2e-reset', 'Recreated');
-    await expect(session.calibration.saveDistance(1.0)).rejects.toThrow(/READY/);
+    const savedRecreated = await session.calibration.saveDistance(1.0);
+    expect(savedRecreated.calibration.kCal).toBeCloseTo(1.0, 2);
   });
 
   it('records a live session trace and replays rx frames deterministically into a fresh session', async () => {
@@ -1295,11 +1298,12 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await speedRun1;
-    expect(session.calibration.isDistanceRunCompleted()).toBe(true);
+    expect(session.getState()).toBe('READY');
+    expect(session.hub.getProfile()?.calibration.kCal).toBe(1.0);
     await session.calibration.saveDistance(session.calibration.getDistanceTheoreticalMeters() * 1.12);
     expect(session.hub.getProfile()?.calibration.kCal).toBeCloseTo(1.12, 3);
 
-    // Run a second distance calibration (leaving it pending, unsaved) to verify both kCal reset and pending invalidation
+    // Run a second distance calibration: resets kCal back to 1.0 and returns immediately to READY
     const speedRun2 = session.calibration.startDistance();
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(DISTANCE_CAL_IMU_WAIT_MS);
@@ -1309,14 +1313,15 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await speedRun2;
-    expect(session.calibration.isDistanceRunCompleted()).toBe(true);
+    expect(session.getState()).toBe('READY');
+    expect(session.hub.getProfile()?.calibration.kCal).toBe(1.0);
 
-    // Changing tireDiameterMm resets kCal and invalidates pending distance run, while keeping session steering ready
+    // Changing tireDiameterMm resets kCal to 1.0 while keeping session steering ready
+    await session.calibration.saveDistance(session.calibration.getDistanceTheoreticalMeters() * 1.08);
+    expect(session.hub.getProfile()?.calibration.kCal).toBeCloseTo(1.08, 3);
     await session.hub.updateParameters('hub-e2e-scope', { tireDiameterMm: 81.6 });
     expect(session.hub.getProfile()?.calibration).toEqual({ kCal: 1.0 });
     expect(session.drive.isSteeringReady()).toBe(true);
-    expect(session.calibration.isDistanceRunCompleted()).toBe(false);
-    await expect(session.calibration.saveDistance(1.0)).rejects.toThrow(/READY/);
     await expect(session.drive.setSteering(0.5)).resolves.toBeUndefined();
 
     // Changing tireDiameterMm during an in-flight steering calibration aborts the stale run
@@ -1780,7 +1785,8 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await distPromise;
 
-    expect(session.calibration.isDistanceRunCompleted()).toBe(true);
+    expect(session.getState()).toBe('READY');
+    expect(session.hub.getProfile()?.calibration.kCal).toBe(1.0);
     const saved = await session.calibration.saveDistance(1.05);
     expect(saved.calibration.kCal).toBeCloseTo(1.05, 2);
     expect(session.getState()).toBe('READY');
@@ -2145,5 +2151,107 @@ describe('End-to-End Session & Driver Lifecycle Integration (src/__integration__
       await step(7000);
       expect(adapter.sentPackets.slice(after).filter((p) => p[2] === 0x81)).toEqual([]);
     }
+  });
+
+  it('Issue #60: makes 1m distance calibration non-blocking (resets kCal=1.0, returns to Ready) and allows saving kCal anytime outside Calibrating', async () => {
+    const adapter = new MockHubAdapter('hub-e2e-issue-60', 'Buggy');
+    const session = new VehicleSession(adapter);
+    await connectWithBattery(session, adapter, 88);
+
+    // 1) Save distance correction in READY before any steering or 1m calibration (zero BLE writes)
+    expect(session.getCapabilities().canSaveDistanceCalibration).toBe(true);
+    adapter.clearSentPackets();
+    const expectedM = session.calibration.getDistanceTheoreticalMeters();
+    const savedReady = await session.calibration.saveDistance(expectedM * 1.12);
+    expect(savedReady.calibration.kCal).toBeCloseTo(1.12, 3);
+    expect(session.getState()).toBe('READY');
+    expect(adapter.sentPackets.length).toBe(0);
+
+    // 2) Save distance correction in DRIVING and EMERGENCY_STOP (zero BLE writes, state unchanged)
+    await session.drive.setSpeed(0.4);
+    expect(session.getState()).toBe('DRIVING');
+    adapter.clearSentPackets();
+    const savedDriving = await session.calibration.saveDistance(expectedM * 1.07);
+    expect(savedDriving.calibration.kCal).toBeCloseTo(1.07, 3);
+    expect(session.getState()).toBe('DRIVING');
+    expect(adapter.sentPackets.length).toBe(0);
+
+    await session.drive.emergencyStop();
+    expect(session.getState()).toBe('EMERGENCY_STOP');
+    adapter.clearSentPackets();
+    const savedEstop = await session.calibration.saveDistance(expectedM * 1.12);
+    expect(savedEstop.calibration.kCal).toBeCloseTo(1.12, 3);
+    expect(session.getState()).toBe('EMERGENCY_STOP');
+    expect(adapter.sentPackets.length).toBe(0);
+    await session.drive.resetEmergencyStop();
+
+    // 3) Reject saving while CALIBRATING (steering cal active)
+    const steerCal = session.calibration.runSteering();
+    await flushMicrotasks();
+    expect(session.getState()).toBe('CALIBRATING');
+    expect(session.getCapabilities().canSaveDistanceCalibration).toBe(false);
+    await expect(session.calibration.saveDistance(expectedM * 1.02)).rejects.toThrow(/CALIBRATING/);
+    expect(session.hub.getProfile()?.calibration.kCal).toBeCloseTo(1.12, 3);
+    adapter.emitMessage(encodePosPacket(0x00, -100));
+    adapter.emitMessage(encodePosPacket(0x01, -90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, -100));
+    adapter.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await steerCal;
+
+    // 4) Stalled 1m drive preserves prior kCal (1.12) and returns to READY
+    const stallRun = session.calibration.startDistance();
+    const stallAssert = expect(stallRun).rejects.toThrow(/stall/i);
+    await flushMicrotasks();
+    expect(session.getCapabilities().canSaveDistanceCalibration).toBe(false);
+    await expect(session.calibration.saveDistance(expectedM * 1.01)).rejects.toThrow(/CALIBRATING/);
+    await vi.advanceTimersByTimeAsync(DISTANCE_CAL_IMU_WAIT_MS);
+    await flushMicrotasks();
+    const stallStartDeg = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.emitMessage(encodePosPacket(0x00, stallStartDeg));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS + 50);
+    await stallAssert;
+    expect(session.getState()).toBe('READY');
+    expect(session.hub.getProfile()?.calibration.kCal).toBeCloseTo(1.12, 3);
+
+    // 5) Completed 1m drive resets kCal to 1.0, returns straight to READY, arms parked steering release, and allows immediate driving
+    const targetDeg = computeDistanceCalTargetDeg(75.1, 28 / 36);
+    const completeRun = session.calibration.startDistance();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(DISTANCE_CAL_IMU_WAIT_MS);
+    await flushMicrotasks();
+    const startDeg = session.drive.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.clearSentPackets();
+    adapter.emitMessage(encodePosPacket(0x00, startDeg - targetDeg));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await completeRun;
+    expect(session.getState()).toBe('READY');
+    expect(session.hub.getProfile()?.calibration.kCal).toBe(1.0);
+    expect(session.getCapabilities().canSaveDistanceCalibration).toBe(true);
+    // Parked steering release fires after settle window (silent passive brake power 127 on steer port 0x01)
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS + 50);
+    expect(
+      adapter.sentPackets.some(
+        (p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x51 && p[7] === 127,
+      ),
+    ).toBe(true);
+    await expect(session.drive.setSpeed(0.5)).resolves.toBeUndefined();
+    expect(session.getState()).toBe('DRIVING');
   });
 });

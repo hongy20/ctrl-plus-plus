@@ -120,6 +120,14 @@ export function BenchApp({ session }: BenchAppProps) {
   const logEnabled = session.debugLog.isEnabled();
   const logEntries = session.debugLog.getEntries();
 
+  useEffect(() => {
+    setMeasuredMeters(
+      profile
+        ? Number((profile.calibration.kCal * theoreticalMeters).toFixed(2))
+        : DISTANCE_CAL_TARGET_METERS,
+    );
+  }, [profile?.hubId, profile?.calibration.kCal, theoreticalMeters]);
+
   const handleSelectBatteryType = (batteryType: BatteryType) => {
     if (!profile) {
       setPreviewBatteryType(batteryType);
@@ -333,10 +341,9 @@ export function BenchApp({ session }: BenchAppProps) {
           <button
             type="button"
             disabled={!caps.canStartDistanceCalibration}
-            onClick={() => {
-              setMeasuredMeters(DISTANCE_CAL_TARGET_METERS);
-              void runAction('Start Distance Cal', () => session.calibration.startDistance());
-            }}
+            onClick={() =>
+              void runAction('Start Distance Cal', () => session.calibration.startDistance())
+            }
             className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-medium disabled:opacity-40"
           >
             Start 1m Distance Cal

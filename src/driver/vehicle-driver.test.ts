@@ -441,7 +441,9 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await driver.setSpeed(0);
     expect(driver.getState()).toBe('READY');
 
-    // Re-calibrate steering, complete distance run, then resetHubCalibration returns CALIBRATING -> READY and rejects save
+    // Re-calibrate steering, verify 1m drive resets non-default kCal to 1.0 and returns straight to READY
+    await driver.saveDistanceCalibration(1.12);
+    expect(driver.getHubProfile()?.calibration.kCal).toBeGreaterThan(1.1);
     await completeSteeringHoming(driver, adapter);
     const run2 = driver.startDistanceCalibration();
     await flushMicrotasks();
@@ -452,42 +454,49 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await run2;
+    expect(driver.getState()).toBe('READY');
+    expect(driver.getHubProfile()?.calibration.kCal).toBe(1.0);
+
+    // resetHubCalibration resets steering and keeps kCal = 1.0; saveDistanceCalibration still works in READY
     await resetHubCalibration('hub-cal');
     expect(driver.getState()).toBe('READY');
-    await expect(driver.saveDistanceCalibration(1.0)).rejects.toThrow(/READY/);
+    expect(driver.getHubProfile()?.calibration.kCal).toBe(1.0);
+    await expect(driver.saveDistanceCalibration(1.0)).resolves.toBeDefined();
 
-    // Re-calibrate steering, complete run, then forgetHub + recreate rejects stale save
-    await completeSteeringHoming(driver, adapter);
-    const run3 = driver.startDistanceCalibration();
-    await flushMicrotasks();
-    await vi.advanceTimersByTimeAsync(DISTANCE_CAL_IMU_WAIT_MS);
-    await flushMicrotasks();
-    const start3 = driver.getDriveTelemetry()?.angleDeg ?? 0;
-    adapter.emitMessage(encodePosPacket(0x00, start3 - targetDeg));
-    await flushMicrotasks();
-    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
-    await run3;
+    // forgetHub removes profile and rejects saveDistanceCalibration with hub-not-found error
     await forgetHub('hub-cal');
-    await getOrCreateHubProfile('hub-cal', 'Recreated');
     expect(driver.getState()).toBe('READY');
-    await expect(driver.saveDistanceCalibration(1.0)).rejects.toThrow(/READY/);
+    await expect(driver.saveDistanceCalibration(1.0)).rejects.toThrow(/not found/i);
+    await getOrCreateHubProfile('hub-cal', 'Recreated');
+    await driver.refreshHubProfile();
 
-    // Re-calibrate steering, complete valid distance calibration save
-    await completeSteeringHoming(driver, adapter);
-    const run4 = driver.startDistanceCalibration();
-    await flushMicrotasks();
-    await vi.advanceTimersByTimeAsync(DISTANCE_CAL_IMU_WAIT_MS);
-    await flushMicrotasks();
-    const start4 = driver.getDriveTelemetry()?.angleDeg ?? 0;
-    adapter.emitMessage(encodePosPacket(0x00, start4 - targetDeg));
-    await flushMicrotasks();
-    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
-    await run4;
+    // Saving distance calibration works anytime in READY, DRIVING, and EMERGENCY_STOP with zero BLE writes
+    adapter.clearSentPackets();
     const saved = await driver.saveDistanceCalibration(1.08);
     expect(saved.calibration.kCal).toBeGreaterThan(1.05);
     expect(driver.getState()).toBe('READY');
+    expect(adapter.sentPackets.length).toBe(0);
 
-    // Diameter change updates profile and resets kCal to 1.0 while keeping completed session steering ready
+    await driver.setSpeed(0.5);
+    expect(driver.getState()).toBe('DRIVING');
+    adapter.clearSentPackets();
+    const savedDriving = await driver.saveDistanceCalibration(1.05);
+    expect(savedDriving.calibration.kCal).toBeGreaterThan(1.03);
+    expect(driver.getState()).toBe('DRIVING');
+    expect(adapter.sentPackets.length).toBe(0);
+
+    await driver.emergencyStop();
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+    adapter.clearSentPackets();
+    const savedEstop = await driver.saveDistanceCalibration(1.02);
+    expect(savedEstop.calibration.kCal).toBeGreaterThan(1.0);
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+    expect(adapter.sentPackets.length).toBe(0);
+    await driver.resetEmergencyStop();
+
+    // Re-calibrate steering and verify diameter change updates profile and resets kCal to 1.0 while keeping steering ready
+    await completeSteeringHoming(driver, adapter);
+    await driver.saveDistanceCalibration(1.08);
     await updateHubParameters('hub-cal', { tireDiameterMm: 80 });
     await driver.refreshHubProfile();
     expect(driver.getHubProfile()?.calibration.kCal).toBe(1.0);

@@ -25,21 +25,28 @@ export const ALLOWED_ACTIONS: Record<DriverState, ReadonlySet<DriverAction>> = {
     'setHubLed',
     'runSteeringCalibration',
     'startDistanceCalibration',
+    'saveDistanceCalibration',
     'setSpeed',
     'setSteering',
     'brake',
     'emergencyStop',
   ]),
-  CALIBRATING: new Set<DriverAction>(['disconnect', 'saveDistanceCalibration', 'emergencyStop']),
+  CALIBRATING: new Set<DriverAction>(['disconnect', 'emergencyStop']),
   DRIVING: new Set<DriverAction>([
     'disconnect',
     'setHubLed',
+    'saveDistanceCalibration',
     'setSpeed',
     'setSteering',
     'brake',
     'emergencyStop',
   ]),
-  EMERGENCY_STOP: new Set<DriverAction>(['disconnect', 'emergencyStop', 'resetEmergencyStop']),
+  EMERGENCY_STOP: new Set<DriverAction>([
+    'disconnect',
+    'saveDistanceCalibration',
+    'emergencyStop',
+    'resetEmergencyStop',
+  ]),
 };
 
 /** Exhaustive allowed state transitions keyed by DRIVER_STATES. */

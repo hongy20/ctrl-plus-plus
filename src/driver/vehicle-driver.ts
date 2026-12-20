@@ -50,6 +50,7 @@ import {
   type VehicleProfile,
 } from '../core/contracts.ts';
 import {
+  commitHubCalibration,
   getHubCalibrationEpoch,
   getOrCreateHubProfile,
   listRememberedHubs,
@@ -68,15 +69,15 @@ import {
 } from '../lwp/codec.ts';
 import { BrakeController } from './braking.ts';
 import {
-  DistanceCalibrationSession,
   moveSteerAndWait,
+  runDistanceCalibrationDrive,
   runSteeringCalibrationFlow,
   runStraightTrackingTrimFlow,
 } from './calibration.ts';
 import { DriveStallMonitor } from './drive-stall.ts';
 import { HeadingHoldController } from './heading-hold.ts';
 import { UTurnController } from './maneuvers.ts';
-import { assertActionAllowed, type DriverAction } from './state-machine.ts';
+import { assertActionAllowed, canPerformAction, type DriverAction } from './state-machine.ts';
 import { SteeringReleaseController } from './steering-release.ts';
 import {
   TelemetryStore,
@@ -104,7 +105,6 @@ export class VehicleDriver {
   private readonly poller = new HeartbeatPoller();
   private readonly abortRegistry = new AbortRegistry();
   private readonly brakeController = new BrakeController();
-  private readonly distanceCal = new DistanceCalibrationSession();
   private readonly driveStall = new DriveStallMonitor();
   private readonly headingHold = new HeadingHoldController();
   private readonly steerRelease = new SteeringReleaseController();
@@ -141,6 +141,7 @@ export class VehicleDriver {
   private lastImuPollAt = 0;
   private distanceCalDrivePhase = false;
   private distanceCalTrimFallbackWarning: string | null = null;
+  private distanceCalAbortReason: string | null = null;
   private unexpectedDisconnect = false;
   private lowBatteryCutoff = false;
   /** EMA-smoothed pack voltage sampled only while no motor is running; null until the first idle sample. */
@@ -199,12 +200,7 @@ export class VehicleDriver {
       }
     } else if (this.state === 'DRIVING' && this.commandedSpeedMps !== 0) {
       this.maybeEngageDrivingHeadingHold(Date.now());
-    } else if (
-      this.state === 'CALIBRATING' &&
-      this.distanceCalDrivePhase &&
-      this.distanceCal.hasPending() &&
-      !this.distanceCal.isCompleted()
-    ) {
+    } else if (this.state === 'CALIBRATING' && this.distanceCalDrivePhase) {
       this.engageDistanceCalHeadingHold(Date.now());
     }
     this.notify();
@@ -375,15 +371,7 @@ export class VehicleDriver {
     return this.blocked;
   }
 
-  isDistanceCalibrationCompleted(): boolean {
-    return this.distanceCal.isCompleted();
-  }
-
   getDistanceCalibrationTheoreticalMeters(): number {
-    const bound = this.distanceCal.getBoundTheoreticalMeters();
-    if (bound !== null) {
-      return bound;
-    }
     const tireDiameterMm =
       this.hubProfile?.tireDiameterMm ?? this.vehicleProfile.stockTireDiameterMm;
     const targetDeg = computeDistanceCalTargetDeg(
@@ -639,7 +627,6 @@ export class VehicleDriver {
       this.cancelSteerSettleRelease();
       this.rejectBatteryWaiter(error instanceof Error ? error : new Error(String(error)));
       this.detachAllListeners();
-      this.distanceCal.abort('Disconnected during handshake.');
       this.driveStall.reset();
       this.telemetry.reset();
       this.restVoltageMv = null;
@@ -678,7 +665,7 @@ export class VehicleDriver {
     this.distanceCalDrivePhase = false;
     this.distanceCalTrimFallbackWarning = null;
     this.brakeController.cancel();
-    this.distanceCal.abort('Disconnected.');
+    this.distanceCalAbortReason = 'Disconnected.';
     this.disengageHeadingHold('disconnect', false);
     this.disableImuNotifications(false);
     this.abortRegistry.abortAll();
@@ -1068,7 +1055,7 @@ export class VehicleDriver {
         }
         settled = true;
         cleanup();
-        reject(new Error('Distance calibration aborted.'));
+        reject(new Error(this.distanceCalAbortReason ?? 'Distance calibration aborted.'));
       };
 
       unsubImu = this.subscribeImu(() => {
@@ -1114,6 +1101,7 @@ export class VehicleDriver {
     const expectedEpoch = getHubCalibrationEpoch(activeHub.hubId);
     const runId = ++this.activeCalibrationRunId;
     this.distanceCalTrimFallbackWarning = null;
+    this.distanceCalAbortReason = null;
     this.steerCommandEpoch += 1;
     this.cancelSteerSettleRelease();
     this.headingHoldDivergedLatch = false;
@@ -1242,7 +1230,7 @@ export class VehicleDriver {
       this.engageDistanceCalHeadingHold(Date.now());
 
       try {
-        await this.distanceCal.start({
+        await runDistanceCalibrationDrive({
           hubId: activeHub.hubId,
           drivePort: this.vehicleProfile.drivePort,
           drivePolarity: this.vehicleProfile.drivePolarity,
@@ -1252,6 +1240,13 @@ export class VehicleDriver {
           getPortTelemetry: (portId) => this.telemetry.getPortTelemetry(portId),
           subscribeTelemetry: (listener) => this.subscribeTelemetry(listener),
           registerAbort: (cleanup) => this.abortRegistry.register(cleanup),
+          isAborted: () =>
+            this.activeCalibrationRunId !== runId ||
+            this.disconnecting ||
+            this.lowBatteryCutoff ||
+            this.state !== 'CALIBRATING'
+              ? new Error(this.distanceCalAbortReason ?? 'Distance calibration aborted.')
+              : null,
         });
       } catch (err) {
         this.distanceCalDrivePhase = false;
@@ -1264,8 +1259,28 @@ export class VehicleDriver {
       if (this.activeCalibrationRunId === runId) {
         this.stopWatchdog();
       }
+      await commitHubCalibration(
+        activeHub.hubId,
+        expectedEpoch,
+        { kCal: 1.0 },
+        (profile) => {
+          this.hubProfile = profile;
+        },
+        () => checkActiveRun(),
+      );
+      if (
+        this.activeCalibrationRunId === runId &&
+        !this.disconnecting &&
+        this.state === 'CALIBRATING'
+      ) {
+        this.transitionState('READY');
+      }
       this.steerCommandEpoch += 1;
+      const wasHeadingHoldEngaged = this.headingHold.isEngaged();
       this.disengageHeadingHold('stopped', true);
+      if (!wasHeadingHoldEngaged) {
+        this.armSteerSettleRelease(this.steerReleaseEpoch);
+      }
       this.disableImuNotifications();
       if (this.activeCalibrationRunId === runId) {
         this.notify();
@@ -1293,41 +1308,44 @@ export class VehicleDriver {
     if (this.disconnecting) {
       throw new Error('Cannot save distance calibration while disconnecting.');
     }
-    if (this.lowBatteryCutoff) {
-      throw new Error('Cannot save distance calibration during low-battery cutoff.');
-    }
     assertActionAllowed(this.state, 'saveDistanceCalibration');
     if (!this.adapter.isConnected() || !this.hubProfile) {
       throw new Error('Cannot save distance calibration: hub is not connected.');
     }
+    if (
+      typeof measuredMeters !== 'number' ||
+      !Number.isFinite(measuredMeters) ||
+      measuredMeters <= 0
+    ) {
+      throw new Error('Measured distance must be a finite number greater than 0.');
+    }
 
-    const runId = this.activeCalibrationRunId;
-    const updated = await this.distanceCal.save(
-      measuredMeters,
-      this.hubProfile.tireDiameterMm,
+    const activeHub = this.hubProfile;
+    const expectedEpoch = getHubCalibrationEpoch(activeHub.hubId);
+    const expectedMeters = this.getDistanceCalibrationTheoreticalMeters();
+    const kCal = measuredMeters / expectedMeters;
+
+    const updated = await commitHubCalibration(
+      activeHub.hubId,
+      expectedEpoch,
+      { kCal },
       (profile) => {
         this.hubProfile = profile;
       },
       () => {
         if (
-          this.activeCalibrationRunId !== runId ||
           this.disconnecting ||
-          this.lowBatteryCutoff ||
-          this.state !== 'CALIBRATING' ||
-          !this.adapter.isConnected()
+          !this.adapter.isConnected() ||
+          this.hubProfile?.hubId !== activeHub.hubId ||
+          !canPerformAction(this.state, 'saveDistanceCalibration')
         ) {
-          throw new Error('Distance calibration invalidated before save completed.');
+          throw new Error('Distance calibration save invalidated.');
         }
       },
     );
 
     this.distanceCalTrimFallbackWarning = null;
-    if (!this.disconnecting && this.adapter.isConnected() && this.state === 'CALIBRATING') {
-      this.transitionState('READY');
-      this.notify();
-    } else {
-      this.notify();
-    }
+    this.notify();
     return updated;
   }
 
@@ -1343,7 +1361,7 @@ export class VehicleDriver {
     this.headingHoldDivergedLatch = false;
     this.distanceCalDrivePhase = false;
     this.brakeController.cancel();
-    this.distanceCal.abort('Emergency stop.');
+    this.distanceCalAbortReason = 'Distance calibration aborted by emergency stop.';
     this.driveStall.reset();
     this.disengageHeadingHold(reason, false);
     const prevImuPort = this.disableImuNotifications(false);
@@ -2130,7 +2148,7 @@ export class VehicleDriver {
       }
       this.disengageHeadingHold('epoch', false);
       this.disableImuNotifications();
-      this.distanceCal.abort('Calibration invalidated by profile reset or change.');
+      this.distanceCalAbortReason = 'Calibration invalidated by profile reset or change.';
       this.abortRegistry.abortAll();
 
       const found = listRememberedHubs().find((h) => h.hubId === hubId);
@@ -2347,7 +2365,7 @@ export class VehicleDriver {
     this.distanceCalDrivePhase = false;
     this.distanceCalTrimFallbackWarning = null;
     this.brakeController.cancel();
-    this.distanceCal.abort('BLE disconnected.');
+    this.distanceCalAbortReason = 'BLE disconnected.';
     this.driveStall.reset();
     this.disengageHeadingHold('disconnect', false);
     this.abortRegistry.abortAll();
