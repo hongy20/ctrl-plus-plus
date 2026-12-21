@@ -15,7 +15,7 @@
 ## 3. Verification
 
 - [x] 3.1 Run `openspec validate --all --strict && npm run lint && npm test && npm run build` and confirm zero validation, lint, type, or test errors.
-- [ ] 3.2 Run a physical LEGO Technic `42124` bench check: confirm steering calibration holds the right stop while reversing back to its starting spot before centering, and confirm `0%`-steer reverse driving tracks straight without prolonged steering stalls or sawtooth oscillation.
+- [x] 3.2 Run a physical LEGO Technic `42124` bench check: confirm steering calibration holds the right stop while reversing back to its starting spot before centering, and confirm `0%`-steer reverse driving tracks straight without prolonged steering stalls or sawtooth oscillation.
 
 ## Workflow follow-up
 

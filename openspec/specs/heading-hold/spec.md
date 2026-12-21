@@ -22,7 +22,7 @@ The system SHALL remember the user's steering intention across operations. Sessi
 - **THEN** the remembered non-center steering intention stays active and heading hold remains disengaged until the user commands steering back inside center.
 
 ### Requirement: Direction-aware steering correction
-While heading hold is active, the system SHALL track heading error from the locked reference. It SHALL apply smooth proportional, derivative yaw-rate damping, and steady-bias steering corrections for forward or reverse motion within the `50%` limit through calibrated steering. It SHALL pause steady-bias growth while saturated in the error direction.
+While active, heading hold SHALL track heading error from the locked reference and measure yaw rate across actual heading changes. It SHALL apply proportional, derivative damping, and steady-bias steering within the `50%` limit for forward or reverse motion. It SHALL keep damping active across `±1°` until yaw rate falls below `3°/s`, and pause steady-bias growth when saturated in the error direction.
 
 #### Scenario: Counter-clockwise drift going forward steers right
 - **WHEN** heading hold is active driving forward and the vehicle drifts `10°` counter-clockwise from its reference.
@@ -37,8 +37,16 @@ While heading hold is active, the system SHALL track heading error from the lock
 - **THEN** steady-bias compensation builds gradually up to the `50%` cap until heading error returns inside `±1°`.
 
 #### Scenario: Derivative yaw-rate damping prevents overshoot across reference
-- **WHEN** heading hold is active in forward or reverse motion and heading swings rapidly back toward the locked reference.
-- **THEN** derivative yaw-rate damping reduces the steering command before the vehicle crosses the reference, limiting left-right oscillation.
+- **WHEN** heading hold is active in forward or reverse motion and heading swings rapidly from outside `±1°` back into or across the `±1°` band at `3°/s` or faster.
+- **THEN** derivative yaw-rate damping stays active across the band and reduces the steering command before the vehicle crosses the reference, limiting left-right oscillation.
+
+#### Scenario: Unchanged-heading orientation updates do not sawtooth yaw-rate damping
+- **WHEN** heading hold is active during motion and extra orientation updates arrive with no change in heading while yaw continues at a steady rate.
+- **THEN** the measured yaw rate stays smooth instead of dropping toward zero on each unchanged frame and kicking steering back and forth.
+
+#### Scenario: Settled on-course chatter inside deadband applies no yaw-rate damping
+- **WHEN** heading hold is active and heading stays inside `±1°` with yaw rate settled below `3°/s`.
+- **THEN** yaw-rate damping stays off and small on-course chatter sends no unnecessary correction.
 
 ### Requirement: Heading hold correction limits
 Heading errors within `±1°` SHALL count as on-course without proportional steering correction. Steady-bias accumulation SHALL advance only while measured vehicle speed exceeds standstill (`>= 0.05 m/s`) and stay within the `50%` correction limit.
@@ -52,11 +60,19 @@ Heading errors within `±1°` SHALL count as on-course without proportional stee
 - **THEN** steady-bias accumulation pauses so steering does not wind up before the vehicle moves.
 
 ### Requirement: Heading hold write rate limiting
-Steering commands for heading hold SHALL send only when the new steering angle differs by at least `2°` from the previous target. The system SHALL send at most `10` updates per second to prevent link congestion.
+Steering commands for heading hold SHALL send only when the new steering angle differs by at least `2°` from the previous target. The system SHALL send at most `10` updates per second to prevent link congestion. While measured steering lags more than `4°` behind the previous target, the system SHALL skip same-direction pull-back updates smaller than `6°`, and SHALL still send pull-backs of `6°` or more, stronger corrections away from the wheels, or reversals across the current wheel angle.
 
 #### Scenario: Small changes do not flood the link
 - **WHEN** the computed adjustment changes by under `2°` or arrives before the `10 Hz` interval elapses.
 - **THEN** the system sends no redundant steering command to the hub.
+
+#### Scenario: Minor pull-back does not interrupt a lagging steering move
+- **WHEN** measured steering lags more than `4°` behind the previous target and heading hold computes a same-direction pull-back smaller than `6°`.
+- **THEN** the system skips sending the update so the steering motor keeps pushing toward the previous target.
+
+#### Scenario: Stronger corrections, large pull-backs, and direction reversals still send
+- **WHEN** measured steering lags more than `4°` behind the previous target and heading hold computes a stronger correction further from the wheels, a same-direction pull-back of `6°` or more, or a reversal across the current wheel angle.
+- **THEN** the system sends the new steering target on the next allowed interval.
 
 ### Requirement: Heading hold disengagement triggers
 Heading hold SHALL disengage immediately without trailing steering writes whenever the user steers outside center, speed reaches zero, braking finishes, or 1-meter distance calibration finishes or aborts. It SHALL also disengage when heading stalls (`> 300 ms`), heading diverges while correction saturates, heading hold disables, or emergency stop, low battery, drive stall, disconnect, steering calibration, or reset occurs.
