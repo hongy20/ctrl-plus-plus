@@ -7,11 +7,11 @@ Defines mechanical steering homing, straight-roll center trim, two-step 1-meter 
 ## Requirements
 
 ### Requirement: Session steering auto-homing calibration
-When steering calibration starts in Ready, the system SHALL mark steering unready. For each side, it SHALL drive slowly forward while sweeping steering gently to the stop, brake, and reverse back toward start. During the second return, it SHALL center steering with driving hold power if stops span at least `20°`. It SHALL release drive, apply limits and center, remember straight intention, and return to Ready.
+When steering calibration starts in Ready, the system SHALL mark steering unready. For each side, it SHALL drive slowly forward while sweeping steering gently to the stop, brake, hold that stop with driving hold power, and reverse back toward start. After the second return stops, if stops span at least `20°`, it SHALL center steering to the midpoint with driving hold power. It SHALL release drive, apply limits and center, remember straight intention, and return to Ready.
 
 #### Scenario: Successful steering calibration computes center and applies session limits
 - **WHEN** steering calibration runs in Ready with clear floor space.
-- **THEN** for each side, the vehicle rolls forward slowly while seeking the stop, brakes, and reverses the measured travel back toward start. During the second return pass, steering centers to the midpoint with driving hold power. The drive motor releases, session limits and center apply, steering intention starts as straight, and state returns to Ready.
+- **THEN** for each side, the vehicle rolls forward slowly while seeking the stop, brakes, holds that detected stop with driving hold power, and reverses the measured travel back toward start. After the second return stops, steering centers to the midpoint with driving hold power. The drive motor releases, session limits and center apply, steering intention starts as straight, and state returns to Ready.
 
 #### Scenario: Steering calibration detects stall despite ±1° mechanical stop chatter
 - **WHEN** the steering motor reaches a mechanical stop while rolling forward and chatters back and forth by `±1°`.
@@ -123,11 +123,15 @@ Starting 1-meter calibration SHALL require Ready and calibrated steering. The sy
 - **THEN** the system sends no heading-hold steering adjustments and holds the confirmed center directly across the 1-meter drive.
 
 ### Requirement: Calibration steering moves use driving hold power
-After gentle pushes find left and right stops during rolling steering homing, every calibration centering move SHALL use normal driving hold stiffness. This applies to midpoint centering during the second return pass, pre-drive straight-tracking trim moves, and 1-meter distance centering so floor friction holds center consistently.
+After gentle pushes find left and right stops during rolling steering homing, every calibration hold and centering move SHALL use normal driving hold stiffness. This applies to holding each detected stop during its reverse return pass, midpoint centering after the second return stops, pre-drive straight-tracking trim moves, and 1-meter distance centering so floor friction holds angle consistently.
 
 #### Scenario: Rolling homing centers to midpoint with driving hold power
-- **WHEN** rolling homing finds valid left and right stops and centers steering during the second return pass.
+- **WHEN** rolling homing finds valid left and right stops and centers steering after the second return pass stops.
 - **THEN** steering moves to the midpoint using the same hold stiffness used during normal driving.
+
+#### Scenario: Rolling homing holds each stop during its reverse return with driving hold power
+- **WHEN** rolling homing detects the left or right stop and reverses back toward start.
+- **THEN** steering holds that detected stop during the reverse return pass using the same hold stiffness used during normal driving.
 
 #### Scenario: Homing stop-seeking pushes stay gentle
 - **WHEN** rolling steering calibration sweeps toward the left and right mechanical stops while rolling forward.

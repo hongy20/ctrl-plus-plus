@@ -765,19 +765,10 @@ export async function runSteeringCalibrationFlow(
     const midpoint = Math.round((leftLimit + rightLimit) / 2);
     const centerPos = Object.is(midpoint, -0) ? 0 : midpoint;
 
-    await waitDriveStopped(driveStopCtx);
-    if (abortReason) {
-      throw abortReason;
-    }
-
-    const stop2DriveAngle = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg;
-    const forwardDeg2 =
-      stop2DriveAngle !== undefined ? Math.abs(stop2DriveAngle - pass2.startDriveDeg) : 0;
-
     await ctx.send(
       encodeGoToAbsolutePosition(
         ctx.steerPort,
-        centerPos,
+        pass2.stopAngleDeg,
         STEER_CAL_SPEED,
         STEER_MAX_POWER,
         STEER_END_STATE,
@@ -787,6 +778,15 @@ export async function runSteeringCalibrationFlow(
     if (abortReason) {
       throw abortReason;
     }
+
+    await waitDriveStopped(driveStopCtx);
+    if (abortReason) {
+      throw abortReason;
+    }
+
+    const stop2DriveAngle = ctx.getPortTelemetry(ctx.drivePort)?.angleDeg;
+    const forwardDeg2 =
+      stop2DriveAngle !== undefined ? Math.abs(stop2DriveAngle - pass2.startDriveDeg) : 0;
 
     if (forwardDeg2 >= 1) {
       await reverseReturn(forwardDeg2);

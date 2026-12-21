@@ -8,6 +8,7 @@ import {
   HEADING_HOLD_MAX_CORRECTION_NORM,
   HEADING_HOLD_MIN_SPEED_MPS,
   HEADING_HOLD_SETTLE_MS,
+  HEADING_HOLD_SETTLED_RATE_DEG_S,
 } from '../core/constants.ts';
 import type { HeadingHoldStatus } from '../core/contracts.ts';
 
@@ -18,6 +19,7 @@ export type HeadingHoldUpdateResult =
 
 const DIVERGE_ERROR_THRESHOLD_DEG =
   (3 * HEADING_HOLD_MAX_CORRECTION_NORM) / HEADING_HOLD_KP;
+const MAX_SINGLE_STEP_WINDOW_SEC = 0.5;
 
 function clampCorrection(norm: number): number {
   const clamped = Math.max(
@@ -27,7 +29,7 @@ function clampCorrection(norm: number): number {
   return Object.is(clamped, -0) ? 0 : clamped;
 }
 
-/** Pure side-effect-free PI heading-hold controller closed on continuous Hub IMU yaw. */
+/** Pure side-effect-free PID heading-hold controller closed on continuous Hub IMU yaw. */
 export class HeadingHoldController {
   private engaged = false;
   private directionSign: 1 | -1 = 1;
@@ -36,6 +38,9 @@ export class HeadingHoldController {
   private integralDegSec = 0;
   private lastUpdateMs: number | null = null;
   private lastErrorDeg = 0;
+  private lastChangedErrorDeg = 0;
+  private lastHeadingChangeMs = 0;
+  private outsideDeadband = false;
   private filteredErrorRateDegSec = 0;
   private lastCorrectionNorm = 0;
 
@@ -45,6 +50,9 @@ export class HeadingHoldController {
     this.engagedAtMs = now;
     this.integralDegSec = 0;
     this.lastErrorDeg = 0;
+    this.lastChangedErrorDeg = 0;
+    this.lastHeadingChangeMs = now;
+    this.outsideDeadband = false;
     this.filteredErrorRateDegSec = 0;
     this.lastCorrectionNorm = 0;
 
@@ -84,6 +92,9 @@ export class HeadingHoldController {
       this.referenceHeadingDeg = Object.is(headingDeg, -0) ? 0 : headingDeg;
       this.lastUpdateMs = now;
       this.lastErrorDeg = 0;
+      this.lastChangedErrorDeg = 0;
+      this.lastHeadingChangeMs = now;
+      this.outsideDeadband = false;
       this.filteredErrorRateDegSec = 0;
       this.lastCorrectionNorm = 0;
       return { correctionNorm: 0, lockedNow: true };
@@ -92,22 +103,54 @@ export class HeadingHoldController {
     const dtSec = this.lastUpdateMs !== null ? Math.max(0, (now - this.lastUpdateMs) / 1000) : 0;
     this.lastUpdateMs = now;
 
-    const prevErrorDeg = this.lastErrorDeg;
     const rawError = this.referenceHeadingDeg - headingDeg;
     const errorDeg = Object.is(rawError, -0) ? 0 : rawError;
     const absError = Math.abs(errorDeg);
 
-    if (dtSec > 0) {
-      const rawRate = (errorDeg - prevErrorDeg) / dtSec;
-      const alpha = dtSec / (HEADING_HOLD_DERIVATIVE_TAU_SEC + dtSec);
-      this.filteredErrorRateDegSec += alpha * (rawRate - this.filteredErrorRateDegSec);
+    if (absError > HEADING_HOLD_DEADBAND_DEG) {
+      this.outsideDeadband = true;
+    }
+
+    if (errorDeg !== this.lastChangedErrorDeg) {
+      const deltaErr = errorDeg - this.lastChangedErrorDeg;
+      const sinceChangeSec = Math.max(0, (now - this.lastHeadingChangeMs) / 1000);
+      const effectiveDtSec =
+        Math.abs(deltaErr) > 1 && dtSec > 0
+          ? dtSec
+          : Math.min(sinceChangeSec, Math.max(dtSec, MAX_SINGLE_STEP_WINDOW_SEC));
+      if (effectiveDtSec > 0 && (absError > HEADING_HOLD_DEADBAND_DEG || this.outsideDeadband)) {
+        const instRate = deltaErr / effectiveDtSec;
+        const alpha = effectiveDtSec / (HEADING_HOLD_DERIVATIVE_TAU_SEC + effectiveDtSec);
+        this.filteredErrorRateDegSec += alpha * (instRate - this.filteredErrorRateDegSec);
+      }
+      this.lastChangedErrorDeg = errorDeg;
+      this.lastHeadingChangeMs = now;
+    } else if (dtSec > 0) {
+      const quietSec = Math.max(0, (now - this.lastHeadingChangeMs) / 1000);
+      if (!this.outsideDeadband && absError <= HEADING_HOLD_DEADBAND_DEG) {
+        const alpha = dtSec / (HEADING_HOLD_DERIVATIVE_TAU_SEC + dtSec);
+        this.filteredErrorRateDegSec += alpha * (0 - this.filteredErrorRateDegSec);
+      } else if (quietSec > 0) {
+        const bound = 1 / quietSec;
+        if (Math.abs(this.filteredErrorRateDegSec) > bound) {
+          const clampedTarget = Math.sign(this.filteredErrorRateDegSec) * bound;
+          const alpha = dtSec / (HEADING_HOLD_DERIVATIVE_TAU_SEC + dtSec);
+          this.filteredErrorRateDegSec += alpha * (clampedTarget - this.filteredErrorRateDegSec);
+        }
+      }
+    }
+
+    if (
+      absError <= HEADING_HOLD_DEADBAND_DEG &&
+      Math.abs(this.filteredErrorRateDegSec) < HEADING_HOLD_SETTLED_RATE_DEG_S
+    ) {
+      this.outsideDeadband = false;
     }
 
     const pTerm = absError > HEADING_HOLD_DEADBAND_DEG ? HEADING_HOLD_KP * errorDeg : 0;
-    const insideDeadbandSteady =
-      absError <= HEADING_HOLD_DEADBAND_DEG && Math.abs(prevErrorDeg) <= HEADING_HOLD_DEADBAND_DEG;
     const dTerm =
-      Math.abs(liveSpeedMps) >= HEADING_HOLD_MIN_SPEED_MPS && !insideDeadbandSteady
+      Math.abs(liveSpeedMps) >= HEADING_HOLD_MIN_SPEED_MPS &&
+      (absError > HEADING_HOLD_DEADBAND_DEG || this.outsideDeadband)
         ? HEADING_HOLD_KD * this.filteredErrorRateDegSec
         : 0;
 
@@ -178,6 +221,9 @@ export class HeadingHoldController {
     this.integralDegSec = 0;
     this.lastUpdateMs = null;
     this.lastErrorDeg = 0;
+    this.lastChangedErrorDeg = 0;
+    this.lastHeadingChangeMs = 0;
+    this.outsideDeadband = false;
     this.filteredErrorRateDegSec = 0;
     this.lastCorrectionNorm = 0;
   }

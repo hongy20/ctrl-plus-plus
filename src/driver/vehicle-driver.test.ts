@@ -304,10 +304,24 @@ describe('VehicleDriver State Machine & Safety (src/driver/vehicle-driver.ts)', 
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await flushMicrotasks();
+    // Pass 2 must hold rightStop (90) with STEER_MAX_POWER and NOT center to -10 before reverseReturn finishes
+    const steerGoTosDuringReturn = adapter.sentPackets
+      .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
+      .map((p) => new DataView(p.buffer).getInt32(6, true));
+    expect(steerGoTosDuringReturn).toEqual([-110, 90]);
+    const holdRightPacket = adapter.sentPackets.find(
+      (p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d && new DataView(p.buffer).getInt32(6, true) === 90,
+    );
+    expect(holdRightPacket?.[11]).toBe(STEER_MAX_POWER);
+
     adapter.emitMessage(encodePosPacket(0x00, 0));
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await flushMicrotasks();
+    const steerGoTosAfterReturn = adapter.sentPackets
+      .filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d)
+      .map((p) => new DataView(p.buffer).getInt32(6, true));
+    expect(steerGoTosAfterReturn).toEqual([-110, 90, -10]);
     adapter.emitMessage(encodePosPacket(0x01, -10));
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     const calResult = await calPromise;
@@ -2569,5 +2583,74 @@ describe('VehicleDriver steering target hold (issue #57)', () => {
 
     await driver.emergencyStop();
     await expect(calPromise).rejects.toThrow();
+  });
+
+  it('gates lagging-steering heading-hold pull-backs while allowing stronger, large pull-back, reversal, and caught-up updates', async () => {
+    const adapter = new MockHubAdapter('hub-hh-lag-guard', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    await connectDriver(driver, adapter, 85);
+    await completeSteeringHoming(driver, adapter, -40, 40); // centerPos = 0
+
+    const getSteerPackets = () =>
+      adapter.sentPackets.filter((p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d);
+    const getTargets = () => getSteerPackets().map((p) => new DataView(p.buffer).getInt32(6, true));
+
+    let driveDeg = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    const emitStep = async (ms: number, rawYaw: number, steerDeg?: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      driveDeg += 80;
+      adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+      if (steerDeg !== undefined) {
+        adapter.emitMessage(encodePosPacket(0x01, steerDeg));
+      }
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, rawYaw, 0, 0));
+      await flushMicrotasks();
+    };
+
+    // Start reverse drive and lock ref = 5° (rawYaw = -5 with imuYawPolarity = -1)
+    await driver.setSpeed(-0.6);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -5, 0, 0));
+    await vi.advanceTimersByTimeAsync(HEADING_HOLD_SETTLE_MS);
+    adapter.emitMessage(encodePosPacket(0x01, 0));
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -5, 0, 0));
+    await flushMicrotasks();
+    expect(driver.getHeadingHoldStatus()?.referenceHeadingDeg).toBe(5);
+
+    // Warm up drive telemetry so getCurrentSpeedMps() exceeds HEADING_HOLD_MIN_SPEED_MPS from step 1
+    adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+
+    // 1. Build non-saturated negative targets with wheels stalled at -4° -> sends -6 then -11 with STEER_MAX_POWER=100
+    adapter.clearSentPackets();
+    await emitStep(100, -3, -4); // heading=+3, err=+2 -> tgt=-6
+    await emitStep(100, -1, -4); // heading=+1, err=+4 -> tgt=-11
+    expect(getTargets()).toEqual([-6, -11]);
+    expect(getSteerPackets()[0][11]).toBe(STEER_MAX_POWER);
+
+    // 2. Lag = -7 (|lag| > 4°): small 5° same-direction pull-back (-11 -> -6) is SKIPPED
+    adapter.clearSentPackets();
+    await emitStep(100, -2, -4); // heading=+2, err=+3 -> computed tgt=-6 (pull-back = 5 < 6)
+    expect(getTargets()).toEqual([]);
+
+    // 3. Lag > 4° with a STRONGER correction further away from -4° (-11 -> -20) SENDS immediately
+    await emitStep(100, 5, -4); // heading=-5, err=+10 -> tgt=-20
+    expect(getTargets()).toEqual([-20]);
+
+    // 4. Lag = -16 (> 4°): LARGE same-direction pull-back of 6° (-20 -> -14) SENDS immediately
+    adapter.clearSentPackets();
+    await emitStep(100, 2, -4); // heading=-2, err=+7 -> tgt=-14 (pull-back = 6 >= 6)
+    expect(getTargets()).toEqual([-14]);
+
+    // 5. Reversal across current wheel angle (-4°) SENDS immediately even while lag > 4°
+    adapter.clearSentPackets();
+    await emitStep(100, -10, -4); // heading=+10, err=-5 -> tgt=+20 (crosses -4°)
+    expect(getTargets()).toEqual([20]);
+
+    // 6. Caught up within <= 4° (actual=18 vs lastSent=20 -> lag=2): small pull-back < 6° SENDS normally
+    adapter.clearSentPackets();
+    await emitStep(100, -9, 18); // heading=+9, err=-4 -> small positive pull-back (< 6°)
+    const caughtUp = getTargets();
+    expect(caughtUp.length).toBe(1);
+    expect(caughtUp[0]).toBeLessThan(20);
+    expect(20 - caughtUp[0]).toBeLessThan(6);
   });
 });

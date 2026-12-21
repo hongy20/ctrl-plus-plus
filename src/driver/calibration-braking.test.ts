@@ -203,12 +203,29 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
     await flush();
 
-    // Coast to -110, command GoToAbsolutePosition(centerPos = -10, STEER_MAX_POWER), then reverse 110 deg back to 0
+    // Coast to -110, hold second stop (+90) with STEER_MAX_POWER throughout reverse return to 0
     emitDrive(-110, 0);
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await flush();
 
-    // Center command uses STEER_MAX_POWER (75) and targets -10
+    const holdStop2 = sent.find(
+      (p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d && readInt32(p, 6) === 90,
+    );
+    expect(holdStop2?.[11]).toBe(STEER_MAX_POWER);
+
+    // Center command MUST NOT be sent while Pass-2 reverse return is still running
+    const prematureCenterCmds = sent.filter(
+      (p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d && readInt32(p, 6) === -10,
+    );
+    expect(prematureCenterCmds).toEqual([]);
+
+    emitDrive(0, 180);
+    await flush();
+    emitDrive(0, 0);
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flush();
+
+    // After the second return stops, center command targets -10 with STEER_MAX_POWER
     const centerCmds = sent.filter(
       (p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d && readInt32(p, 6) === -10,
     );
@@ -216,9 +233,6 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     expect(centerCmds[0][11]).toBe(STEER_MAX_POWER);
 
     emitSteer(-10, 0);
-    emitDrive(0, 180);
-    await flush();
-    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await flush();
 
     const result = await calPromise;
@@ -233,7 +247,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
       kCal: 1.0,
     });
 
-    // Hold stop 1 (-110) used STEER_MAX_POWER (75)
+    // Hold stop 1 (-110) used STEER_MAX_POWER
     const holdStop1 = sent.find(
       (p) => p[2] === 0x81 && p[3] === 0x01 && p[5] === 0x0d && readInt32(p, 6) === -110,
     );
@@ -1069,7 +1083,7 @@ describe('Calibration & Progressive Braking (src/driver/calibration.ts, src/driv
     await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
     await flush();
 
-    // Pass 2 reaches +42 after rolling 110 deg, centers to +8 while reversing back to 0
+    // Pass 2 reaches +42 after rolling 110 deg, holds +42 while reversing back to 0, then centers to +8
     emitDrive(-110, -180);
     emitSteer(42, 0);
     await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
