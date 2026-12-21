@@ -64,7 +64,7 @@ export const DRIVE_STALL_SPEED_MPS = 0.03;
 export const DRIVE_STALL_WINDOW_MS = 400;
 export const DRIVE_STALL_GRACE_MS = DRIVE_ACC_TIME_MS;
 export const STEER_SPEED = 50;
-export const STEER_MAX_POWER = 75;
+export const STEER_MAX_POWER = 100;
 export const STEER_END_STATE = 127;
 export const STEER_STALL_SETTLE_MS = 250;
 export const STEER_STALL_MOTION_MIN_DEG = 2;
@@ -81,7 +81,8 @@ export const HEADING_HOLD_STEER_DEADBAND = 0.05;
 export const HEADING_HOLD_KP = 0.03;
 export const HEADING_HOLD_KI = 0.008;
 export const HEADING_HOLD_KD = 0.015;
-export const HEADING_HOLD_DERIVATIVE_TAU_SEC = 0.15;
+export const HEADING_HOLD_DERIVATIVE_TAU_SEC = 0.25;
+export const HEADING_HOLD_SETTLED_RATE_DEG_S = 3.0;
 export const HEADING_HOLD_MAX_CORRECTION_NORM = 0.5;
 export const HEADING_HOLD_DEADBAND_DEG = 1.0;
 export const HEADING_HOLD_MIN_SPEED_MPS = 0.05;
@@ -89,6 +90,8 @@ export const HEADING_HOLD_SETTLE_MS = 300;
 export const HEADING_HOLD_IMU_STALE_MS = 300;
 export const HEADING_HOLD_MIN_STEP_DEG = 2;
 export const HEADING_HOLD_MAX_HZ = 10;
+export const HEADING_HOLD_LAG_GUARD_DEG = 4;
+export const HEADING_HOLD_PREEMPT_BACKOFF_DEG = 6;
 
 // Autonomous U-Turn Constants
 export const UTURN_TARGET_YAW_DEG = 180;

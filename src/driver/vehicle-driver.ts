@@ -8,8 +8,10 @@ import {
   DRIVE_DEC_TIME_MS,
   GATT_WRITE_TIMEOUT_MS,
   HEADING_HOLD_IMU_STALE_MS,
+  HEADING_HOLD_LAG_GUARD_DEG,
   HEADING_HOLD_MAX_HZ,
   HEADING_HOLD_MIN_STEP_DEG,
+  HEADING_HOLD_PREEMPT_BACKOFF_DEG,
   HEADING_HOLD_STEER_DEADBAND,
   HOLD_BRAKE_SPEED_MPS,
   HUB_IMU_DELTA_DEG,
@@ -1995,6 +1997,20 @@ export class VehicleDriver {
 
     if (!stepMoved || !rateOk) {
       return;
+    }
+
+    const steerTel = this.telemetry.getPortTelemetry(this.vehicleProfile.steerPort);
+    if (this.headingHoldLastSentPos !== null && steerTel !== null) {
+      const lag = this.headingHoldLastSentPos - steerTel.angleDeg;
+      const desired = targetPos - steerTel.angleDeg;
+      const isSmallSameDirPullBack =
+        Math.abs(lag) > HEADING_HOLD_LAG_GUARD_DEG &&
+        desired * lag > 0 &&
+        Math.abs(desired) < Math.abs(lag) &&
+        Math.abs(targetPos - this.headingHoldLastSentPos) < HEADING_HOLD_PREEMPT_BACKOFF_DEG;
+      if (isSmallSameDirPullBack) {
+        return;
+      }
     }
 
     const epoch = this.steerCommandEpoch;

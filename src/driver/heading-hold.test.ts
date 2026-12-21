@@ -212,4 +212,99 @@ describe('HeadingHoldController (src/driver/heading-hold.ts)', () => {
     const step3 = ctrl.update(1300, -51, 1300, 0.5);
     expect(step3).toEqual({ diverging: true });
   });
+
+  it('keeps yaw-rate damping smooth when unchanged-heading orientation updates arrive between 1° steps', () => {
+    const ctrl = new HeadingHoldController();
+    ctrl.engage(1000, -1, 5);
+
+    // Steady reverse drift of -10°/s (1° step every 100 ms) with unchanged-heading pitch/roll frames every 50 ms
+    const sampleTimes: Array<[number, number]> = [
+      [1050, 5],
+      [1100, 4],
+      [1150, 4],
+      [1200, 3],
+      [1250, 3],
+      [1300, 2],
+      [1350, 2],
+      [1400, 1],
+    ];
+    let prevCorr = 0;
+    const deltasAfterOutside: number[] = [];
+    for (const [t, hdg] of sampleTimes) {
+      const res = ctrl.update(t, hdg, t, -0.6);
+      expect(res && 'correctionNorm' in res).toBe(true);
+      if (res && 'correctionNorm' in res) {
+        if (t >= 1200) {
+          // Reverse CCW drift -> negative steering correction; unchanged frames at 1250 & 1350 must NOT bounce positive
+          expect(res.correctionNorm).toBeLessThan(0);
+          deltasAfterOutside.push(res.correctionNorm - prevCorr);
+        }
+        prevCorr = res.correctionNorm;
+      }
+    }
+    // Every unchanged-heading frame after outside deadband stays non-sawtoothing (never jumps back toward 0)
+    expect(deltasAfterOutside[1]).toBeLessThanOrEqual(0); // 1250 (unchanged at hdg=3)
+    expect(deltasAfterOutside[3]).toBeLessThanOrEqual(0); // 1350 (unchanged at hdg=2)
+  });
+
+  it('keeps derivative damping active across ±1° during a fast swing and clears it once settled below 3°/s', () => {
+    const ctrl = new HeadingHoldController();
+    ctrl.engage(1000, -1, 5);
+
+    // Drift out to +1° (err=+4) and hold briefly so outward rate decays before swinging rapidly back across ref=5°
+    ctrl.update(1100, 1, 1100, -0.6);
+    for (let t = 1200; t <= 1800; t += 100) {
+      ctrl.update(t, 1, t, -0.6);
+    }
+    ctrl.update(1900, 3, 1900, -0.6);
+    const enterBand = ctrl.update(1950, 4, 1950, -0.6); // err = +1 (inside ±1°), fast return rate
+    const atRef = ctrl.update(2000, 5, 2000, -0.6); // err = 0 (both prev & cur inside ±1°)
+    const pastRef = ctrl.update(2050, 6, 2050, -0.6); // err = -1
+
+    expect(enterBand && 'correctionNorm' in enterBand).toBe(true);
+    expect(atRef && 'correctionNorm' in atRef).toBe(true);
+    expect(pastRef && 'correctionNorm' in pastRef).toBe(true);
+    if (
+      enterBand && 'correctionNorm' in enterBand &&
+      atRef && 'correctionNorm' in atRef &&
+      pastRef && 'correctionNorm' in pastRef
+    ) {
+      // Derivative damping keeps reverse steering positive (counter-steering right) right across ref=5°
+      expect(enterBand.correctionNorm).toBeGreaterThan(0.05);
+      expect(atRef.correctionNorm).toBeGreaterThan(0.05);
+      expect(pastRef.correctionNorm).toBeGreaterThan(0.05);
+    }
+
+    // Hold steadily at ref=5° until quiet interval drops rate bound below 3°/s -> clears outsideDeadband
+    let finalCorr = 1;
+    for (let t = 2100; t <= 2900; t += 100) {
+      const res = ctrl.update(t, 5, t, -0.6);
+      expect(res && 'correctionNorm' in res).toBe(true);
+      if (res && 'correctionNorm' in res) {
+        finalCorr = res.correctionNorm;
+      }
+    }
+    // Small settled ±1° chatter inside deadband now applies zero derivative damping
+    const chatter = ctrl.update(3000, 4, 3000, -0.6);
+    expect(chatter && 'correctionNorm' in chatter).toBe(true);
+    if (chatter && 'correctionNorm' in chatter) {
+      expect(chatter.correctionNorm).toBeCloseTo(finalCorr, 6);
+    }
+  });
+
+  it('applies no derivative damping for settled on-course chatter that stays inside ±1°', () => {
+    const ctrl = new HeadingHoldController();
+    ctrl.engage(1000, 1, 0);
+
+    const sequence: Array<[number, number]> = [
+      [1050, 1],
+      [1100, 0],
+      [1150, -1],
+      [1200, 0],
+      [1250, 1],
+    ];
+    for (const [t, hdg] of sequence) {
+      expect(ctrl.update(t, hdg, t, 0.5)).toEqual({ correctionNorm: 0 });
+    }
+  });
 });
