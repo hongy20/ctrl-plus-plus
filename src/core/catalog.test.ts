@@ -20,6 +20,25 @@ import {
   DISTANCE_CAL_TRIM_SHRINK_RATIO,
   DISTANCE_CAL_TRIM_SPEED,
   DISTANCE_CAL_TRIM_TIMEOUT_MS,
+  DRIVE_IMPACT_CONFIRM_MS,
+  DRIVE_IMPACT_LOSS_RATIO,
+  DRIVE_IMPACT_MIN_LOSS_MPS,
+  DRIVE_IMPACT_RECOVERY_RATIO,
+  DRIVE_IMPACT_UNRECOVERED_MIN_MPS,
+  DRIVE_IMPACT_WINDOW_MS,
+  DRIVE_LAUNCH_DV_RATIO,
+  DRIVE_LAUNCH_MIN_DV_MPS,
+  DRIVE_LAUNCH_SLIP_MAX_MS,
+  DRIVE_LAUNCH_SLIP_SPEED_MPS,
+  DRIVE_LAUNCH_SLIP_WINDOW_MS,
+  DRIVE_SLIP_MIN_SPEED_MPS,
+  DRIVE_STALL_ACTIVE_SPEED_MPS,
+  DRIVE_TURN_MIN_EXPECTED_YAW_DEG,
+  DRIVE_TURN_PROGRESS_RATIO,
+  DRIVE_TURN_RESET_EXPECTED_YAW_DEG,
+  DRIVE_TURN_SLIP_MIN_STEER_NORM,
+  DRIVE_TURN_SLIP_WINDOW_MS,
+  DRIVE_TURN_YAW_GAIN_DEG_PER_M,
   HEADING_HOLD_DEADBAND_DEG,
   HEADING_HOLD_DERIVATIVE_TAU_SEC,
   HEADING_HOLD_IMU_STALE_MS,
@@ -35,9 +54,14 @@ import {
   HEADING_HOLD_SETTLE_MS,
   HEADING_HOLD_SETTLED_RATE_DEG_S,
   HEADING_HOLD_STEER_DEADBAND,
+  HUB_IMU_ACCEL_DELTA_RAW,
+  HUB_IMU_ACCEL_IO_TYPE_ID,
+  HUB_IMU_ACCEL_LSB_PER_G,
+  HUB_IMU_ACCEL_PORT,
   HUB_IMU_DELTA_DEG,
   HUB_IMU_ORIENTATION_IO_TYPE_ID,
   HUB_IMU_ORIENTATION_PORT,
+  STANDARD_GRAVITY_MPS2,
   STEER_CAL_MAX_POWER,
   STEER_CAL_MAX_ROLL_METERS,
   STEER_CAL_RETURN_TIMEOUT_MS,
@@ -85,12 +109,20 @@ describe('Vehicle Catalog (src/core/catalog.ts)', () => {
       steerPolarity: 1,
       imuYawAxis: 0,
       imuYawPolarity: -1,
+      imuForwardAxis: 0,
+      imuForwardPolarity: 1,
+      imuPitchAxis: 1,
+      imuPitchPolarity: 1,
       stockTireDiameterMm: 75.1,
       driveGearRatio: 28 / 36,
       motorMaxRpm: 250,
     });
     expect(IMU_AXES).toContain(buggy.imuYawAxis);
     expect(MOTOR_POLARITIES).toContain(buggy.imuYawPolarity);
+    expect(IMU_AXES).toContain(buggy.imuForwardAxis);
+    expect(MOTOR_POLARITIES).toContain(buggy.imuForwardPolarity);
+    expect(IMU_AXES).toContain(buggy.imuPitchAxis);
+    expect(MOTOR_POLARITIES).toContain(buggy.imuPitchPolarity);
   });
 
   it('exports canonical driver brake default, IMU, rolling homing, heading-hold, and distance calibration constants', () => {
@@ -103,6 +135,30 @@ describe('Vehicle Catalog (src/core/catalog.ts)', () => {
     expect(HUB_IMU_ORIENTATION_PORT).toBe(0x63);
     expect(HUB_IMU_ORIENTATION_IO_TYPE_ID).toBe(0x003b);
     expect(HUB_IMU_DELTA_DEG).toBe(1);
+    expect(HUB_IMU_ACCEL_PORT).toBe(0x61);
+    expect(HUB_IMU_ACCEL_IO_TYPE_ID).toBe(0x0039);
+    expect(HUB_IMU_ACCEL_DELTA_RAW).toBe(40);
+    expect(HUB_IMU_ACCEL_LSB_PER_G).toBe(4096);
+    expect(STANDARD_GRAVITY_MPS2).toBe(9.80665);
+    expect(DRIVE_STALL_ACTIVE_SPEED_MPS).toBe(0.08);
+    expect(DRIVE_SLIP_MIN_SPEED_MPS).toBe(0.15);
+    expect(DRIVE_TURN_SLIP_MIN_STEER_NORM).toBe(0.22);
+    expect(DRIVE_TURN_SLIP_WINDOW_MS).toBe(700);
+    expect(DRIVE_TURN_YAW_GAIN_DEG_PER_M).toBe(80);
+    expect(DRIVE_TURN_MIN_EXPECTED_YAW_DEG).toBe(6);
+    expect(DRIVE_TURN_RESET_EXPECTED_YAW_DEG).toBe(4);
+    expect(DRIVE_TURN_PROGRESS_RATIO).toBe(0.25);
+    expect(DRIVE_LAUNCH_SLIP_SPEED_MPS).toBe(0.2);
+    expect(DRIVE_LAUNCH_SLIP_WINDOW_MS).toBe(750);
+    expect(DRIVE_LAUNCH_SLIP_MAX_MS).toBe(1500);
+    expect(DRIVE_LAUNCH_MIN_DV_MPS).toBe(0.06);
+    expect(DRIVE_LAUNCH_DV_RATIO).toBe(0.25);
+    expect(DRIVE_IMPACT_WINDOW_MS).toBe(350);
+    expect(DRIVE_IMPACT_CONFIRM_MS).toBe(450);
+    expect(DRIVE_IMPACT_MIN_LOSS_MPS).toBe(0.14);
+    expect(DRIVE_IMPACT_LOSS_RATIO).toBe(0.45);
+    expect(DRIVE_IMPACT_UNRECOVERED_MIN_MPS).toBe(0.12);
+    expect(DRIVE_IMPACT_RECOVERY_RATIO).toBe(0.5);
     expect(STEER_CAL_MAX_POWER).toBe(40);
     expect(STEER_MAX_POWER).toBe(100);
     expect(STEER_CAL_ROLL_SPEED).toBe(25);

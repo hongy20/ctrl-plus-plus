@@ -42,6 +42,10 @@ export interface VehicleProfile {
   readonly steerPolarity: MotorPolarity;
   readonly imuYawAxis: ImuAxis;
   readonly imuYawPolarity: MotorPolarity;
+  readonly imuForwardAxis: ImuAxis;
+  readonly imuForwardPolarity: MotorPolarity;
+  readonly imuPitchAxis: ImuAxis;
+  readonly imuPitchPolarity: MotorPolarity;
   readonly stockTireDiameterMm: number;
   readonly driveGearRatio: number;
   readonly motorMaxRpm: number;
@@ -90,6 +94,13 @@ export interface ImuOrientationTelemetry {
   rawAxes: readonly [number, number, number];
   rawYawDeg: number;
   headingDeg: number;
+  updatedAt: number;
+}
+
+export interface ImuAccelTelemetry {
+  portId: number;
+  rawAxes: readonly [number, number, number];
+  accelMps2Tuple: readonly [number, number, number];
   updatedAt: number;
 }
 

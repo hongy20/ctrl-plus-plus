@@ -12,6 +12,10 @@ import {
   HEADING_HOLD_IMU_STALE_MS,
   HEADING_HOLD_MAX_HZ,
   HEADING_HOLD_SETTLE_MS,
+  HUB_IMU_ACCEL_DELTA_RAW,
+  HUB_IMU_ACCEL_IO_TYPE_ID,
+  HUB_IMU_ACCEL_LSB_PER_G,
+  HUB_IMU_ACCEL_PORT,
   HUB_IMU_DELTA_DEG,
   HUB_IMU_ORIENTATION_PORT,
   HUB_TEMP_DELTA_DECI_C,
@@ -21,6 +25,7 @@ import {
   HUB_VOLTAGE_RAW_MAX,
   HUB_VOLTAGE_SCALE_MV,
   LWP_USE_PROFILE_BOTH,
+  STANDARD_GRAVITY_MPS2,
   STALL_HOLD_MS,
   STEER_CAL_SETTLE_MS,
   STEER_CORRECTION_MIN_INTERVAL_MS,
@@ -2652,5 +2657,238 @@ describe('VehicleDriver steering target hold (issue #57)', () => {
     expect(caughtUp.length).toBe(1);
     expect(caughtUp[0]).toBeLessThan(20);
     expect(20 - caughtUp[0]).toBeLessThan(6);
+  });
+
+  it('subscribes 0x61 accelerometer only during manual DRIVING (not READY, CALIBRATING, or U-turn), polls every 120 ms, and excludes it from motor watchdogs', async () => {
+    const adapter = new MockHubAdapter('hub-accel-lifecycle', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+
+    // Passive 0x0039 discovery during connect stays unsubscribed in READY
+    const connectP = driver.connect();
+    await flushMicrotasks();
+    adapter.emitMessage(
+      new Uint8Array([
+        0x07,
+        0x00,
+        0x04,
+        HUB_IMU_ACCEL_PORT,
+        0x01,
+        HUB_IMU_ACCEL_IO_TYPE_ID & 0xff,
+        (HUB_IMU_ACCEL_IO_TYPE_ID >> 8) & 0xff,
+      ]),
+    );
+    await flushMicrotasks();
+    adapter.emitMessage(encodeBatteryPacket(90));
+    await connectP;
+
+    const accelSetups = () =>
+      adapter.sentPackets.filter((p) => p[2] === 0x41 && p[3] === HUB_IMU_ACCEL_PORT && p[4] === 0x00);
+    const accelPolls = () =>
+      adapter.sentPackets.filter((p) => p[2] === 0x21 && p[3] === HUB_IMU_ACCEL_PORT);
+
+    expect(accelSetups().length).toBe(0);
+    expect(accelPolls().length).toBe(0);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ACCEL_PORT, HUB_IMU_ACCEL_LSB_PER_G, 0, 0));
+    expect(driver.getImuAccelTelemetry()).toBeNull();
+
+    // Steering homing & distance calibration keep 0x61 unsubscribed
+    adapter.clearSentPackets();
+    await completeSteeringHoming(driver, adapter, -40, 40);
+    expect(accelSetups().length).toBe(0);
+    expect(accelPolls().length).toBe(0);
+
+    const distRun = driver.startDistanceCalibration();
+    await flushMicrotasks();
+    expect(accelSetups().length).toBe(0);
+    await vi.advanceTimersByTimeAsync(DISTANCE_CAL_IMU_WAIT_MS);
+    await flushMicrotasks();
+    const startDeg = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.emitMessage(encodePosPacket(0x00, startDeg - computeDistanceCalTargetDeg(75.1, 28 / 36)));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await distRun;
+    expect(accelSetups().length).toBe(0);
+
+    // Autonomous U-turn keeps 0x61 unsubscribed
+    adapter.clearSentPackets();
+    const uTurnPromise = driver.runUTurn('left');
+    await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    await flushMicrotasks();
+    expect(driver.getState()).toBe('DRIVING');
+    expect(accelSetups().length).toBe(0);
+    await driver.setSpeed(0);
+    await uTurnPromise;
+    expect(driver.getState()).toBe('READY');
+
+    // Manual DRIVING subscribes once with delta=40 + immediate poll
+    adapter.clearSentPackets();
+    await driver.setSpeed(0.5);
+    await driver.setSpeed(0.6);
+    await flushMicrotasks();
+    const enablePkts = accelSetups().filter((p) => p[9] === 0x01);
+    expect(enablePkts.length).toBe(1);
+    expect(new DataView(enablePkts[0].buffer).getUint32(5, true)).toBe(HUB_IMU_ACCEL_DELTA_RAW);
+    expect(accelPolls().length).toBe(1);
+
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ACCEL_PORT, 4096, 0, 0));
+    expect(driver.getImuAccelTelemetry()?.accelMps2Tuple[0]).toBeCloseTo(STANDARD_GRAVITY_MPS2, 5);
+
+    // Quiet interval keepalive polls at 120 ms (not at 100 ms)
+    adapter.clearSentPackets();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(accelPolls().length).toBe(0);
+    await vi.advanceTimersByTimeAsync(20);
+    await flushMicrotasks();
+    expect(accelPolls().length).toBe(1);
+
+    // Accelerometer packets never feed the drive motor watchdog (fires EMERGENCY_STOP at 1000 ms)
+    let driveDeg = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    for (let i = 0; i < 6; i += 1) {
+      await vi.advanceTimersByTimeAsync(180);
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ACCEL_PORT, 100, 0, 4096));
+    }
+    await flushMicrotasks();
+    expect(driver.getState()).toBe('EMERGENCY_STOP');
+    expect(driver.getImuAccelTelemetry()).toBeNull();
+    await driver.resetEmergencyStop();
+
+    // Emergency stop sends emergency motor stops BEFORE ordinary 0x61 disable packet
+    await driver.setSpeed(0.5);
+    await flushMicrotasks();
+    driveDeg = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ACCEL_PORT, 50, 0, 4096));
+    expect(driver.getImuAccelTelemetry()).not.toBeNull();
+    adapter.clearSentPackets();
+    await driver.emergencyStop();
+    await flushMicrotasks();
+    expect(adapter.sentCalls[0].options?.priority).toBe('emergency');
+    expect(adapter.sentCalls[1].options?.priority).toBe('emergency');
+    expect(accelSetups().filter((p) => p[9] === 0x00).length).toBe(1);
+    expect(driver.getImuAccelTelemetry()).toBeNull();
+    await driver.resetEmergencyStop();
+
+    // setSpeed(0) unsubscribes and clears accel telemetry
+    await driver.setSpeed(0.5);
+    await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ACCEL_PORT, 200, 0, 4096));
+    adapter.clearSentPackets();
+    await driver.setSpeed(0);
+    await flushMicrotasks();
+    expect(accelSetups().filter((p) => p[9] === 0x00).length).toBe(1);
+    expect(driver.getImuAccelTelemetry()).toBeNull();
+
+    // disconnect clears accel telemetry cleanly
+    await driver.setSpeed(0.5);
+    await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ACCEL_PORT, 200, 0, 4096));
+    await driver.disconnect();
+    expect(driver.getImuAccelTelemetry()).toBeNull();
+  });
+
+  it('wires kinematic stall inputs into DriveStallMonitor and logs encoder_lock, turn_slip, launch_slip, and impact_slip reasons', async () => {
+    const adapter = new MockHubAdapter('hub-kinematic-reasons', 'Buggy');
+    const logger = new DebugLogger({ enabled: true });
+    const driver = new VehicleDriver(adapter, logger);
+    await connectDriver(driver, adapter, 90);
+    await completeSteeringHoming(driver, adapter, -40, 40); // centerPos = 0
+
+    const gRaw = (mps2: number) => Math.round((mps2 / STANDARD_GRAVITY_MPS2) * HUB_IMU_ACCEL_LSB_PER_G);
+    const gFwdRaw = (pitchDeg: number) =>
+      gRaw(-Math.sin((pitchDeg * Math.PI) / 180) * STANDARD_GRAVITY_MPS2);
+    const lastStallDetail = () => {
+      const entries = logger.getEntries().filter((e) => e.dir === 'state' && e.tag === 'drive:stall');
+      return entries[entries.length - 1]?.detail ?? '';
+    };
+
+    // 1. Early post-launch encoder_lock before full 2000 ms grace expires
+    let driveDeg = driver.getDriveTelemetry()?.angleDeg ?? 0;
+    await driver.setSpeed(0.45);
+    await flushMicrotasks();
+    for (let i = 0; i < 4; i += 1) {
+      await vi.advanceTimersByTimeAsync(50);
+      driveDeg -= 30;
+      adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    }
+    expect(driver.getCurrentSpeedMps()).toBeGreaterThan(0.08);
+    // Lock wheels immediately (zero-delta snaps at >= 150 ms, then sustains 400 ms)
+    await vi.advanceTimersByTimeAsync(160);
+    adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    await vi.advanceTimersByTimeAsync(200);
+    adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    await vi.advanceTimersByTimeAsync(210);
+    adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isBlocked()).toBe(true);
+    expect(lastStallDetail()).toContain('reason=encoder_lock');
+
+    // 2. Manual turn_slip
+    await driver.setSteering(0.6); // +24 deg
+    await driver.setSpeed(0.45);
+    await flushMicrotasks();
+    for (let i = 0; i < 16; i += 1) {
+      await vi.advanceTimersByTimeAsync(75);
+      driveDeg -= 40;
+      adapter.emitMessage(encodePosPacket(0x01, 24));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 7, 0));
+      adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+      if (driver.isBlocked()) break;
+    }
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isBlocked()).toBe(true);
+    expect(driver.getImuAccelTelemetry()).toBeNull();
+    expect(lastStallDetail()).toContain('reason=turn_slip');
+
+    // 3. Pinned straight launch_slip
+    await driver.setSteering(0);
+    await driver.setSpeed(0.5);
+    await flushMicrotasks();
+    for (let i = 0; i < 20; i += 1) {
+      await vi.advanceTimersByTimeAsync(75);
+      driveDeg -= 45;
+      adapter.emitMessage(encodePosPacket(0x01, 0));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 7, 0));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ACCEL_PORT, gFwdRaw(7), 0, HUB_IMU_ACCEL_LSB_PER_G));
+      adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+      if (driver.isBlocked()) break;
+    }
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isBlocked()).toBe(true);
+    expect(lastStallDetail()).toContain('reason=launch_slip');
+
+    // 4. Straight-on cruise impact_slip
+    await driver.setSteering(0);
+    await driver.setSpeed(0.5);
+    await flushMicrotasks();
+    for (let i = 0; i < 8; i += 1) {
+      await vi.advanceTimersByTimeAsync(80);
+      driveDeg -= 45;
+      const aLin = i < 4 ? 0.9 : 0;
+      adapter.emitMessage(encodePosPacket(0x01, 0));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 7, 0));
+      adapter.emitMessage(
+        encodeImuPacket(HUB_IMU_ACCEL_PORT, gFwdRaw(7) + gRaw(aLin), 0, HUB_IMU_ACCEL_LSB_PER_G),
+      );
+      adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+    }
+    expect(driver.getState()).toBe('DRIVING');
+    for (let i = 0; i < 10; i += 1) {
+      await vi.advanceTimersByTimeAsync(80);
+      driveDeg -= 45;
+      const aLin = i === 0 ? -3.0 : 0;
+      adapter.emitMessage(encodePosPacket(0x01, 0));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 7, 0));
+      adapter.emitMessage(
+        encodeImuPacket(HUB_IMU_ACCEL_PORT, gFwdRaw(7) + gRaw(aLin), 0, HUB_IMU_ACCEL_LSB_PER_G),
+      );
+      adapter.emitMessage(encodePosPacket(0x00, driveDeg));
+      if (driver.isBlocked()) break;
+    }
+    expect(driver.getState()).toBe('READY');
+    expect(driver.isBlocked()).toBe(true);
+    expect(lastStallDetail()).toContain('reason=impact_slip');
   });
 });
