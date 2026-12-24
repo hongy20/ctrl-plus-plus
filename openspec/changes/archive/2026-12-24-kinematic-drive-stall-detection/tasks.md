@@ -17,7 +17,7 @@
 - [x] 3.1 Feed live measured steering norm, fresh orientation/tilt, and fresh accelerometer samples into `DriveStallMonitor` inside `VehicleDriver` (`src/driver/vehicle-driver.ts`) while preserving `activeUTurn === null` exclusion and logging the stall reason in `drive:stall` diagnostic trace entries; verify with unit tests in `src/driver/vehicle-driver.test.ts`.
 - [x] 3.2 Add end-to-end regression scenarios under `src/__integration__/` covering forward/reverse turning stalls, angled-wall blockage under `HeadingHold` counter-steer, straight-on pinned launch and collision burnout, door-frame crossing non-trigger, and IMU-absent fallback; verify `npm test` passes.
 - [x] 3.3 Sync `openspec/glossary.md` (`Drive stall (Blocked condition)` and `Hub` built-in sensor description) with the updated behavior and verify `openspec validate --all --strict && npm run lint && npm test && npm run build` exits `0`.
-- [ ] 3.4 Run physical `42124` bench verification across turning into an obstacle (forward and reverse), angled wall blockage (forward and reverse), straight-on wall burnout (forward and reverse), and driving over a door frame without false `Blocked` alerts; tune thresholds in `src/core/constants.ts` if needed before archiving.
+- [x] 3.4 Run physical `42124` bench verification across turning into an obstacle (forward and reverse), angled wall blockage (forward and reverse), straight-on wall burnout (forward and reverse), and driving over a door frame without false `Blocked` alerts; tune thresholds in `src/core/constants.ts` if needed before archiving.
 
 ## Workflow follow-up
 
