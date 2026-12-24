@@ -1,13 +1,18 @@
 import {
+  HUB_IMU_ACCEL_IO_TYPE_ID,
+  HUB_IMU_ACCEL_LSB_PER_G,
+  HUB_IMU_ACCEL_PORT,
   HUB_IMU_ORIENTATION_IO_TYPE_ID,
   HUB_IMU_ORIENTATION_PORT,
   HUB_TEMP_PORT,
   HUB_VOLTAGE_PORT,
   HUB_VOLTAGE_RAW_MAX,
   HUB_VOLTAGE_SCALE_MV,
+  STANDARD_GRAVITY_MPS2,
   DISTANCE_CAL_TARGET_METERS,
 } from '../core/constants.ts';
 import type {
+  ImuAccelTelemetry,
   ImuAxis,
   ImuOrientationTelemetry,
   MotorPolarity,
@@ -82,6 +87,8 @@ export class TelemetryStore {
   private imuYawPolarity: MotorPolarity = 1;
   private imuOrientationPort: number | null = null;
   private imuTelemetry: ImuOrientationTelemetry | null = null;
+  private imuAccelPort: number | null = null;
+  private imuAccelTelemetry: ImuAccelTelemetry | null = null;
   private prevRawYawDeg: number | null = null;
   private unwrappedHeadingDeg: number | null = null;
   private readonly ports = new Map<number, { telemetry: MotorTelemetry; lastChangedAt: number }>();
@@ -101,10 +108,50 @@ export class TelemetryStore {
     return this.imuOrientationPort ?? HUB_IMU_ORIENTATION_PORT;
   }
 
+  getImuAccelPort(): number {
+    return this.imuAccelPort ?? HUB_IMU_ACCEL_PORT;
+  }
+
+  isImuOrientationPortAvailable(): boolean {
+    if (this.imuOrientationPort !== null) {
+      return true;
+    }
+    if (this.imuAccelPort === HUB_IMU_ORIENTATION_PORT) {
+      return false;
+    }
+    const info = this.attachedIo[HUB_IMU_ORIENTATION_PORT];
+    if (
+      info?.attached === true &&
+      info.ioTypeId !== undefined &&
+      info.ioTypeId !== HUB_IMU_ORIENTATION_IO_TYPE_ID
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  isImuAccelPortAvailable(): boolean {
+    if (this.imuAccelPort !== null) {
+      return true;
+    }
+    if (this.imuOrientationPort === HUB_IMU_ACCEL_PORT) {
+      return false;
+    }
+    const info = this.attachedIo[HUB_IMU_ACCEL_PORT];
+    if (
+      info?.attached === true &&
+      info.ioTypeId !== undefined &&
+      info.ioTypeId !== HUB_IMU_ACCEL_IO_TYPE_ID
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   ingest(
     packet: Uint8Array,
     now = Date.now(),
-    options?: { ignoreImu?: boolean },
+    options?: { ignoreImu?: boolean; ignoreAccel?: boolean },
   ): DecodedLwpMessage {
     const decoded = decodeLwpMessage(packet);
 
@@ -123,8 +170,19 @@ export class TelemetryStore {
           : { attached: decoded.attached };
       if (decoded.attached && decoded.ioTypeId === HUB_IMU_ORIENTATION_IO_TYPE_ID) {
         this.imuOrientationPort = decoded.port;
+        if (this.imuAccelPort === decoded.port) {
+          this.imuAccelPort = null;
+        }
       } else if (!decoded.attached && decoded.port === this.imuOrientationPort) {
         this.imuOrientationPort = null;
+      }
+      if (decoded.attached && decoded.ioTypeId === HUB_IMU_ACCEL_IO_TYPE_ID) {
+        this.imuAccelPort = decoded.port;
+        if (this.imuOrientationPort === decoded.port) {
+          this.imuOrientationPort = null;
+        }
+      } else if (!decoded.attached && decoded.port === this.imuAccelPort) {
+        this.imuAccelPort = null;
       }
       return decoded;
     }
@@ -142,30 +200,54 @@ export class TelemetryStore {
         return decoded;
       }
       if (
-        !options?.ignoreImu &&
+        this.isImuOrientationPortAvailable() &&
         decoded.port === this.getImuOrientationPort() &&
         decoded.int16Tuple
       ) {
-        const rawAxes = decoded.int16Tuple;
-        const rawYawDeg = rawAxes[this.imuYawAxis];
-        let nextHeading: number;
-        if (this.prevRawYawDeg === null || this.unwrappedHeadingDeg === null) {
-          nextHeading = rawYawDeg * this.imuYawPolarity;
-        } else {
-          const rawDelta =
-            ((((rawYawDeg - this.prevRawYawDeg + 540) % 360) + 360) % 360) - 180;
-          nextHeading = this.unwrappedHeadingDeg + rawDelta * this.imuYawPolarity;
+        if (!options?.ignoreImu) {
+          const rawAxes = decoded.int16Tuple;
+          const rawYawDeg = rawAxes[this.imuYawAxis];
+          let nextHeading: number;
+          if (this.prevRawYawDeg === null || this.unwrappedHeadingDeg === null) {
+            nextHeading = rawYawDeg * this.imuYawPolarity;
+          } else {
+            const rawDelta =
+              ((((rawYawDeg - this.prevRawYawDeg + 540) % 360) + 360) % 360) - 180;
+            nextHeading = this.unwrappedHeadingDeg + rawDelta * this.imuYawPolarity;
+          }
+          const normalizedHeading = Object.is(nextHeading, -0) ? 0 : nextHeading;
+          this.prevRawYawDeg = rawYawDeg;
+          this.unwrappedHeadingDeg = normalizedHeading;
+          this.imuTelemetry = {
+            portId: decoded.port,
+            rawAxes,
+            rawYawDeg,
+            headingDeg: normalizedHeading,
+            updatedAt: now,
+          };
         }
-        const normalizedHeading = Object.is(nextHeading, -0) ? 0 : nextHeading;
-        this.prevRawYawDeg = rawYawDeg;
-        this.unwrappedHeadingDeg = normalizedHeading;
-        this.imuTelemetry = {
-          portId: decoded.port,
-          rawAxes,
-          rawYawDeg,
-          headingDeg: normalizedHeading,
-          updatedAt: now,
-        };
+        return decoded;
+      }
+      if (
+        this.isImuAccelPortAvailable() &&
+        decoded.port === this.getImuAccelPort() &&
+        decoded.int16Tuple
+      ) {
+        if (!options?.ignoreAccel) {
+          const rawAxes = decoded.int16Tuple;
+          const scale = STANDARD_GRAVITY_MPS2 / HUB_IMU_ACCEL_LSB_PER_G;
+          const norm = (v: number): number => (Object.is(v, -0) ? 0 : v);
+          this.imuAccelTelemetry = {
+            portId: decoded.port,
+            rawAxes,
+            accelMps2Tuple: [
+              norm(rawAxes[0] * scale),
+              norm(rawAxes[1] * scale),
+              norm(rawAxes[2] * scale),
+            ],
+            updatedAt: now,
+          };
+        }
         return decoded;
       }
 
@@ -237,6 +319,27 @@ export class TelemetryStore {
     };
   }
 
+  getImuAccelTelemetry(): ImuAccelTelemetry | null {
+    if (!this.imuAccelTelemetry) {
+      return null;
+    }
+    const rawAxes: readonly [number, number, number] = [
+      this.imuAccelTelemetry.rawAxes[0],
+      this.imuAccelTelemetry.rawAxes[1],
+      this.imuAccelTelemetry.rawAxes[2],
+    ];
+    const accelMps2Tuple: readonly [number, number, number] = [
+      this.imuAccelTelemetry.accelMps2Tuple[0],
+      this.imuAccelTelemetry.accelMps2Tuple[1],
+      this.imuAccelTelemetry.accelMps2Tuple[2],
+    ];
+    return {
+      ...this.imuAccelTelemetry,
+      rawAxes,
+      accelMps2Tuple,
+    };
+  }
+
   getHeadingDeg(): number | null {
     return this.imuTelemetry ? this.imuTelemetry.headingDeg : null;
   }
@@ -271,6 +374,10 @@ export class TelemetryStore {
     this.unwrappedHeadingDeg = null;
   }
 
+  clearAccel(): void {
+    this.imuAccelTelemetry = null;
+  }
+
   reset(): void {
     this.hubProperties = {};
     this.attachedIo = {};
@@ -278,7 +385,9 @@ export class TelemetryStore {
     this.temperatureDeciC = null;
     this.voltageMv = null;
     this.imuOrientationPort = null;
+    this.imuAccelPort = null;
     this.clearImu();
+    this.clearAccel();
     this.ports.clear();
   }
 }

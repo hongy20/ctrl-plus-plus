@@ -1,12 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { getVehicleProfile } from '../core/catalog.ts';
 import {
+  HUB_IMU_ACCEL_IO_TYPE_ID,
+  HUB_IMU_ACCEL_LSB_PER_G,
+  HUB_IMU_ACCEL_PORT,
   HUB_IMU_ORIENTATION_IO_TYPE_ID,
   HUB_IMU_ORIENTATION_PORT,
   HUB_TEMP_PORT,
   HUB_VOLTAGE_PORT,
   HUB_VOLTAGE_RAW_MAX,
   HUB_VOLTAGE_SCALE_MV,
+  STANDARD_GRAVITY_MPS2,
 } from '../core/constants.ts';
 import {
   TelemetryStore,
@@ -290,5 +294,88 @@ describe('Driver Telemetry & Watchdog (src/driver/telemetry.ts, src/driver/watch
     // Next fresh subscribed sample after clearImu() starts unwrapping from its new angle (not prev 170)
     store.ingest(encodeImuPacket(0x61, -10, 0, 0), 1200);
     expect(store.getHeadingDeg()).toBe(-10);
+  });
+
+  it('discovers 0x0039 accelerometer port, decodes raw LSB to m/s², gates ignoreAccel, and clears cleanly', () => {
+    const store = new TelemetryStore();
+    expect(store.getImuAccelPort()).toBe(HUB_IMU_ACCEL_PORT);
+    expect(store.getImuAccelTelemetry()).toBeNull();
+    expect(store.isImuAccelPortAvailable()).toBe(true);
+
+    // Default port 0x61 decodes +1g, -0.5g, 0g into m/s² without polluting motor telemetry
+    store.ingest(
+      encodeImuPacket(HUB_IMU_ACCEL_PORT, HUB_IMU_ACCEL_LSB_PER_G, -HUB_IMU_ACCEL_LSB_PER_G / 2, 0),
+      1000,
+    );
+    const accel = store.getImuAccelTelemetry();
+    expect(accel).not.toBeNull();
+    expect(accel?.portId).toBe(HUB_IMU_ACCEL_PORT);
+    expect(accel?.rawAxes).toEqual([4096, -2048, 0]);
+    expect(accel?.accelMps2Tuple[0]).toBeCloseTo(STANDARD_GRAVITY_MPS2, 5);
+    expect(accel?.accelMps2Tuple[1]).toBeCloseTo(-STANDARD_GRAVITY_MPS2 / 2, 5);
+    expect(Object.is(accel?.accelMps2Tuple[2], 0)).toBe(true);
+    expect(accel?.updatedAt).toBe(1000);
+    expect(store.getPortTelemetry(HUB_IMU_ACCEL_PORT)).toBeNull();
+
+    // ignoreAccel skips decoding while keeping motor ports untouched
+    store.clearAccel();
+    expect(store.getImuAccelTelemetry()).toBeNull();
+    store.ingest(encodeImuPacket(HUB_IMU_ACCEL_PORT, 1000, 0, 4096), 1050, { ignoreAccel: true });
+    expect(store.getImuAccelTelemetry()).toBeNull();
+    expect(store.getPortTelemetry(HUB_IMU_ACCEL_PORT)).toBeNull();
+
+    // Custom 0x0039 port discovery via 0x04 even while ignoreAccel is true
+    store.ingest(
+      new Uint8Array([
+        0x07,
+        0x00,
+        0x04,
+        0x65,
+        0x01,
+        HUB_IMU_ACCEL_IO_TYPE_ID & 0xff,
+        (HUB_IMU_ACCEL_IO_TYPE_ID >> 8) & 0xff,
+      ]),
+      1100,
+      { ignoreAccel: true },
+    );
+    expect(store.getImuAccelPort()).toBe(0x65);
+    store.ingest(encodeImuPacket(0x65, 0, 4096, -4096), 1150);
+    expect(store.getImuAccelTelemetry()?.portId).toBe(0x65);
+    expect(store.getImuAccelTelemetry()?.accelMps2Tuple[1]).toBeCloseTo(STANDARD_GRAVITY_MPS2, 5);
+    expect(store.getImuAccelTelemetry()?.accelMps2Tuple[2]).toBeCloseTo(-STANDARD_GRAVITY_MPS2, 5);
+
+    // clearAccel preserves discovered custom port 0x65
+    store.clearAccel();
+    expect(store.getImuAccelTelemetry()).toBeNull();
+    expect(store.getImuAccelPort()).toBe(0x65);
+
+    // Detach restores default 0x61 port
+    store.ingest(new Uint8Array([0x05, 0x00, 0x04, 0x65, 0x00]), 1200);
+    expect(store.getImuAccelPort()).toBe(HUB_IMU_ACCEL_PORT);
+
+    // Attaching 0x003B orientation on 0x61 makes fallback accel port unavailable (no collision)
+    store.ingest(
+      new Uint8Array([
+        0x07,
+        0x00,
+        0x04,
+        HUB_IMU_ACCEL_PORT,
+        0x01,
+        HUB_IMU_ORIENTATION_IO_TYPE_ID & 0xff,
+        (HUB_IMU_ORIENTATION_IO_TYPE_ID >> 8) & 0xff,
+      ]),
+      1250,
+    );
+    expect(store.getImuOrientationPort()).toBe(HUB_IMU_ACCEL_PORT);
+    expect(store.isImuAccelPortAvailable()).toBe(false);
+    store.ingest(encodeImuPacket(HUB_IMU_ACCEL_PORT, 30, 0, 0), 1300);
+    expect(store.getHeadingDeg()).toBe(30);
+    expect(store.getImuAccelTelemetry()).toBeNull();
+
+    // reset() clears accel port and telemetry completely
+    store.reset();
+    expect(store.getImuAccelTelemetry()).toBeNull();
+    expect(store.getImuAccelPort()).toBe(HUB_IMU_ACCEL_PORT);
+    expect(store.isImuAccelPortAvailable()).toBe(true);
   });
 });

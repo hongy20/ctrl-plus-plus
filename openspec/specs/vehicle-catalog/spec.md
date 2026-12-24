@@ -14,11 +14,11 @@ The system SHALL provide a read-only catalog of official LEGO vehicle presets. E
 - **THEN** the catalog returns a non-empty read-only list of official LEGO vehicle presets with all stock hardware and mechanical values populated.
 
 ### Requirement: Default 42124 Off-Road Buggy preset
-The catalog SHALL include the stock LEGO Technic `42124` Off-Road Buggy preset for the 4-port Technic Hub. It SHALL define Port A drive, Port B steering, orientation alignment, `75.1 mm` tire diameter, `28:36` gear ratio, and `250 RPM` motor rating.
+The catalog SHALL include the stock LEGO Technic `42124` Off-Road Buggy preset for the 4-port Technic Hub. It SHALL define Port A drive, Port B steering, orientation and longitudinal acceleration alignment, `75.1 mm` tire diameter, `28:36` gear ratio, and `250 RPM` motor rating.
 
 #### Scenario: Looking up 42124 returns stock hardware baseline
 - **WHEN** the user selects the `42124` Off-Road Buggy preset.
-- **THEN** the preset supplies Port A drive, Port B steering, orientation alignment, `75.1 mm` tire diameter, `28:36` gear ratio, and `250 RPM` maximum speed.
+- **THEN** the preset supplies Port A drive, Port B steering, orientation and longitudinal acceleration alignment, `75.1 mm` tire diameter, `28:36` gear ratio, and `250 RPM` maximum speed.
 
 ### Requirement: Default vehicle preset fallback
 When no LEGO vehicle preset is specified or an unrecognized set number is requested, the system SHALL return the `42124` Off-Road Buggy preset by default.
