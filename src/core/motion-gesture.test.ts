@@ -36,7 +36,7 @@ function advanceSeconds(
 
 describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & treads)', () => {
   it('exports expected gear and style variant tuples', () => {
-    expect(DRIVE_GEARS).toEqual(['3', '2', '1', 'R']);
+    expect(DRIVE_GEARS).toEqual(['5', '4', '3', '2', '1', 'R']);
     expect(BRAKE_PEDAL_VARIANTS).toEqual(['metal', 'rubber']);
     expect(GEAR_BOX_VARIANTS).toEqual(['tbar', 'hgate']);
   });
@@ -86,46 +86,52 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
   });
 
   describe('selectDriveGear & brake pedal ramps', () => {
-    it('maps 3rd, 2nd, 1st, and Reverse gears to expected speed targets', () => {
-      expect(DRIVE_GEAR_META['3'].speedPct).toBe(100);
-      expect(DRIVE_GEAR_META['2'].speedPct).toBe(65);
-      expect(DRIVE_GEAR_META['1'].speedPct).toBe(35);
+    it('maps 5th through 1st and Reverse gears to expected speed targets', () => {
+      expect(DRIVE_GEAR_META['5'].speedPct).toBe(100);
+      expect(DRIVE_GEAR_META['4'].speedPct).toBe(80);
+      expect(DRIVE_GEAR_META['3'].speedPct).toBe(60);
+      expect(DRIVE_GEAR_META['2'].speedPct).toBe(40);
+      expect(DRIVE_GEAR_META['1'].speedPct).toBe(20);
       expect(DRIVE_GEAR_META.R.speedPct).toBe(-50);
 
       const g1 = selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '1');
       expect(g1.activeGear).toBe('1');
-      expect(g1.speedPct).toBe(35);
+      expect(g1.speedPct).toBe(20);
 
-      const rev = selectDriveGear(g1, 'R');
+      const g4 = selectDriveGear(g1, '4');
+      expect(g4.activeGear).toBe('4');
+      expect(g4.speedPct).toBe(80);
+
+      const g5 = selectDriveGear(g4, '5');
+      expect(g5.activeGear).toBe('5');
+      expect(g5.speedPct).toBe(100);
+
+      const rev = selectDriveGear(g5, 'R');
       expect(rev.activeGear).toBe('R');
       expect(rev.speedPct).toBe(-50);
     });
 
     it('steps forward and reverse speed down by 20% smoothly and restores on gear re-tap', () => {
-      const g2 = selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '2');
-      const tapped = triggerBrakeStep(g2);
-      expect(tapped.activeGear).toBe('2');
-      expect(tapped.targetSpeedPct).toBe(45);
+      const g3 = selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '3'); // +60%
+      const tapped = triggerBrakeStep(g3);
+      expect(tapped.activeGear).toBe('3');
+      expect(tapped.targetSpeedPct).toBe(40);
 
       const done = advanceSeconds(tapped, (BRAKE_FULL_STOP_DURATION_MS / 1000) + 0.1);
-      expect(done.speedPct).toBe(45);
+      expect(done.speedPct).toBe(40);
       expect(done.brakeRamp).toBeNull();
-      expect(done.activeGear).toBe('2');
+      expect(done.activeGear).toBe('3');
 
-      expect(selectDriveGear(done, '2').speedPct).toBe(65);
+      expect(selectDriveGear(done, '3').speedPct).toBe(60);
 
       const revTapped = triggerBrakeStep(selectDriveGear(INITIAL_MOTION_DRIVE_STATE, 'R'));
       expect(revTapped.targetSpeedPct).toBe(-30);
       expect(advanceSeconds(revTapped, 0.9).speedPct).toBe(-30);
     });
 
-    it('snaps brake tap to 0% near standstill and handles full-stop hold', () => {
-      const lowSpeed: MotionDriveState = {
-        ...selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '1'),
-        speedPct: 22,
-        targetSpeedPct: 22,
-      };
-      const tapped = triggerBrakeStep(lowSpeed);
+    it('snaps brake tap to 0% from 1st gear and handles full-stop hold', () => {
+      const g1 = selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '1'); // +20% - 20% = 0%
+      const tapped = triggerBrakeStep(g1);
       expect(tapped.targetSpeedPct).toBe(0);
       expect(tapped.activeGear).toBeNull();
       expect(advanceSeconds(tapped, 0.9).speedPct).toBe(0);
@@ -133,7 +139,7 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
       expect(triggerBrakeStep(INITIAL_MOTION_DRIVE_STATE).brakeRamp).toBeNull();
       expect(triggerBrakeFullStop(INITIAL_MOTION_DRIVE_STATE).brakeRamp).toBeNull();
 
-      const stopping = triggerBrakeFullStop(selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '3'));
+      const stopping = triggerBrakeFullStop(selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '5'));
       expect(stopping.activeGear).toBeNull();
       expect(advanceSeconds(stopping, 0.9).speedPct).toBe(0);
     });

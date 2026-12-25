@@ -259,14 +259,24 @@ export function MotionLab() {
       }
     };
 
+    const onFullscreenChange = () => {
+      if (runningRef.current && enteredFullscreenRef.current && !document.fullscreenElement) {
+        handleStopMotion();
+      }
+    };
+
     window.addEventListener('deviceorientation', onDeviceOrientation);
     window.addEventListener('orientationchange', onOrientationChange);
     orientationObj?.addEventListener?.('change', onOrientationChange);
+    if (enteredFullscreenRef.current) {
+      document.addEventListener('fullscreenchange', onFullscreenChange);
+    }
 
     cleanupListenersRef.current = () => {
       window.removeEventListener('deviceorientation', onDeviceOrientation);
       window.removeEventListener('orientationchange', onOrientationChange);
       orientationObj?.removeEventListener?.('change', onOrientationChange);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
     };
 
     const reset = resetMotionDrive(driveStateRef.current);

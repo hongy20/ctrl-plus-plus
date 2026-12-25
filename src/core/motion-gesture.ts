@@ -12,14 +12,16 @@ import {
   MOTION_WHEEL_TREAD_PITCH_PX,
 } from './constants.ts';
 
-export const DRIVE_GEARS = ['3', '2', '1', 'R'] as const;
+export const DRIVE_GEARS = ['5', '4', '3', '2', '1', 'R'] as const;
 
 export type DriveGear = (typeof DRIVE_GEARS)[number];
 
 export const DRIVE_GEAR_META = {
-  '3': { label: '3rd', shortLabel: '3rd', speedPct: 100 },
-  '2': { label: '2nd', shortLabel: '2nd', speedPct: 65 },
-  '1': { label: '1st', shortLabel: '1st', speedPct: 35 },
+  '5': { label: '5th', shortLabel: '5th', speedPct: 100 },
+  '4': { label: '4th', shortLabel: '4th', speedPct: 80 },
+  '3': { label: '3rd', shortLabel: '3rd', speedPct: 60 },
+  '2': { label: '2nd', shortLabel: '2nd', speedPct: 40 },
+  '1': { label: '1st', shortLabel: '1st', speedPct: 20 },
   R: { label: 'Reverse', shortLabel: 'R', speedPct: -50 },
 } as const satisfies Record<DriveGear, { label: string; shortLabel: string; speedPct: number }>;
 

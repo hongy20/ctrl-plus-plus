@@ -148,14 +148,14 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     expect(document.documentElement.requestFullscreen).toHaveBeenCalledTimes(1);
     expect(orientation.lock).toHaveBeenCalledWith('portrait-primary');
 
-    // Select 2nd gear and steer right -> floor rotates and all 4 wheel treads advance
+    // Select 3rd gear (+60%) and steer right -> floor rotates and all 4 wheel treads advance
     await act(async () => {
-      byTestId('gear-btn-2').click();
+      byTestId('gear-btn-3').click();
       dispatchOrientation(0, 18);
       vi.advanceTimersByTime(160);
     });
-    expect(byTestId('dashboard-gear').textContent).toBe('2');
-    expect(byTestId('dashboard-speed').textContent).toBe('+65%');
+    expect(byTestId('dashboard-gear').textContent).toBe('3');
+    expect(byTestId('dashboard-speed').textContent).toBe('+60%');
     expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 75%');
     expect(byTestId('steer-trajectory-arc')).not.toBeNull();
     expect(byTestId('vehicle-floor-pattern').getAttribute('patternTransform')).not.toContain('rotate(0.00)');
@@ -171,23 +171,23 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     });
     expect(byTestId('brake-pedal').getAttribute('data-variant')).toBe('metal');
     expect(byTestId('gear-box').getAttribute('data-variant')).toBe('tbar');
-    expect(byTestId('dashboard-gear').textContent).toBe('2');
-    expect(byTestId('dashboard-speed').textContent).toBe('+65%');
+    expect(byTestId('dashboard-gear').textContent).toBe('3');
+    expect(byTestId('dashboard-speed').textContent).toBe('+60%');
 
-    // Short brake tap steps +65% -> +45%
+    // Short brake tap steps +60% -> +40%
     await act(async () => {
       dispatchPointer(byTestId('brake-pedal'), 'pointerdown', 1);
       vi.advanceTimersByTime(80);
       dispatchPointer(byTestId('brake-pedal'), 'pointerup', 1);
       vi.advanceTimersByTime(900);
     });
-    expect(byTestId('dashboard-speed').textContent).toBe('+45%');
+    expect(byTestId('dashboard-speed').textContent).toBe('+40%');
 
-    // Re-tapping active 2nd gear restores +65%
+    // Re-tapping active 3rd gear restores +60%
     await act(async () => {
-      byTestId('gear-btn-2').click();
+      byTestId('gear-btn-3').click();
     });
-    expect(byTestId('dashboard-speed').textContent).toBe('+65%');
+    expect(byTestId('dashboard-speed').textContent).toBe('+60%');
 
     // Selecting Neutral smoothly stops vehicle and shows hand stop badge
     await act(async () => {
@@ -198,11 +198,11 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     expect(byTestId('dashboard-speed').textContent).toBe('0%');
     expect(byTestId('vehicle-stop-badge').textContent).toContain('✋');
 
-    // Switch back to rubber brake & H-gate, run 3rd -> long-press stop
+    // Switch back to rubber brake & H-gate, run 5th (+100%) -> long-press stop
     await act(async () => {
       byTestId('brake-variant-rubber').click();
       byTestId('gear-variant-hgate').click();
-      byTestId('gear-btn-3').click();
+      byTestId('gear-btn-5').click();
       dispatchPointer(byTestId('brake-pedal'), 'pointerdown', 2);
       vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
     });
@@ -221,7 +221,46 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     expect(exitFullscreenMock).toHaveBeenCalledTimes(1);
   });
 
-  it('falls back to Unlocked / Fallback when fullscreen and orientation lock reject', async () => {
+  it('automatically stops motion when exiting fullscreen manually after Start Motion entered fullscreen', async () => {
+    const orientation = installScreenOrientation();
+
+    await act(async () => {
+      root.render(<MotionLab />);
+    });
+
+    await act(async () => {
+      byTestId('motion-toggle-btn').click();
+    });
+    expect(byTestId('motion-toggle-btn').textContent).toBe('Stop Motion');
+
+    await act(async () => {
+      byTestId('gear-btn-4').click();
+      dispatchOrientation(0, 18);
+      vi.advanceTimersByTime(60);
+    });
+    expect(byTestId('dashboard-speed').textContent).toBe('+80%');
+    expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 75%');
+
+    // User exits fullscreen manually via system back / swipe
+    await act(async () => {
+      Object.defineProperty(document, 'fullscreenElement', {
+        configurable: true,
+        writable: true,
+        value: null,
+      });
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+
+    expect(byTestId('motion-toggle-btn').textContent).toBe('Start Motion');
+    expect(byTestId('motion-lock-badge').textContent).toBe('Lock Inactive');
+    expect(byTestId('motion-sensor-badge').textContent).toBe('Sensors Inactive');
+    expect(byTestId('dashboard-gear').textContent).toBe('STOP');
+    expect(byTestId('dashboard-speed').textContent).toBe('0%');
+    expect(byTestId('steer-center-indicator').textContent).toBe('CENTERED · 0%');
+    expect(orientation.unlock).toHaveBeenCalled();
+  });
+
+  it('falls back to Unlocked / Fallback when fullscreen and orientation lock reject and ignores stray fullscreenchange', async () => {
     installScreenOrientation({ lockReject: true });
     document.documentElement.requestFullscreen = vi.fn(async () => {
       throw new Error('Fullscreen denied');
@@ -237,6 +276,12 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
 
     expect(byTestId('motion-lock-badge').textContent).toBe('Unlocked / Fallback');
     expect(byTestId('motion-sensor-badge').textContent).toBe('Sensors Active');
+
+    await act(async () => {
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    expect(byTestId('motion-toggle-btn').textContent).toBe('Stop Motion');
+    expect(byTestId('motion-sensor-badge').textContent).toBe('Sensors Active');
   });
 
   it('resets speed, gear, and steering on unexpected screen rotation while unlocked and clears warning on gear tap', async () => {
@@ -250,7 +295,7 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
       byTestId('motion-toggle-btn').click();
     });
     await act(async () => {
-      byTestId('gear-btn-3').click();
+      byTestId('gear-btn-5').click();
       dispatchOrientation(0, 20);
       vi.advanceTimersByTime(60);
     });

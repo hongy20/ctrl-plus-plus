@@ -7,7 +7,7 @@ Provides a standalone motion sandbox on mobile phones to verify portrait orienta
 ## ADDED Requirements
 
 ### Requirement: Motion session lifecycle and portrait orientation lock
-Starting a motion session from a user tap SHALL request motion-sensor permission when needed, enter fullscreen when supported, attempt to lock upright portrait, and read device orientation for tilt steering. Stopping or leaving the workspace SHALL stop motion sensors and simulated travel, release portrait lock, and exit fullscreen.
+Starting a motion session from a user tap SHALL request motion-sensor permission when needed, enter fullscreen when supported, attempt to lock upright portrait, and read device orientation for tilt steering. Stopping, leaving the workspace, or manually exiting fullscreen after the workspace entered it SHALL stop motion sensors and simulated travel, release portrait lock, and exit fullscreen.
 
 #### Scenario: Starting a motion session locks upright portrait and activates tilt sensors
 - **WHEN** the user taps Start Motion in a browser that supports fullscreen, portrait orientation lock, and motion sensors.
@@ -24,6 +24,10 @@ Starting a motion session from a user tap SHALL request motion-sensor permission
 #### Scenario: Stopping or leaving the motion workspace releases sensors, portrait lock, and fullscreen
 - **WHEN** a motion session is active and the user taps Stop Motion or switches away from the motion workspace.
 - **THEN** simulated travel resets to stopped, sensor listeners detach, portrait orientation lock releases, and fullscreen exits if the workspace entered it.
+
+#### Scenario: Exiting fullscreen manually automatically stops the active motion session
+- **WHEN** a motion session entered fullscreen and the user exits fullscreen manually.
+- **THEN** the workspace automatically stops motion, resets simulated speed, gear, and steering to stopped and centered, detaches sensor listeners, and releases the portrait orientation lock.
 
 ### Requirement: Unexpected screen rotation safety reset
 If the screen orientation angle changes unexpectedly while a motion session runs without a portrait lock, the workspace SHALL reset simulated speed, active gear, and steering to stopped and centered, and SHALL show a rotation warning until cleared by a new gear selection or restart.
@@ -48,14 +52,14 @@ Tilting the phone left or right relative to level SHALL control simulated steeri
 - **THEN** simulated steering holds at `0%` with a screen-down badge and resumes normal steering when returned upright.
 
 ### Requirement: Swapped dual-style speed-holding gear shifter
-The workspace SHALL place the reusable gear shifter on the right and allow live switching between a vertical T-bar slot shifter and a manual H-pattern gate. Both styles SHALL support tap and drag selection of `1st`, `2nd`, `3rd`, `Reverse`, and `Neutral` (smooth stop). Selecting a gear SHALL hold its speed (`35%`, `65%`, `100%`, or `50%` reverse) and cancel any brake ramp; re-selecting an attenuated active gear SHALL restore full speed.
+The workspace SHALL place the gear shifter on the right and switch live between a vertical T-bar slot shifter and a three-column manual H-pattern gate. Both styles SHALL support tap and drag selection of five forward gears (`1st`–`5th`), `Reverse`, and `Neutral` (smooth stop). Selecting a gear SHALL hold its speed (`20%`, `40%`, `60%`, `80%`, `100%`, or `50%` reverse) and cancel braking; re-selecting an attenuated gear SHALL restore full speed.
 
-#### Scenario: Selecting 1st, 2nd, 3rd, or Reverse sets and holds the matching speed
-- **WHEN** the user taps or drags to `1st`, `2nd`, `3rd`, or `Reverse` in either shifter style.
-- **THEN** simulated target speed updates to `+35%`, `+65%`, `+100%`, or `-50%` respectively and holds steady until changed or braked.
+#### Scenario: Selecting 1st through 5th or Reverse sets and holds the matching speed
+- **WHEN** the user taps or drags to `1st`, `2nd`, `3rd`, `4th`, `5th`, or `Reverse` in either shifter style.
+- **THEN** simulated target speed updates to `+20%`, `+40%`, `+60%`, `+80%`, `+100%`, or `-50%` respectively and holds steady until changed or braked.
 
 #### Scenario: Re-selecting an attenuated active gear restores full gear speed
-- **WHEN** a short brake tap lowers speed while `3rd` gear stays active and the user selects `3rd` gear again.
+- **WHEN** a short brake tap lowers speed while `5th` gear stays active and the user selects `5th` gear again.
 - **THEN** the active brake ramp cancels and speed returns to full `+100%`.
 
 #### Scenario: Selecting Neutral smoothly stops the vehicle and clears active gear
@@ -70,8 +74,8 @@ The workspace SHALL place the reusable gear shifter on the right and allow live 
 The workspace SHALL place the reusable brake pedal on the left and allow live switching between a drilled metal pedal with a vertical hydraulic pressure bar and a ribbed rubber pedal with a five-segment force arc. A short tap (under `250 ms`) SHALL smoothly lower speed toward `0%` by `20%`, stopping if below the stop threshold. A long press (`250 ms` or longer) SHALL smoothly brake to `0%` and clear active gear.
 
 #### Scenario: Short tap steps forward or reverse speed down smoothly by 20% while keeping active gear
-- **WHEN** the vehicle holds `+65%` in `2nd` gear or `-50%` in `R` gear and the user taps either brake pedal style for under `250 ms`.
-- **THEN** speed ramps smoothly toward `+45%` or `-30%` respectively while keeping the active gear highlighted.
+- **WHEN** the vehicle holds `+60%` in `3rd` gear or `-50%` in `R` gear and the user taps either brake pedal style for under `250 ms`.
+- **THEN** speed ramps smoothly toward `+40%` or `-30%` respectively while keeping the active gear highlighted.
 
 #### Scenario: Short tap near zero snaps to full stop and clears active gear
 - **WHEN** remaining speed after a `20%` brake step falls below the minimum stop threshold.

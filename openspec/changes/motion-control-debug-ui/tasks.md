@@ -1,16 +1,16 @@
 # Tasks
 
-## 1. Rotating Floor & Four-Wheel Tread Kinematics
+## 1. Rotating Floor, Four-Wheel Treads & 5+R Gear Table
 
-- [x] 1.1 Add `MOTION_FLOOR_MAX_YAW_DEG_PER_SEC`, `MOTION_WHEEL_TREAD_PITCH_PX`, and `MOTION_WHEEL_TREAD_MAX_PX_PER_SEC` to `src/core/constants.ts`, extend `src/core/motion-gesture.ts` with `BRAKE_PEDAL_VARIANTS`, `GEAR_BOX_VARIANTS`, 2D world-frame rotating floor coordinates (`floorX`, `floorY`, `floorHeadingDeg`), and `wheelTreadOffsetPx`, and verify forward/reverse/turning/stopped kinematics in `src/core/motion-gesture.test.ts`.
+- [x] 1.1 Update `DRIVE_GEARS` / `DRIVE_GEAR_META` in `src/core/motion-gesture.ts` to five forward gears (`1`: `+20%`, `2`: `+40%`, `3`: `+60%`, `4`: `+80%`, `5`: `+100%`) plus `R` (`-50%`), preserving 2D rotating floor and 4-wheel tread kinematics, and verify in `src/core/motion-gesture.test.ts`.
 
-## 2. Option B Vehicle Stage & Dual-Style Brake/Shifter Components
+## 2. Option B Vehicle Stage, Metallic T-Bar SVG & 5+R H-Gate
 
-- [x] 2.1 Upgrade `src/components/VehicleStage.tsx` (Option B tubular buggy, animated treads on all 4 wheels, 2D rotating/scrolling textured floor, curved steering trajectory path, dashed max-angle wheel guides, `CENTERED · 0%` cue, `✋ STOP` badge, and 3-column dashboard), `src/components/BrakePedal.tsx` (`'metal'` Option A drilled pedal + hydraulic bar and `'rubber'` Option B ribbed pedal + force arc), and `src/components/GearBox.tsx` (`'tbar'` Option A vertical slot lever and `'hgate'` Option B manual H-pattern gate with tap/drag and `N` neutral stop), with co-located unit tests covering both styles and interactions.
+- [x] 2.1 Rebuild the `'tbar'` SVG in `src/components/GearBox.tsx` to match the Option A mockup (brushed-steel slot bezel, dark inner channel, 3D T-bar grip with silver end-caps, stalk, glowing LED strip, detent ticks + sub-ticks, active highlight box) and expand `'hgate'` to a 3-column 5-speed + Reverse gate (`1/3/5`, `2/4/R`, `N`); verify tap and drag across all 7 slots in `src/components/GearBox.test.tsx`.
 
-## 3. Swapped A/B Motion Lab Shell & Quality Gates
+## 3. Fullscreen-Exit Auto-Stop & Quality Gates
 
-- [x] 3.1 Update `src/bench/MotionLab.tsx` to swap layout (**Brake left**, **Gearbox right**) with live `A | B` style toggles for both controls and wire `onSelectNeutral` + 2D floor/tread props, update `src/bench/MotionLab.test.tsx` and `src/__integration__/motion-lab.test.tsx`.
+- [x] 3.1 Listen to `document` `'fullscreenchange'` in `src/bench/MotionLab.tsx` so manually exiting fullscreen after entering automatically invokes `handleStopMotion()` (ignoring stray events when fullscreen was unsupported/rejected); update `src/bench/MotionLab.test.tsx` and `src/__integration__/motion-lab.test.tsx`.
 
 ## 4. Quality Gates & Phone Preview Verification
 

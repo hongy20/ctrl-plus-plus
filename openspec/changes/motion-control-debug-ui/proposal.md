@@ -13,10 +13,10 @@ Follow-up phone review of Motion Lab confirmed that the bird's-eye Option B vehi
 - Upgrade `src/components/BrakePedal.tsx` to support both selectable styles (`variant: 'metal' | 'rubber'`):
   - **Option A (`metal`):** Brushed-aluminum drilled foot pedal plate on a recessed vertical track beside a 5-segment crimson hydraulic pressure bar (`-20%` step notches and `HOLD STOP` lock zone).
   - **Option B (`rubber`):** Sculpted wide matte-rubber foot pad with diagonal grip ribs and compressing top coil spring framed by a 5-segment glowing rose-red force arc and `FULL STOP` lock badge.
-- Upgrade `src/components/GearBox.tsx` to support both selectable styles (`variant: 'tbar' | 'hgate'`) with tap and pointer-drag support plus `N` (Neutral → smooth stop):
-  - **Option A (`tbar`):** Vertical sequential slot shifter with detent ticks (`3`, `2`, `1`, `N`, `R`) and a wide horizontal T-bar handle with glowing LED edge strip.
-  - **Option B (`hgate`):** Machined manual H-pattern shifter gate with circular gear pockets (`1`, `2`, `3`, `R`, plus center `N` neutral crossbar) and a metallic spherical shift knob with glowing halo ring.
-- Update `src/bench/MotionLab.tsx` to swap control placement (**Brake on the left**, **Gearbox on the right**) and expose compact inline `A | B` style toggles on both panels so the user can compare both brake pedals and both shifters live on a phone.
+- Upgrade `src/components/GearBox.tsx` to support both selectable styles (`variant: 'tbar' | 'hgate'`) with tap and pointer-drag support plus `N` (Neutral → smooth stop) across five forward gears (`1`–`5`: `+20%`, `+40%`, `+60%`, `+80%`, `+100%`) and `R` (`-50%`):
+  - **Option A (`tbar`):** Full SVG machined sequential slot shifter with brushed-steel pill bezel, deep dark slot channel, sculpted 3D T-bar grip with metallic silver end-caps, vertical stem, glowing LED strip, detent ticks/sub-ticks, and highlighted active gear box (`5`, `4`, `3`, `2`, `1`, `N`, `R`).
+  - **Option B (`hgate`):** Machined 3-column manual H-pattern shifter gate with circular gear pockets (`1`/`3`/`5` top, `2`/`4`/`R` bottom, plus center `N` neutral crossbar) and a metallic spherical shift knob with glowing halo ring.
+- Update `src/bench/MotionLab.tsx` to swap control placement (**Brake on the left**, **Gearbox on the right**), automatically invoke `Stop Motion` when the user exits fullscreen manually, and expose compact inline `A | B` style toggles on both panels so the user can compare both brake pedals and both shifters live on a phone.
 
 ## Capabilities
 

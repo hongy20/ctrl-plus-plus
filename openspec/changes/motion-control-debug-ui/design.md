@@ -65,10 +65,13 @@ wheelTreadOffsetPx = wrap(wheelTreadOffsetPx + speedRatio * MOTION_WHEEL_TREAD_M
 - **`'rubber'` (Option B):** 5-segment radial glowing rose-red force arc (`-20%` labels) overarching a bolted spring-housing frame with top coil spring, wide matte-rubber foot pad with diagonal grip ribs, and `FULL STOP` lock badge.
 
 ### 5. Dual-Style `GearBox` (`src/components/GearBox.tsx`)
-- Same prop interface plus optional `onSelectNeutral?: () => void` (wired to smooth full stop in `MotionLab`) and `variant?: 'tbar' | 'hgate'`.
-- Preserves `data-testid="gear-btn-3"`, `"gear-btn-2"`, `"gear-btn-1"`, `"gear-btn-N"`, `"gear-btn-R"` in both styles.
-- **`'tbar'` (Option A):** Recessed vertical metallic slot with horizontal detent ticks (`3`, `2`, `1`, `N`, `R`) and a wide horizontal dark-metallic T-bar handle with glowing LED edge strip; supports tapping any detent row or dragging vertically along `data-testid="tbar-track"`.
-- **`'hgate'` (Option B):** Brushed dark-titanium bolted gate plate with recessed H-channels and circular gear pockets (`1` top-left, `2` bottom-left, `3` top-right, `R` bottom-right, `N` center crossbar) plus a metallic spherical shift knob with glowing halo ring; supports tapping any pocket or pointer-dragging across `data-testid="hgate-plate"` (middle Y band → `N`, top-left → `1`, bottom-left → `2`, top-right → `3`, bottom-right → `R`).
+- Supports five forward gears (`'5': +100%`, `'4': +80%`, `'3': +60%`, `'2': +40%`, `'1': +20%`), Reverse (`'R': -50%`), and Neutral (`'N'` → `onSelectNeutral?.()` smooth stop).
+- Preserves `data-testid="gear-btn-5"`..`"gear-btn-1"`, `"gear-btn-N"`, `"gear-btn-R"` in both styles.
+- **`'tbar'` (Option A):** Full-panel SVG matching the Option A mockup: brushed-steel vertical pill slot bezel, deep dark inner channel, sculpted 3D T-bar grip with metallic silver end-caps, vertical stalk entering the slot, glowing top LED strip, detent ticks + intermediate sub-ticks, and highlighted active gear box; supports tapping any detent row or dragging vertically along `data-testid="tbar-track"`.
+- **`'hgate'` (Option B):** Brushed dark-titanium bolted gate plate with three vertical slot channels (`x = 20%, 50%, 80%`) joined by the center Neutral crossbar (`y = 50%`), circular gear pockets (`1/3/5` top, `2/4/R` bottom, `N` center), and a metallic spherical shift knob with glowing halo ring; supports tapping any pocket or pointer-dragging across `data-testid="hgate-plate"` (middle Y band → `N`, left/mid/right thirds → `1/2`, `3/4`, `5/R`).
+
+### 6. Fullscreen Exit Auto-Stop (`src/bench/MotionLab.tsx`)
+- When `Start Motion` successfully enters fullscreen (`enteredFullscreenRef.current = true`), subscribe to `document` `'fullscreenchange'`. If `!document.fullscreenElement` fires while `runningRef.current` and `enteredFullscreenRef.current` are true, automatically invoke `handleStopMotion()` so portrait lock, sensors, and simulated travel stop together. Ignore `fullscreenchange` if fullscreen was never entered (e.g., unsupported/rejected fallback browsers).
 
 ## Risks / Trade-offs
 
