@@ -953,4 +953,38 @@ describe('BenchApp UI (src/bench/BenchApp.tsx)', () => {
       /^U-Turn left: completed \(target_reached\) · 1 leg · 17\d\.\d° · \d+(\.\d)? s$/,
     );
   });
+
+  it('opens on Hardware Bench by default and switches cleanly to Motion Lab and back', async () => {
+    const adapter = new MockHubAdapter('hub-switch', 'Buggy');
+    const session = new VehicleSession(adapter);
+
+    await act(async () => {
+      root.render(<BenchApp session={session} />);
+    });
+
+    const benchTab = container.querySelector('[data-testid="workspace-tab-bench"]') as HTMLButtonElement;
+    const motionTab = container.querySelector('[data-testid="workspace-tab-motion"]') as HTMLButtonElement;
+
+    expect(benchTab).not.toBeNull();
+    expect(motionTab).not.toBeNull();
+    expect(benchTab.getAttribute('aria-pressed')).toBe('true');
+    expect(motionTab.getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('[data-testid="motion-lab"]')).toBeNull();
+
+    await act(async () => {
+      motionTab.click();
+    });
+
+    expect(benchTab.getAttribute('aria-pressed')).toBe('false');
+    expect(motionTab.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-testid="motion-lab"]')).not.toBeNull();
+
+    await act(async () => {
+      benchTab.click();
+    });
+
+    expect(benchTab.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-testid="motion-lab"]')).toBeNull();
+    expect(findButton('Connect')).not.toBeNull();
+  });
 });

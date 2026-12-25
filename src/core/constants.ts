@@ -140,5 +140,14 @@ export const BRAKE_TAP_STEP_RATIO = 0.2;
 export const TILT_DEADZONE_DEG = 5;
 export const TILT_MAX_DEG = 30;
 
+// Motion Lab Debug Gesture Constants
+export const MOTION_STEER_DEADZONE_DEG = 6;
+export const MOTION_STEER_MAX_DEG = 30;
+export const MOTION_PITCH_DEADZONE_DEG = 7;
+export const MOTION_PITCH_MAX_DEG = 30;
+export const MOTION_ACCEL_RATE_PCT_PER_SEC = 50;
+export const MOTION_BRAKE_RATE_PCT_PER_SEC = 90;
+export const MOTION_MAX_DT_SEC = 0.1;
+
 /** How long transient UI status toasts stay visible before auto-dismissing (ms). */
 export const STATUS_TOAST_MS = 4000;
