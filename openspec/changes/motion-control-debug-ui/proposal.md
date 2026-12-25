@@ -2,27 +2,27 @@
 
 ## Why
 
-Before wiring phone motion-sensor control into `VehicleSession` and physical vehicle motors, we need an isolated, phone-testable debug workspace ("Motion Lab") to verify that portrait orientation locking prevents OS auto-rotation during combined pitch and roll gestures. It also lets us test and tune the remote-controller gesture feel—steering deadzone, rate-based pitch acceleration/braking, flat cruise hold, and zero-crossing stop-latch—on a real phone before integrating it into the cockpit UI.
+On-phone testing of the first Motion Lab preview showed that portrait locking and tilt-to-turn steering work well, while using phone pitch for both acceleration and deceleration feels confusing. Replacing pitch throttle with a reusable speed-holding gear box and tap-vs-hold brake pedal, adding ease-out steering response, and rendering a bird's-eye virtual vehicle over a scrolling textured floor gives clearer feedback and produces components we can reuse directly in the final cockpit UI.
 
 ## What Changes
 
-- Add a pure, deterministic 3D gravity-projected tilt/pitch gesture and simulated vehicle controller (`src/core/motion-gesture.ts`) with default constants in `src/core/constants.ts`:
-  - Supports arbitrary resting baseline capture (`Set Flat Here`) without Euler gimbal lock.
-  - Maps sideways roll tilt to steering (`-100%` to `+100%`) with an independent flat center deadzone and linear scaling to max steering angle.
-  - Maps downward/upward pointing pitch to rate-based forward/reverse acceleration and opposing-direction braking, holding speed in the pitch flat band (cruise hold) and latching at `0%` on zero crossing until pitch returns to flat.
-- Build a standalone **Motion Lab** debug view (`src/bench/MotionLab.tsx`) that runs strictly against simulated local state (sending zero Bluetooth or motor commands):
-  - `Start Motion` (requesting motion sensor permission when needed, entering fullscreen, locking portrait orientation when supported, and capturing the initial flat baseline) plus `Stop Motion`, live orientation-lock and sensor status badges, and an unexpected-rotation safety reset if an unlocked browser rotates mid-session.
-  - A 2D bullseye pad with a center flat circle, horizontal pitch-flat and vertical steering-straight crosshair deadzone bands, outer maximum-tilt border, and live `(roll, pitch)` dot.
-  - Active-action indicators for pitch intention (`Flat (Idle)`, `Flat (Cruising)`, `Accelerating Forward`, `Braking to Stop`, `Accelerating Reverse`, `Stop-Latched — Return Flat` with distinct highlighting, and `Paused (Screen Down)`), steering direction and percentage, bidirectional simulated speed gauge (`-100%..+100%`), angle readouts in degrees, `Set Flat Here`, and `Zero Speed`.
-  - Live on-device tuning sliders (pitch/steering deadzones, maximum angles, acceleration/braking ramp rates, and `Reset Defaults`).
-- Add a top-level `Bench` | `Motion Lab` workspace switcher in `src/bench/BenchApp.tsx` (opening on `Bench` by default while preserving any active `VehicleSession` Bluetooth connection across switches without sending motor commands from Motion Lab).
-- Add `"orientation": "portrait"` to the production PWA manifest in `vite.config.ts` so installed standalone Android PWAs lock portrait without requiring the Fullscreen API.
+- Simplify `src/core/motion-gesture.ts` (with constants in `src/core/constants.ts`) to a horizon-referenced eased tilt-to-turn steering and simulated gear/brake engine:
+  - Removes pitch acceleration/deceleration, stop-latch, `Set Flat Here` baseline capture, and live tuning sliders.
+  - Maps sideways phone roll relative to level with a `±6°` center deadzone (`0%`) and quadratic ease-out scaling up to `±30°` (`100%`) so full steering lock is easier and faster to reach.
+  - Adds gear speed targets (`1st`: `+35%`, `2nd`: `+65%`, `3rd`: `+100%`, `R`: `-50%`), cubic ease-out progressive braking (`20%` tap step or `>= 250 ms` hold full stop), and textured-floor scroll integration.
+- Build three reusable, session-independent cockpit UI components under `src/components/`:
+  - `GearBox.tsx`: speed-holding `3rd` / `2nd` / `1st` / `R` selector; re-tapping an attenuated active gear restores its full speed.
+  - `BrakePedal.tsx`: tap-vs-hold progressive brake pedal (short tap `< 250 ms` steps speed down by `20%`, long hold `>= 250 ms` smoothly brakes to `0%` and clears active gear).
+  - `VehicleStage.tsx`: bird's-eye virtual vehicle over a scrolling textured floor (downward for forward, upward for reverse, frozen with `✋` at `0%`), pivoting front wheels with dashed max-steering-angle guides, an explicit `0%` centered/homed indicator, and a speed/gear/steering dashboard.
+- Simplify `src/bench/MotionLab.tsx` to host fullscreen portrait lock (`Start Motion` / `Stop Motion`), unexpected-rotation reset, `VehicleStage`, `GearBox`, and `BrakePedal` without `Set Flat Here`, `Zero Speed`, bullseye graph, or tuning sliders.
+- Clean up obsolete `Flat baseline` and `Stop-latch` entries from `openspec/glossary.md`.
+- Keep the existing `Hardware Bench | Motion Lab` switcher in `src/bench/BenchApp.tsx` and `"orientation": "portrait"` in `vite.config.ts`.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `motion-debug-ui`: Standalone Motion Lab sandbox for fullscreen portrait-locked motion sensor capture, 2D bullseye and crosshair deadzone visualization, combined roll steering and stop-latched pitch rate simulation, and live gesture parameter tuning.
+- `motion-debug-ui`: Standalone Motion Lab sandbox with fullscreen portrait orientation lock, eased horizon-referenced tilt-to-turn steering, reusable speed-holding `GearBox` and tap-vs-hold `BrakePedal` controls, and a bird's-eye `VehicleStage` with scrolling textured floor, max-angle wheel guides, centered `0%` indicator, and dashboard.
 
 ### Modified Capabilities
 
@@ -30,7 +30,7 @@ Before wiring phone motion-sensor control into `VehicleSession` and physical veh
 
 ## Impact
 
-- **Added Source Files:** `src/core/motion-gesture.ts`, `src/bench/MotionLab.tsx`.
-- **Modified Source Files:** `src/core/constants.ts`, `src/bench/BenchApp.tsx`, `vite.config.ts`.
-- **Documentation & Tests:** `openspec/glossary.md` (if recurring motion gesture terms are added), co-located unit tests (`src/core/motion-gesture.test.ts`, `src/bench/MotionLab.test.tsx`, `src/bench/BenchApp.test.tsx`), and integration tests under `src/__integration__/motion-lab.test.tsx`.
+- **Added Source Files:** `src/components/GearBox.tsx`, `src/components/BrakePedal.tsx`, `src/components/VehicleStage.tsx`.
+- **Modified Source Files:** `src/core/constants.ts`, `src/core/motion-gesture.ts`, `src/bench/MotionLab.tsx`, `src/bench/BenchApp.tsx`, `vite.config.ts`.
+- **Documentation & Tests:** `openspec/glossary.md`, co-located unit tests (`src/core/motion-gesture.test.ts`, `src/components/GearBox.test.tsx`, `src/components/BrakePedal.test.tsx`, `src/components/VehicleStage.test.tsx`, `src/bench/MotionLab.test.tsx`, `src/bench/BenchApp.test.tsx`), and integration tests in `src/__integration__/motion-lab.test.tsx`.
 - **Safety & Compatibility:** Zero BLE/LWP protocol changes, zero motor commands sent from Motion Lab, and no changes to `src/lwp/*`, `src/driver/*`, or `src/session/*`. Existing `mobile-cockpit-ui` planning artifacts remain untouched.

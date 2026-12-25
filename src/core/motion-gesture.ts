@@ -1,24 +1,24 @@
 import {
-  MOTION_ACCEL_RATE_PCT_PER_SEC,
-  MOTION_BRAKE_RATE_PCT_PER_SEC,
+  BRAKE_FULL_STOP_DURATION_MS,
+  MOTION_BRAKE_MIN_HOLD_PCT,
+  MOTION_BRAKE_STEP_PCT,
+  MOTION_FLOOR_MAX_PX_PER_SEC,
+  MOTION_FLOOR_TILE_PX,
   MOTION_MAX_DT_SEC,
-  MOTION_PITCH_DEADZONE_DEG,
-  MOTION_PITCH_MAX_DEG,
   MOTION_STEER_DEADZONE_DEG,
   MOTION_STEER_MAX_DEG,
 } from './constants.ts';
 
-export const MOTION_PITCH_ACTIONS = [
-  'flat-idle',
-  'flat-cruise',
-  'accel-forward',
-  'accel-reverse',
-  'braking',
-  'stop-latched',
-  'inverted',
-] as const;
+export const DRIVE_GEARS = ['3', '2', '1', 'R'] as const;
 
-export type MotionPitchAction = (typeof MOTION_PITCH_ACTIONS)[number];
+export type DriveGear = (typeof DRIVE_GEARS)[number];
+
+export const DRIVE_GEAR_META = {
+  '3': { label: '3rd', shortLabel: '3rd', speedPct: 100 },
+  '2': { label: '2nd', shortLabel: '2nd', speedPct: 65 },
+  '1': { label: '1st', shortLabel: '1st', speedPct: 35 },
+  R: { label: 'Reverse', shortLabel: 'R', speedPct: -50 },
+} as const satisfies Record<DriveGear, { label: string; shortLabel: string; speedPct: number }>;
 
 export const MOTION_LOCK_STATUSES = ['inactive', 'locked', 'unlocked-fallback'] as const;
 
@@ -33,268 +33,256 @@ export const MOTION_SENSOR_STATUSES = [
 
 export type MotionSensorStatus = (typeof MOTION_SENSOR_STATUSES)[number];
 
-export interface Vec3 {
-  x: number;
-  y: number;
-  z: number;
-}
-
-export interface MotionBaseline {
-  u0: Vec3;
-  betaDeg: number;
-  gammaDeg: number;
-}
-
-export interface MotionRelativeAngles {
-  /** Positive when top edge points downward (forward intention); negative when pointing upward (reverse). */
-  relPitchDownDeg: number;
-  /** Positive when tilted right (right steering); negative when tilted left. */
-  relRollRightDeg: number;
-  /** True when device or baseline-relative surface normal points downward (face-down). */
+export interface RollSample {
+  /** Positive when tilted right (right turn); negative when tilted left. */
+  rollRightDeg: number;
+  /** True when the phone is flipped screen-down past vertical. */
   isInverted: boolean;
 }
 
-export interface MotionGestureConfig {
-  steerDeadzoneDeg: number;
-  steerMaxDeg: number;
-  pitchDeadzoneDeg: number;
-  pitchMaxDeg: number;
-  accelRatePctPerSec: number;
-  brakeRatePctPerSec: number;
-}
-
-export interface MotionGestureState {
-  /** Simulated speed in [-100, +100]. Positive = forward, negative = reverse. */
-  speedPct: number;
-  /** Simulated steering in [-100, +100]. Positive = right, negative = left. */
+export interface SteeringOutput {
+  steerNorm: number;
   steerPct: number;
-  /** True after opposing deceleration reaches 0%; blocks further ramping until pitch returns flat. */
-  stopLatched: boolean;
-  pitchAction: MotionPitchAction;
+  isCentered: boolean;
 }
 
-export interface BullseyeOffsets {
-  /** Horizontal offset normalized by steerMaxDeg, clamped to [-1.15, 1.15]. Positive = right. */
-  x: number;
-  /** Vertical offset normalized by pitchMaxDeg, clamped to [-1.15, 1.15]. Negative = up (FWD). */
-  y: number;
+export interface MotionBrakeRamp {
+  startSpeedPct: number;
+  targetSpeedPct: number;
+  elapsedMs: number;
+  durationMs: number;
 }
 
-export const DEFAULT_MOTION_GESTURE_CONFIG: MotionGestureConfig = {
-  steerDeadzoneDeg: MOTION_STEER_DEADZONE_DEG,
-  steerMaxDeg: MOTION_STEER_MAX_DEG,
-  pitchDeadzoneDeg: MOTION_PITCH_DEADZONE_DEG,
-  pitchMaxDeg: MOTION_PITCH_MAX_DEG,
-  accelRatePctPerSec: MOTION_ACCEL_RATE_PCT_PER_SEC,
-  brakeRatePctPerSec: MOTION_BRAKE_RATE_PCT_PER_SEC,
-};
+export interface MotionDriveState {
+  activeGear: DriveGear | null;
+  speedPct: number;
+  targetSpeedPct: number;
+  brakeRamp: MotionBrakeRamp | null;
+  steerPct: number;
+  isCentered: boolean;
+  isInverted: boolean;
+  /** Repeating vertical offset [0, MOTION_FLOOR_TILE_PX) for the scrolling floor texture. */
+  floorOffsetPx: number;
+}
 
-export const INITIAL_MOTION_GESTURE_STATE: MotionGestureState = {
+export const INITIAL_MOTION_DRIVE_STATE: MotionDriveState = {
+  activeGear: null,
   speedPct: 0,
+  targetSpeedPct: 0,
+  brakeRamp: null,
   steerPct: 0,
-  stopLatched: false,
-  pitchAction: 'flat-idle',
+  isCentered: true,
+  isInverted: false,
+  floorOffsetPx: 0,
 };
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
-const BULLSEYE_MAX_OFFSET = 1.15;
-const SCREEN_UP_EPSILON = 1e-6;
+const INVERTED_Z_THRESHOLD = -0.15;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/**
- * Converts W3C DeviceOrientationEvent (beta, gamma) into the device-frame
- * unit "up" vector (earth +Z expressed in device coordinates), independent of alpha.
- */
-export function orientationToUpVector(betaDeg: number, gammaDeg: number): Vec3 {
-  const beta = betaDeg * DEG_TO_RAD;
-  const gamma = gammaDeg * DEG_TO_RAD;
-  const cosB = Math.cos(beta);
-  return {
-    x: -cosB * Math.sin(gamma),
-    y: Math.sin(beta),
-    z: cosB * Math.cos(gamma),
-  };
+function wrapFloorOffset(offsetPx: number): number {
+  return ((offsetPx % MOTION_FLOOR_TILE_PX) + MOTION_FLOOR_TILE_PX) % MOTION_FLOOR_TILE_PX;
 }
 
 /**
- * Captures the current resting phone posture as a flat baseline when valid and screen-up.
+ * Extracts horizon-referenced sideways roll from W3C DeviceOrientationEvent (beta, gamma).
+ * Returns null when angles are non-finite.
  */
-export function captureMotionBaseline(betaDeg: number, gammaDeg: number): MotionBaseline | null {
+export function extractRollFromOrientation(
+  betaDeg: number,
+  gammaDeg: number,
+): RollSample | null {
   if (!Number.isFinite(betaDeg) || !Number.isFinite(gammaDeg)) {
     return null;
   }
-  const u0 = orientationToUpVector(betaDeg, gammaDeg);
-  if (u0.z <= SCREEN_UP_EPSILON) {
-    return null;
-  }
-  return { u0, betaDeg, gammaDeg };
+  const beta = betaDeg * DEG_TO_RAD;
+  const gamma = gammaDeg * DEG_TO_RAD;
+  const cosB = Math.cos(beta);
+  const ux = -cosB * Math.sin(gamma);
+  const uz = cosB * Math.cos(gamma);
+
+  return {
+    rollRightDeg: -Math.asin(clamp(ux, -1, 1)) * RAD_TO_DEG || 0,
+    isInverted: uz < INVERTED_Z_THRESHOLD,
+  };
 }
 
 /**
- * Computes baseline-relative pitch and roll angles via minimal Rodrigues rotation
- * mapping baseline normal u0 -> (0, 0, 1), avoiding Euler gimbal-lock coupling.
+ * Maps sideways roll into eased steering output.
+ * Inside ±deadzoneDeg holds centered 0%; beyond deadzone applies quadratic ease-out
+ * (1 - (1 - t)^2) so reaching high/max steering feels faster and more effortless.
  */
-export function extractRelativeAngles(
-  betaDeg: number,
-  gammaDeg: number,
-  baseline: MotionBaseline,
-): MotionRelativeAngles {
-  const u = orientationToUpVector(betaDeg, gammaDeg);
-  const { u0 } = baseline;
-
-  // v = u0 x (0, 0, 1) = (u0.y, -u0.x, 0), c = u0.z
-  const vx = u0.y;
-  const vy = -u0.x;
-  const c = u0.z;
-
-  // v x u
-  const cx = vy * u.z;
-  const cy = -vx * u.z;
-  const cz = vx * u.y - vy * u.x;
-
-  // v x (v x u)
-  const ccx = vy * cz;
-  const ccy = -vx * cz;
-  const ccz = vx * cy - vy * cx;
-
-  const scale = 1 / (1 + c);
-  const uRelX = u.x + cx + ccx * scale;
-  const uRelY = u.y + cy + ccy * scale;
-  const uRelZ = u.z + cz + ccz * scale;
-
-  const isInverted = u.z <= SCREEN_UP_EPSILON || uRelZ <= SCREEN_UP_EPSILON;
-  const relPitchDownDeg = -Math.asin(clamp(uRelY, -1, 1)) * RAD_TO_DEG || 0;
-  const relRollRightDeg = -Math.asin(clamp(uRelX, -1, 1)) * RAD_TO_DEG || 0;
-
-  return { relPitchDownDeg, relRollRightDeg, isInverted };
-}
-
-/**
- * Maps an angle inside ±deadzoneDeg to 0 and linearly scales beyond deadzoneDeg to ±1 at maxDeg.
- */
-export function normalizeDeadzoneAxis(
-  angleDeg: number,
-  deadzoneDeg: number,
-  maxDeg: number,
-): number {
+export function computeEasedSteering(
+  rollRightDeg: number,
+  deadzoneDeg = MOTION_STEER_DEADZONE_DEG,
+  maxDeg = MOTION_STEER_MAX_DEG,
+): SteeringOutput {
   const dz = Math.max(0, deadzoneDeg);
-  const absAngle = Math.abs(angleDeg);
-  if (absAngle <= dz) {
-    return 0;
+  const absRoll = Math.abs(rollRightDeg);
+  if (absRoll <= dz) {
+    return { steerNorm: 0, steerPct: 0, isCentered: true };
   }
   const span = Math.max(1, maxDeg - dz);
-  const magnitude = clamp((absAngle - dz) / span, 0, 1);
-  return Math.sign(angleDeg) * magnitude;
-}
-
-/**
- * Converts relative angles into normalized 2D bullseye dot offsets.
- * Pointing downward (+pitchDown) maps upward (-y) toward FWD.
- */
-export function computeBullseyeOffsets(
-  angles: MotionRelativeAngles,
-  config: MotionGestureConfig,
-): BullseyeOffsets {
-  const steerMax = Math.max(1, config.steerMaxDeg);
-  const pitchMax = Math.max(1, config.pitchMaxDeg);
-  return {
-    x: clamp(angles.relRollRightDeg / steerMax, -BULLSEYE_MAX_OFFSET, BULLSEYE_MAX_OFFSET) || 0,
-    y: -clamp(angles.relPitchDownDeg / pitchMax, -BULLSEYE_MAX_OFFSET, BULLSEYE_MAX_OFFSET) || 0,
-  };
-}
-
-/**
- * Advances the simulated vehicle speed, steering, and stop-latch state by one frame.
- */
-export function stepMotionGesture(
-  prev: MotionGestureState,
-  angles: MotionRelativeAngles,
-  dtSec: number,
-  config: MotionGestureConfig,
-): MotionGestureState {
-  if (angles.isInverted) {
-    return {
-      speedPct: prev.speedPct,
-      steerPct: 0,
-      stopLatched: prev.stopLatched,
-      pitchAction: 'inverted',
-    };
-  }
-
-  const dt = clamp(dtSec, 0, MOTION_MAX_DT_SEC);
-  const steerNorm = normalizeDeadzoneAxis(
-    angles.relRollRightDeg,
-    config.steerDeadzoneDeg,
-    config.steerMaxDeg,
-  );
-  const pitchNorm = normalizeDeadzoneAxis(
-    angles.relPitchDownDeg,
-    config.pitchDeadzoneDeg,
-    config.pitchMaxDeg,
-  );
+  const t = clamp((absRoll - dz) / span, 0, 1);
+  const eased = 1 - (1 - t) * (1 - t);
+  const steerNorm = Math.sign(rollRightDeg) * eased;
   const steerPct = Math.round(steerNorm * 100) || 0;
-
-  if (pitchNorm === 0) {
-    return {
-      speedPct: prev.speedPct,
-      steerPct,
-      stopLatched: false,
-      pitchAction: prev.speedPct === 0 ? 'flat-idle' : 'flat-cruise',
-    };
-  }
-
-  if (prev.stopLatched) {
-    return {
-      speedPct: 0,
-      steerPct,
-      stopLatched: true,
-      pitchAction: 'stop-latched',
-    };
-  }
-
-  const pitchSign = Math.sign(pitchNorm);
-  const speedSign = Math.sign(prev.speedPct);
-
-  if (prev.speedPct === 0 || pitchSign === speedSign) {
-    const nextSpeed = clamp(prev.speedPct + pitchNorm * config.accelRatePctPerSec * dt, -100, 100);
-    return {
-      speedPct: nextSpeed || 0,
-      steerPct,
-      stopLatched: false,
-      pitchAction: pitchNorm > 0 ? 'accel-forward' : 'accel-reverse',
-    };
-  }
-
-  const nextSpeed = prev.speedPct + pitchNorm * config.brakeRatePctPerSec * dt;
-  if (nextSpeed === 0 || Math.sign(nextSpeed) !== speedSign) {
-    return {
-      speedPct: 0,
-      steerPct,
-      stopLatched: true,
-      pitchAction: 'stop-latched',
-    };
-  }
-
   return {
-    speedPct: nextSpeed,
+    steerNorm,
     steerPct,
-    stopLatched: false,
-    pitchAction: 'braking',
+    isCentered: steerPct === 0,
   };
 }
 
 /**
- * Resets simulated speed to 0% and clears any active stop-latch while preserving steering.
+ * Engages a speed-holding gear, canceling any active brake ramp.
+ * Re-selecting an active gear attenuated by braking restores its full target speed.
  */
-export function resetMotionSpeed(prev: MotionGestureState): MotionGestureState {
+export function selectDriveGear(state: MotionDriveState, gear: DriveGear): MotionDriveState {
+  const speedPct = DRIVE_GEAR_META[gear].speedPct;
   return {
-    speedPct: 0,
-    steerPct: prev.steerPct,
-    stopLatched: false,
-    pitchAction: prev.pitchAction === 'inverted' ? 'inverted' : 'flat-idle',
+    ...state,
+    activeGear: gear,
+    speedPct,
+    targetSpeedPct: speedPct,
+    brakeRamp: null,
+  };
+}
+
+/**
+ * Applies a short-tap progressive brake step (20% of full speed toward 0%).
+ * Snaps target to 0% and clears active gear if remaining magnitude falls below the stop threshold.
+ */
+export function triggerBrakeStep(state: MotionDriveState): MotionDriveState {
+  const currentTarget = state.targetSpeedPct;
+  if (currentTarget === 0 && state.speedPct === 0) {
+    return {
+      ...state,
+      activeGear: null,
+      brakeRamp: null,
+    };
+  }
+
+  const refSpeed = currentTarget !== 0 ? currentTarget : state.speedPct;
+  const direction = Math.sign(refSpeed);
+  const nextMag = Math.max(0, Math.abs(refSpeed) - MOTION_BRAKE_STEP_PCT);
+  const stopsFully = nextMag < MOTION_BRAKE_MIN_HOLD_PCT;
+  const nextTarget = stopsFully ? 0 : direction * nextMag;
+
+  return {
+    ...state,
+    activeGear: stopsFully ? null : state.activeGear,
+    targetSpeedPct: nextTarget,
+    brakeRamp: {
+      startSpeedPct: state.speedPct,
+      targetSpeedPct: nextTarget,
+      elapsedMs: 0,
+      durationMs: BRAKE_FULL_STOP_DURATION_MS,
+    },
+  };
+}
+
+/**
+ * Engages a smooth progressive full stop and clears active gear immediately.
+ */
+export function triggerBrakeFullStop(state: MotionDriveState): MotionDriveState {
+  if (state.speedPct === 0) {
+    return {
+      ...state,
+      activeGear: null,
+      targetSpeedPct: 0,
+      brakeRamp: null,
+    };
+  }
+
+  return {
+    ...state,
+    activeGear: null,
+    targetSpeedPct: 0,
+    brakeRamp: {
+      startSpeedPct: state.speedPct,
+      targetSpeedPct: 0,
+      elapsedMs: 0,
+      durationMs: BRAKE_FULL_STOP_DURATION_MS,
+    },
+  };
+}
+
+/**
+ * Advances eased tilt steering, active cubic ease-out brake ramps, and textured floor scrolling.
+ */
+export function stepMotionDrive(
+  state: MotionDriveState,
+  rollSample: RollSample | null,
+  dtSec: number,
+): MotionDriveState {
+  const dt = clamp(dtSec, 0, MOTION_MAX_DT_SEC);
+
+  let steerPct = state.steerPct;
+  let isCentered = state.isCentered;
+  let isInverted = state.isInverted;
+
+  if (rollSample !== null) {
+    if (rollSample.isInverted) {
+      steerPct = 0;
+      isCentered = true;
+      isInverted = true;
+    } else {
+      const steer = computeEasedSteering(rollSample.rollRightDeg);
+      steerPct = steer.steerPct;
+      isCentered = steer.isCentered;
+      isInverted = false;
+    }
+  }
+
+  let speedPct = state.speedPct;
+  let activeGear = state.activeGear;
+  let brakeRamp = state.brakeRamp;
+
+  if (brakeRamp !== null) {
+    const elapsedMs = brakeRamp.elapsedMs + dt * 1000;
+    const u = Math.min(1, elapsedMs / Math.max(1, brakeRamp.durationMs));
+    if (u >= 1) {
+      speedPct = brakeRamp.targetSpeedPct;
+      brakeRamp = null;
+      if (speedPct === 0) {
+        activeGear = null;
+      }
+    } else {
+      const remaining = 1 - u;
+      speedPct =
+        brakeRamp.targetSpeedPct +
+        (brakeRamp.startSpeedPct - brakeRamp.targetSpeedPct) * remaining ** 3;
+      brakeRamp = { ...brakeRamp, elapsedMs };
+    }
+  }
+
+  const floorOffsetPx = wrapFloorOffset(
+    state.floorOffsetPx + (speedPct / 100) * MOTION_FLOOR_MAX_PX_PER_SEC * dt,
+  );
+
+  return {
+    activeGear,
+    speedPct,
+    targetSpeedPct: state.targetSpeedPct,
+    brakeRamp,
+    steerPct,
+    isCentered,
+    isInverted,
+    floorOffsetPx,
+  };
+}
+
+/**
+ * Resets simulated speed, active gear, brake ramp, and steering while keeping the floor frozen in place.
+ */
+export function resetMotionDrive(state: MotionDriveState): MotionDriveState {
+  return {
+    ...INITIAL_MOTION_DRIVE_STATE,
+    floorOffsetPx: state.floorOffsetPx,
   };
 }

@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
 import { BenchApp } from '../bench/BenchApp.tsx';
+import { BRAKE_TAP_MAX_MS } from '../core/constants.ts';
 import { VehicleSession } from '../session/vehicle-session.ts';
 
 function dispatchOrientation(beta: number, gamma: number): void {
@@ -11,6 +12,12 @@ function dispatchOrientation(beta: number, gamma: number): void {
   Object.defineProperty(event, 'beta', { value: beta });
   Object.defineProperty(event, 'gamma', { value: gamma });
   window.dispatchEvent(event);
+}
+
+function dispatchPointer(target: Element, type: string, pointerId = 1): void {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'pointerId', { value: pointerId });
+  target.dispatchEvent(event);
 }
 
 function createMemoryStorage(): Storage {
@@ -82,7 +89,7 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     vi.restoreAllMocks();
   });
 
-  it('preserves an active hub session and sends zero hub motor commands while running Motion Lab', async () => {
+  it('preserves an active hub session and sends zero hub motor commands during gear, brake, and tilt interactions', async () => {
     const adapter = new MockHubAdapter('hub-motion-iso', 'Buggy');
     const session = new VehicleSession(adapter);
 
@@ -118,29 +125,36 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     const toggleBtn = container.querySelector(
       '[data-testid="motion-toggle-btn"]',
     ) as HTMLButtonElement;
+    const gear2 = container.querySelector('[data-testid="gear-btn-2"]') as HTMLButtonElement;
+    const gearR = container.querySelector('[data-testid="gear-btn-R"]') as HTMLButtonElement;
+    const brakePedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
+
     await act(async () => {
       toggleBtn.click();
     });
 
-    // Run combined forward accel + steering, flat cruise, braking to stop-latch, re-arm, and switch back
     await act(async () => {
-      dispatchOrientation(25, 0);
-      dispatchOrientation(-5, 20);
-      vi.advanceTimersByTime(1000);
-      dispatchOrientation(25, 0);
-      vi.advanceTimersByTime(200);
-      dispatchOrientation(55, -20);
-      vi.advanceTimersByTime(1500);
-      dispatchOrientation(25, -10);
+      gear2.click();
+      dispatchOrientation(0, 18);
       vi.advanceTimersByTime(100);
+      dispatchPointer(brakePedal, 'pointerdown', 1);
+      vi.advanceTimersByTime(80);
+      dispatchPointer(brakePedal, 'pointerup', 1);
+      vi.advanceTimersByTime(900);
+      gearR.click();
+      dispatchOrientation(0, -18);
+      vi.advanceTimersByTime(100);
+      dispatchPointer(brakePedal, 'pointerdown', 2);
+      vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
+      dispatchPointer(brakePedal, 'pointerup', 2);
+      vi.advanceTimersByTime(900);
     });
 
-    expect(container.querySelector('[data-testid="motion-speed-readout"]')?.textContent).toBe('0%');
+    expect(container.querySelector('[data-testid="dashboard-speed"]')?.textContent).toBe('0%');
     expect(adapter.isConnected()).toBe(true);
     expect(session.getState()).toBe('READY');
     expect(adapter.sentPackets.length).toBe(txCountBeforeMotionLab);
 
-    // Switching back to Bench keeps the hub connected and clean
     await act(async () => {
       benchTab.click();
     });

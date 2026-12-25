@@ -1,325 +1,233 @@
 import { describe, it, expect } from 'vitest';
 import {
-  DEFAULT_MOTION_GESTURE_CONFIG,
-  INITIAL_MOTION_GESTURE_STATE,
-  captureMotionBaseline,
-  computeBullseyeOffsets,
-  extractRelativeAngles,
-  normalizeDeadzoneAxis,
-  orientationToUpVector,
-  resetMotionSpeed,
-  stepMotionGesture,
-  type MotionGestureConfig,
-  type MotionGestureState,
-  type MotionRelativeAngles,
+  BRAKE_FULL_STOP_DURATION_MS,
+  MOTION_FLOOR_TILE_PX,
+} from './constants.ts';
+import {
+  DRIVE_GEARS,
+  DRIVE_GEAR_META,
+  INITIAL_MOTION_DRIVE_STATE,
+  computeEasedSteering,
+  extractRollFromOrientation,
+  resetMotionDrive,
+  selectDriveGear,
+  stepMotionDrive,
+  triggerBrakeFullStop,
+  triggerBrakeStep,
+  type MotionDriveState,
 } from './motion-gesture.ts';
 
-function anglesOf(
-  relPitchDownDeg: number,
-  relRollRightDeg: number,
-  isInverted = false,
-): MotionRelativeAngles {
-  return { relPitchDownDeg, relRollRightDeg, isInverted };
-}
-
-function advanceTicks(
-  start: MotionGestureState,
-  angles: MotionRelativeAngles,
-  ticks: number,
-  dtSec = 0.05,
-  config: MotionGestureConfig = DEFAULT_MOTION_GESTURE_CONFIG,
-): MotionGestureState {
+function advanceSeconds(
+  start: MotionDriveState,
+  totalSec: number,
+  rollSample: { rollRightDeg: number; isInverted: boolean } | null = null,
+  stepSec = 0.05,
+): MotionDriveState {
   let state = start;
-  for (let i = 0; i < ticks; i += 1) {
-    state = stepMotionGesture(state, angles, dtSec, config);
+  const steps = Math.round(totalSec / stepSec);
+  for (let i = 0; i < steps; i += 1) {
+    state = stepMotionDrive(state, rollSample, stepSec);
   }
   return state;
 }
 
-describe('motion-gesture engine', () => {
-  describe('orientationToUpVector & captureMotionBaseline', () => {
-    it('maps flat screen-up phone to (0, 0, 1)', () => {
-      const up = orientationToUpVector(0, 0);
-      expect(up.x).toBeCloseTo(0, 6);
-      expect(up.y).toBeCloseTo(0, 6);
-      expect(up.z).toBeCloseTo(1, 6);
+describe('motion-gesture engine (horizon roll, gears, braking, floor scroll)', () => {
+  describe('extractRollFromOrientation', () => {
+    it('returns null for non-finite inputs', () => {
+      expect(extractRollFromOrientation(Number.NaN, 0)).toBeNull();
+      expect(extractRollFromOrientation(0, Number.POSITIVE_INFINITY)).toBeNull();
     });
 
-    it('rejects non-finite and screen-down postures when capturing baseline', () => {
-      expect(captureMotionBaseline(Number.NaN, 0)).toBeNull();
-      expect(captureMotionBaseline(0, Number.POSITIVE_INFINITY)).toBeNull();
-      expect(captureMotionBaseline(120, 0)).toBeNull();
-      expect(captureMotionBaseline(0, 95)).toBeNull();
-      expect(captureMotionBaseline(90, 0)).toBeNull();
+    it('extracts level 0° roll when flat or tilted forward without sideways roll', () => {
+      const flat = extractRollFromOrientation(0, 0)!;
+      expect(flat.rollRightDeg).toBeCloseTo(0, 5);
+      expect(flat.isInverted).toBe(false);
 
-      const valid = captureMotionBaseline(35, 0);
-      expect(valid).not.toBeNull();
-      expect(valid?.u0.z).toBeGreaterThan(0);
-    });
-  });
-
-  describe('extractRelativeAngles', () => {
-    it('zeroes relative pitch and roll at the captured resting baseline', () => {
-      const baseline = captureMotionBaseline(35, 10)!;
-      const rel = extractRelativeAngles(35, 10, baseline);
-      expect(rel.relPitchDownDeg).toBeCloseTo(0, 5);
-      expect(rel.relRollRightDeg).toBeCloseTo(0, 5);
-      expect(rel.isInverted).toBe(false);
+      const pitched = extractRollFromOrientation(35, 0)!;
+      expect(pitched.rollRightDeg).toBeCloseTo(0, 5);
+      expect(pitched.isInverted).toBe(false);
     });
 
-    it('maps downward pitch to positive forward angle and upward pitch to negative reverse angle', () => {
-      const baseline = captureMotionBaseline(30, 0)!;
-      const down = extractRelativeAngles(10, 0, baseline);
-      expect(down.relPitchDownDeg).toBeCloseTo(20, 4);
-      expect(down.relRollRightDeg).toBeCloseTo(0, 4);
+    it('maps right tilt to positive roll and left tilt to negative roll', () => {
+      const right = extractRollFromOrientation(0, 20)!;
+      expect(right.rollRightDeg).toBeCloseTo(20, 4);
 
-      const up = extractRelativeAngles(50, 0, baseline);
-      expect(up.relPitchDownDeg).toBeCloseTo(-20, 4);
-      expect(up.relRollRightDeg).toBeCloseTo(0, 4);
+      const left = extractRollFromOrientation(0, -20)!;
+      expect(left.rollRightDeg).toBeCloseTo(-20, 4);
     });
 
-    it('maps right tilt to positive roll and left tilt to negative roll without gimbal-lock jumps', () => {
-      const baseline = captureMotionBaseline(40, 0)!;
-      const right = extractRelativeAngles(40, 25, baseline);
-      expect(right.relRollRightDeg).toBeGreaterThan(15);
-      expect(right.isInverted).toBe(false);
-
-      const left = extractRelativeAngles(40, -25, baseline);
-      expect(left.relRollRightDeg).toBeLessThan(-15);
-      expect(left.isInverted).toBe(false);
-    });
-
-    it('detects screen-down inversion past vertical', () => {
-      const baseline = captureMotionBaseline(20, 0)!;
-      expect(extractRelativeAngles(110, 0, baseline).isInverted).toBe(true);
-      expect(extractRelativeAngles(-100, 0, baseline).isInverted).toBe(true);
-      expect(extractRelativeAngles(0, 110, baseline).isInverted).toBe(true);
+    it('flags screen-down inversion past vertical threshold', () => {
+      expect(extractRollFromOrientation(110, 0)?.isInverted).toBe(true);
+      expect(extractRollFromOrientation(0, 120)?.isInverted).toBe(true);
+      expect(extractRollFromOrientation(30, 0)?.isInverted).toBe(false);
     });
   });
 
-  describe('normalizeDeadzoneAxis & steering scaling', () => {
-    it('outputs 0 inside deadzone, scales linearly to 1 at max, and clamps beyond max', () => {
-      expect(normalizeDeadzoneAxis(0, 6, 30)).toBe(0);
-      expect(normalizeDeadzoneAxis(6, 6, 30)).toBe(0);
-      expect(normalizeDeadzoneAxis(-6, 6, 30)).toBe(0);
-      expect(normalizeDeadzoneAxis(18, 6, 30)).toBeCloseTo(0.5, 6);
-      expect(normalizeDeadzoneAxis(-18, 6, 30)).toBeCloseTo(-0.5, 6);
-      expect(normalizeDeadzoneAxis(45, 6, 30)).toBe(1);
-      expect(normalizeDeadzoneAxis(-45, 6, 30)).toBe(-1);
+  describe('computeEasedSteering', () => {
+    it('holds centered 0% steering inside ±deadzone', () => {
+      expect(computeEasedSteering(0)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
+      expect(computeEasedSteering(6)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
+      expect(computeEasedSteering(-6)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
     });
 
-    it('handles degenerate max <= deadzone without dividing by zero', () => {
-      expect(normalizeDeadzoneAxis(10, 10, 10)).toBe(0);
-      expect(normalizeDeadzoneAxis(15, 10, 10)).toBe(1);
-    });
-  });
+    it('applies quadratic ease-out beyond deadzone so halfway tilt reaches 75% and clamps at ±100%', () => {
+      const halfRight = computeEasedSteering(18); // t = (18 - 6) / (30 - 6) = 0.5 -> 1 - 0.25 = 0.75
+      expect(halfRight.steerNorm).toBeCloseTo(0.75, 5);
+      expect(halfRight.steerPct).toBe(75);
+      expect(halfRight.isCentered).toBe(false);
 
-  describe('computeBullseyeOffsets', () => {
-    it('maps downward pitch upward (-y), right tilt rightward (+x), and clamps to ±1.15', () => {
-      const mid = computeBullseyeOffsets(anglesOf(15, -15), DEFAULT_MOTION_GESTURE_CONFIG);
-      expect(mid.x).toBeCloseTo(-0.5, 5);
-      expect(mid.y).toBeCloseTo(-0.5, 5);
+      const halfLeft = computeEasedSteering(-18);
+      expect(halfLeft.steerNorm).toBeCloseTo(-0.75, 5);
+      expect(halfLeft.steerPct).toBe(-75);
+      expect(halfLeft.isCentered).toBe(false);
 
-      const extreme = computeBullseyeOffsets(anglesOf(-60, 60), DEFAULT_MOTION_GESTURE_CONFIG);
-      expect(extreme.x).toBe(1.15);
-      expect(extreme.y).toBe(1.15);
+      expect(computeEasedSteering(30)).toEqual({ steerNorm: 1, steerPct: 100, isCentered: false });
+      expect(computeEasedSteering(55)).toEqual({ steerNorm: 1, steerPct: 100, isCentered: false });
+      expect(computeEasedSteering(-55)).toEqual({ steerNorm: -1, steerPct: -100, isCentered: false });
     });
   });
 
-  describe('stepMotionGesture state machine', () => {
-    it('keeps flat idle at 0% and tracks steering inside pitch deadzone', () => {
-      const next = stepMotionGesture(
-        INITIAL_MOTION_GESTURE_STATE,
-        anglesOf(3, 18),
-        0.05,
-        DEFAULT_MOTION_GESTURE_CONFIG,
-      );
-      expect(next.speedPct).toBe(0);
-      expect(next.steerPct).toBe(50);
-      expect(next.stopLatched).toBe(false);
-      expect(next.pitchAction).toBe('flat-idle');
+  describe('selectDriveGear & brake pedal ramps', () => {
+    it('maps 3rd, 2nd, 1st, and Reverse gears to expected speed targets', () => {
+      expect(DRIVE_GEARS).toEqual(['3', '2', '1', 'R']);
+      expect(DRIVE_GEAR_META['3'].speedPct).toBe(100);
+      expect(DRIVE_GEAR_META['2'].speedPct).toBe(65);
+      expect(DRIVE_GEAR_META['1'].speedPct).toBe(35);
+      expect(DRIVE_GEAR_META.R.speedPct).toBe(-50);
+
+      const g1 = selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '1');
+      expect(g1.activeGear).toBe('1');
+      expect(g1.speedPct).toBe(35);
+      expect(g1.targetSpeedPct).toBe(35);
+      expect(g1.brakeRamp).toBeNull();
+
+      const rev = selectDriveGear(g1, 'R');
+      expect(rev.activeGear).toBe('R');
+      expect(rev.speedPct).toBe(-50);
     });
 
-    it('accelerates forward when pointing down, holds cruise when flat, brakes upward to stop-latch, and requires flat to re-arm while steering', () => {
-      // Point down at max pitch (30 deg) for 1 second -> +50% forward
-      const fwd = advanceTicks(INITIAL_MOTION_GESTURE_STATE, anglesOf(30, 18), 20, 0.05);
-      expect(fwd.speedPct).toBeCloseTo(50, 4);
-      expect(fwd.steerPct).toBe(50);
-      expect(fwd.pitchAction).toBe('accel-forward');
-      expect(fwd.stopLatched).toBe(false);
+    it('steps forward and reverse speed down by 20% smoothly on short tap and keeps active gear', () => {
+      const g2 = selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '2'); // +65%
+      const tapped = triggerBrakeStep(g2);
+      expect(tapped.activeGear).toBe('2');
+      expect(tapped.targetSpeedPct).toBe(45);
+      expect(tapped.brakeRamp).not.toBeNull();
 
-      // Return pitch to flat while keeping right turn -> holds 50% cruise
-      const cruise = stepMotionGesture(fwd, anglesOf(0, 18), 0.1, DEFAULT_MOTION_GESTURE_CONFIG);
-      expect(cruise.speedPct).toBeCloseTo(50, 4);
-      expect(cruise.steerPct).toBe(50);
-      expect(cruise.pitchAction).toBe('flat-cruise');
+      // Halfway through cubic ease-out ramp should already have dropped most of the step
+      const mid = advanceSeconds(tapped, (BRAKE_FULL_STOP_DURATION_MS / 1000) * 0.5);
+      expect(mid.speedPct).toBeGreaterThan(45);
+      expect(mid.speedPct).toBeLessThan(50);
 
-      // Point upward at max pitch -> brakes at 90%/s -> still moving after 0.3s (50 - 27 = 23%)
-      const braking = advanceTicks(cruise, anglesOf(-30, -18), 6, 0.05);
-      expect(braking.speedPct).toBeCloseTo(23, 4);
-      expect(braking.steerPct).toBe(-50);
-      expect(braking.pitchAction).toBe('braking');
-      expect(braking.stopLatched).toBe(false);
+      // Completed ramp settles at +45% with 2nd gear still active
+      const done = advanceSeconds(mid, (BRAKE_FULL_STOP_DURATION_MS / 1000) * 0.6);
+      expect(done.speedPct).toBe(45);
+      expect(done.brakeRamp).toBeNull();
+      expect(done.activeGear).toBe('2');
 
-      // Continue braking past zero -> clamps to 0% and latches without reversing
-      const latched = advanceTicks(braking, anglesOf(-30, -18), 10, 0.05);
-      expect(latched.speedPct).toBe(0);
-      expect(latched.steerPct).toBe(-50);
-      expect(latched.stopLatched).toBe(true);
-      expect(latched.pitchAction).toBe('stop-latched');
+      // Re-selecting attenuated active gear restores full +65% immediately
+      const restored = selectDriveGear(done, '2');
+      expect(restored.speedPct).toBe(65);
+      expect(restored.targetSpeedPct).toBe(65);
 
-      // Continued upward pitch stays latched at 0%
-      const stillLatchedSame = stepMotionGesture(
-        latched,
-        anglesOf(-30, -18),
-        0.1,
-        DEFAULT_MOTION_GESTURE_CONFIG,
-      );
-      expect(stillLatchedSame.speedPct).toBe(0);
-      expect(stillLatchedSame.stopLatched).toBe(true);
-      expect(stillLatchedSame.pitchAction).toBe('stop-latched');
-
-      // Jumping directly to opposite (downward) pitch without pausing flat stays latched
-      const stillLatchedOpposite = stepMotionGesture(
-        stillLatchedSame,
-        anglesOf(30, -18),
-        0.1,
-        DEFAULT_MOTION_GESTURE_CONFIG,
-      );
-      expect(stillLatchedOpposite.speedPct).toBe(0);
-      expect(stillLatchedOpposite.stopLatched).toBe(true);
-      expect(stillLatchedOpposite.pitchAction).toBe('stop-latched');
-
-      // Returning pitch inside flat deadzone while holding left steering clears latch
-      const rearmed = stepMotionGesture(
-        stillLatchedOpposite,
-        anglesOf(2, -18),
-        0.05,
-        DEFAULT_MOTION_GESTURE_CONFIG,
-      );
-      expect(rearmed.speedPct).toBe(0);
-      expect(rearmed.steerPct).toBe(-50);
-      expect(rearmed.stopLatched).toBe(false);
-      expect(rearmed.pitchAction).toBe('flat-idle');
-
-      // Now pointing upward accelerates in reverse
-      const rev = advanceTicks(rearmed, anglesOf(-30, -18), 10, 0.05);
-      expect(rev.speedPct).toBeCloseTo(-25, 4);
-      expect(rev.steerPct).toBe(-50);
-      expect(rev.pitchAction).toBe('accel-reverse');
+      // Reverse step: -50% -> -30%
+      const rev = selectDriveGear(INITIAL_MOTION_DRIVE_STATE, 'R');
+      const revTapped = triggerBrakeStep(rev);
+      expect(revTapped.targetSpeedPct).toBe(-30);
+      expect(revTapped.activeGear).toBe('R');
+      const revDone = advanceSeconds(revTapped, 0.9);
+      expect(revDone.speedPct).toBe(-30);
     });
 
-    it('brakes reverse motion when pointing downward and latches at 0% without moving forward', () => {
-      const revCruise: MotionGestureState = {
-        speedPct: -40,
-        steerPct: 0,
-        stopLatched: false,
-        pitchAction: 'flat-cruise',
+    it('snaps brake tap to 0% and clears active gear when remaining speed falls below threshold', () => {
+      const lowSpeed: MotionDriveState = {
+        ...selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '1'),
+        speedPct: 22,
+        targetSpeedPct: 22,
       };
-      const braking = advanceTicks(revCruise, anglesOf(30, 0), 4, 0.05);
-      expect(braking.speedPct).toBeCloseTo(-22, 4);
-      expect(braking.pitchAction).toBe('braking');
+      const tapped = triggerBrakeStep(lowSpeed);
+      expect(tapped.targetSpeedPct).toBe(0);
+      expect(tapped.activeGear).toBeNull();
 
-      const latched = advanceTicks(braking, anglesOf(30, 0), 10, 0.05);
-      expect(latched.speedPct).toBe(0);
-      expect(latched.stopLatched).toBe(true);
-      expect(latched.pitchAction).toBe('stop-latched');
+      const stopped = advanceSeconds(tapped, 0.9);
+      expect(stopped.speedPct).toBe(0);
+      expect(stopped.brakeRamp).toBeNull();
+
+      // Tapping brake at 0% is a safe no-op
+      const idleTap = triggerBrakeStep(INITIAL_MOTION_DRIVE_STATE);
+      expect(idleTap.speedPct).toBe(0);
+      expect(idleTap.brakeRamp).toBeNull();
     });
 
-    it('scales ramp rate proportionally with pitch angle and caps at max pitch angle', () => {
-      const gentleAngle = 18.5; // halfway between 7° deadzone and 30° max -> 0.5
-      const gentle = stepMotionGesture(
-        INITIAL_MOTION_GESTURE_STATE,
-        anglesOf(gentleAngle, 0),
-        0.1,
-        DEFAULT_MOTION_GESTURE_CONFIG,
-      );
-      const full = stepMotionGesture(
-        INITIAL_MOTION_GESTURE_STATE,
-        anglesOf(30, 0),
-        0.1,
-        DEFAULT_MOTION_GESTURE_CONFIG,
-      );
-      const overMax = stepMotionGesture(
-        INITIAL_MOTION_GESTURE_STATE,
-        anglesOf(50, 0),
-        0.1,
-        DEFAULT_MOTION_GESTURE_CONFIG,
-      );
+    it('full stop brake clears active gear immediately and ramps smoothly to 0%', () => {
+      const g3 = selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '3');
+      const stopping = triggerBrakeFullStop(g3);
+      expect(stopping.activeGear).toBeNull();
+      expect(stopping.targetSpeedPct).toBe(0);
+      expect(stopping.brakeRamp).not.toBeNull();
 
-      expect(gentle.speedPct).toBeCloseTo(full.speedPct * 0.5, 5);
-      expect(overMax.speedPct).toBeCloseTo(full.speedPct, 5);
+      const done = advanceSeconds(stopping, 0.9);
+      expect(done.speedPct).toBe(0);
+      expect(done.brakeRamp).toBeNull();
+
+      // Full stop when already at 0% stays clean without ramp
+      const idleStop = triggerBrakeFullStop(INITIAL_MOTION_DRIVE_STATE);
+      expect(idleStop.brakeRamp).toBeNull();
+    });
+  });
+
+  describe('stepMotionDrive floor scroll, screen-down guard, and resetMotionDrive', () => {
+    it('scrolls floor downward for forward, upward for reverse, wraps cleanly, and freezes at 0%', () => {
+      const fwd = selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '3');
+      const fwdMoved = advanceSeconds(fwd, 0.5);
+      expect(fwdMoved.floorOffsetPx).toBeGreaterThanOrEqual(0);
+      expect(fwdMoved.floorOffsetPx).toBeLessThan(MOTION_FLOOR_TILE_PX);
+
+      const fwdSingle = stepMotionDrive(fwd, null, 0.05);
+      expect(fwdSingle.floorOffsetPx).toBeGreaterThan(0);
+
+      const rev = selectDriveGear(INITIAL_MOTION_DRIVE_STATE, 'R');
+      const revSingle = stepMotionDrive(rev, null, 0.05);
+      expect(revSingle.floorOffsetPx).toBeLessThan(MOTION_FLOOR_TILE_PX);
+      expect(revSingle.floorOffsetPx).toBeGreaterThan(0);
+
+      const idleAfter = stepMotionDrive(
+        { ...INITIAL_MOTION_DRIVE_STATE, floorOffsetPx: 12 },
+        null,
+        0.1,
+      );
+      expect(idleAfter.floorOffsetPx).toBe(12);
     });
 
-    it('clamps speed to ±100% and clamps dt to MOTION_MAX_DT_SEC', () => {
-      const hugeDt = stepMotionGesture(
-        INITIAL_MOTION_GESTURE_STATE,
-        anglesOf(30, 0),
-        5.0,
-        DEFAULT_MOTION_GESTURE_CONFIG,
+    it('zeroes steering while screen-down and recovers when returned upright', () => {
+      const inverted = stepMotionDrive(
+        INITIAL_MOTION_DRIVE_STATE,
+        { rollRightDeg: 25, isInverted: true },
+        0.05,
       );
-      expect(hugeDt.speedPct).toBeCloseTo(5, 5); // 50%/s * 0.1s cap
-
-      const maxFwd = advanceTicks(INITIAL_MOTION_GESTURE_STATE, anglesOf(30, 0), 30, 0.1);
-      expect(maxFwd.speedPct).toBe(100);
-
-      const maxRev = advanceTicks(INITIAL_MOTION_GESTURE_STATE, anglesOf(-30, 0), 30, 0.1);
-      expect(maxRev.speedPct).toBe(-100);
-    });
-
-    it('zeroes steering and pauses speed ramping when screen is inverted, then resumes upright', () => {
-      const moving: MotionGestureState = {
-        speedPct: 40,
-        steerPct: 60,
-        stopLatched: false,
-        pitchAction: 'accel-forward',
-      };
-      const inverted = stepMotionGesture(
-        moving,
-        anglesOf(30, 25, true),
-        0.1,
-        DEFAULT_MOTION_GESTURE_CONFIG,
-      );
-      expect(inverted.speedPct).toBe(40);
       expect(inverted.steerPct).toBe(0);
-      expect(inverted.pitchAction).toBe('inverted');
+      expect(inverted.isCentered).toBe(true);
+      expect(inverted.isInverted).toBe(true);
 
-      const recovered = stepMotionGesture(
+      const upright = stepMotionDrive(
         inverted,
-        anglesOf(30, 18, false),
-        0.1,
-        DEFAULT_MOTION_GESTURE_CONFIG,
+        { rollRightDeg: 18, isInverted: false },
+        0.05,
       );
-      expect(recovered.speedPct).toBeGreaterThan(40);
-      expect(recovered.steerPct).toBe(50);
-      expect(recovered.pitchAction).toBe('accel-forward');
+      expect(upright.steerPct).toBe(75);
+      expect(upright.isCentered).toBe(false);
+      expect(upright.isInverted).toBe(false);
     });
 
-    it('resetMotionSpeed zeroes speed and clears stop-latch while keeping steering and inverted state', () => {
-      const latched: MotionGestureState = {
-        speedPct: 0,
-        steerPct: 40,
-        stopLatched: true,
-        pitchAction: 'stop-latched',
+    it('resetMotionDrive clears speed, gear, brake ramp, and steering while preserving floor offset', () => {
+      const active: MotionDriveState = {
+        ...triggerBrakeStep(selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '3')),
+        steerPct: 80,
+        isCentered: false,
+        floorOffsetPx: 37,
       };
-      expect(resetMotionSpeed(latched)).toEqual({
-        speedPct: 0,
-        steerPct: 40,
-        stopLatched: false,
-        pitchAction: 'flat-idle',
-      });
-
-      const inverted: MotionGestureState = {
-        speedPct: 55,
-        steerPct: 0,
-        stopLatched: true,
-        pitchAction: 'inverted',
-      };
-      expect(resetMotionSpeed(inverted)).toEqual({
-        speedPct: 0,
-        steerPct: 0,
-        stopLatched: false,
-        pitchAction: 'inverted',
+      expect(resetMotionDrive(active)).toEqual({
+        ...INITIAL_MOTION_DRIVE_STATE,
+        floorOffsetPx: 37,
       });
     });
   });

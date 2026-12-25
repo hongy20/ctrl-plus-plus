@@ -2,103 +2,83 @@
 
 ## Context
 
-See `proposal.md` (Why) for motivation. Currently, `src/bench/BenchApp.tsx` is the live entry point mounted in `src/main.tsx`, wired directly to `VehicleSession`, and `vite.config.ts` does not specify a manifest `orientation`. Existing ESLint `no-restricted-imports` rules in `eslint.config.js` enforce that:
+See `proposal.md` (Why) for motivation. After testing the initial Motion Lab preview on a real phone, we confirmed portrait locking (`requestFullscreen()` + `screen.orientation.lock('portrait-primary')` + PWA manifest `orientation: 'portrait'`) and tilt-to-turn steering work well, while pitch-based acceleration/deceleration feels unintuitive.
 
-- `src/core/*` cannot import from `lwp/`, `driver/`, `session/`, or any UI module (`components/`, `hooks/`, `lifecycle/`, `bench/`, `App`).
-- `src/bench/*` cannot import from `lwp/` or `driver/`.
-- TypeScript `enum` declarations and annotated `as const` declarations are forbidden; use plain `as const` tuples/objects and derive union types.
-
-This change builds a phone-testable **Motion Lab** sandbox alongside `BenchApp` using local simulated state so we can validate portrait locking and tune the combined roll+pitch gesture model on real hardware via the GitHub Pages HTTPS PR preview before integrating into `VehicleSession` or `mobile-cockpit-ui`.
+ESLint `no-restricted-imports` rules in `eslint.config.js` keep `src/core/*` free of DOM/UI/higher-layer imports and prevent `src/components/*` and `src/bench/*` from importing `src/lwp/*` or `src/driver/*`. TypeScript `enum` declarations and annotated `as const` declarations are forbidden; use plain `as const` tuples/objects and derive union types.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- Provide a pure, gimbal-lock-free 3D pitch/tilt projection and stop-latched gesture simulation engine in `src/core/motion-gesture.ts` reusable by future cockpit UI work.
-- Test portrait orientation lock (`requestFullscreen()` + `screen.orientation.lock('portrait-primary')` + PWA manifest `orientation: 'portrait'`) with clean fallbacks and unexpected-rotation reset on mobile browsers.
-- Give real-time visual feedback on a 2D bullseye pad with independent crosshair deadzone bands, active action badges, and live parameter tuning sliders.
-- Keep Motion Lab completely isolated from Bluetooth/hub motor commands even when a hub is connected on the Bench workspace.
+- Replace pitch throttle, stop-latch, `Set Flat Here`, `Zero Speed`, bullseye graph, and tuning sliders with a clean, phone-ready control loop: **eased horizon-referenced roll steering**, a reusable **`GearBox`**, a reusable **`BrakePedal`**, and a reusable bird's-eye **`VehicleStage`**.
+- Keep `GearBox`, `BrakePedal`, and `VehicleStage` purely prop-driven under `src/components/` so the final cockpit UI can reuse them directly without coupling to `MotionLab`.
+- Keep Motion Lab completely isolated from Bluetooth/hub motor commands (`MotionLab` accepts no `VehicleSession` prop).
 
 **Non-Goals:**
-- Sending drive, brake, steering, or any BLE commands from Motion Lab.
-- Modifying `src/lwp/*`, `src/driver/*`, `src/session/*`, or the existing `openspec/changes/mobile-cockpit-ui/` planning artifacts.
-- Bypassing OS orientation restrictions on iOS WebKit (unsupported APIs fall back cleanly to unlocked status + rotation safety reset).
+- Sending drive, brake, steering, or BLE commands from Motion Lab.
+- Modifying `src/lwp/*`, `src/driver/*`, `src/session/*`, or `openspec/changes/mobile-cockpit-ui/`.
 
 ## Decisions
 
-### 1. Module Layout & Layer Boundaries
-- `src/core/constants.ts`: default tuning constants:
+### 1. Module Layout
+- `src/core/constants.ts`:
   - `MOTION_STEER_DEADZONE_DEG = 6`
   - `MOTION_STEER_MAX_DEG = 30`
-  - `MOTION_PITCH_DEADZONE_DEG = 7`
-  - `MOTION_PITCH_MAX_DEG = 30`
-  - `MOTION_ACCEL_RATE_PCT_PER_SEC = 50`
-  - `MOTION_BRAKE_RATE_PCT_PER_SEC = 90`
   - `MOTION_MAX_DT_SEC = 0.1`
-- `src/core/motion-gesture.ts`: pure, DOM-free types (`as const` unions for `MotionPitchAction`, `MotionOrientationLockStatus`), default config object, 3D gravity vector baseline capture and relative angle extraction, crosshair deadzone normalization, and `stepMotionGesture(...)`. Zero imports from DOM/React/UI or higher layers.
-- `src/bench/MotionLab.tsx`: standalone React sandbox component managing `DeviceOrientationEvent` permission/listener lifecycle, fullscreen + portrait lock, unexpected-rotation detection, `requestAnimationFrame` simulation loop, 2D bullseye + crosshair deadzone SVG/CSS visualizer, active-action badges, bidirectional speed gauge, `Set Flat Here`, `Zero Speed`, and live tuning sliders with `Reset Defaults`.
-- `src/bench/BenchApp.tsx`: top-level `Bench` | `Motion Lab` segmented view switcher (`activeView: 'bench' | 'motion'`, default `'bench'`). `BenchApp` keeps its `session` subscriptions and lifecycle guards active while toggling which view renders; `MotionLab` accepts no `session` prop so motor isolation is enforced structurally.
-- `vite.config.ts`: add `orientation: 'portrait'` to `VitePWA` `manifest` for installed standalone Android PWAs.
+  - `MOTION_BRAKE_STEP_PCT = 20`
+  - `MOTION_BRAKE_MIN_HOLD_PCT = 5`
+  - `MOTION_FLOOR_TILE_PX = 64`
+  - `MOTION_FLOOR_MAX_PX_PER_SEC = 240`
+- `src/core/motion-gesture.ts`: pure TS engine exporting `DRIVE_GEARS`, `DRIVE_GEAR_META`, `MOTION_LOCK_STATUSES`, `MOTION_SENSOR_STATUSES`, `extractRollFromOrientation`, `computeEasedSteering`, `selectDriveGear`, `triggerBrakeStep`, `triggerBrakeFullStop`, `stepMotionDrive`, and `resetMotionDrive`.
+- `src/components/GearBox.tsx`: reusable prop-driven gear selector (`3rd`, `2nd`, `1st`, `R`).
+- `src/components/BrakePedal.tsx`: reusable prop-driven tap-vs-hold brake pedal (`BRAKE_TAP_MAX_MS = 250`).
+- `src/components/VehicleStage.tsx`: reusable prop-driven bird's-eye SVG vehicle with scrolling textured floor pattern, dashed max-steering-angle wheel guides, explicit centered `0%` indicator, `✋` stop overlay, screen-down pill, and compact speed/gear/steering dashboard.
+- `src/bench/MotionLab.tsx`: lightweight shell combining fullscreen portrait lock lifecycle, unexpected-rotation reset, `VehicleStage`, `GearBox`, and `BrakePedal`.
+- `src/bench/BenchApp.tsx` & `vite.config.ts`: unchanged switcher and `orientation: 'portrait'` manifest field.
 
-*Alternative considered:* Adding a separate HTML entry point or URL route for Motion Lab. Rejected because `BenchApp` already builds into GitHub Pages PR previews without router/fallback config changes, and a segmented switcher lets operators jump between Bench and Motion Lab in one tap without disconnecting a hub.
-
-### 2. 3D Gravity-Vector Baseline & Gimbal-Lock-Free Tilt/Pitch Extraction
-From W3C `DeviceOrientationEvent` `(beta, gamma)` (ignoring compass `alpha` to avoid magnetic drift), compute the device-frame unit "up" vector (inverse of `R_x(beta) * R_y(gamma)` applied to `(0, 0, 1)`):
+### 2. Horizon-Referenced Roll & Quadratic Ease-Out Steering
+Compute the device-frame "up" vector's X and Z components from W3C `DeviceOrientationEvent` `(beta, gamma)`:
 
 ```text
 ux = -cos(betaRad) * sin(gammaRad)
-uy =  sin(betaRad)
 uz =  cos(betaRad) * cos(gammaRad)
+isInverted   = uz < -0.15
+rollRightDeg = -asin(clamp(ux, -1, 1)) * (180 / Math.PI) || 0
 ```
 
-- **Screen-down guard:** When `uz <= 0` (phone flipped face-down past vertical), mark `isInverted = true`, output `steerPct = 0`, and freeze speed ramping (`pitchAction = 'inverted'`).
-- **Baseline capture (`captureMotionBaseline(beta, gamma)`):** Requires `uz > 0`. Stores the resting unit normal `u0 = (ux0, uy0, uz0)`.
-- **Minimal Rodrigues rotation mapping `u0 -> zHat = (0, 0, 1)`:**
-  - `v = u0 × zHat = (u0.y, -u0.x, 0)`, `c = u0.z` (`1 + c > 1` for all valid baselines where `u0.z > 0`).
-  - `uRel = u + (v × u) + (v × (v × u)) / (1 + c)`.
-  - `relPitchDownDeg = -asin(clamp(uRel.y, -1, 1)) * (180 / Math.PI)` (`> 0` pointing top edge downward = Forward; `< 0` pointing upward = Reverse).
-  - `relRollRightDeg = -asin(clamp(uRel.x, -1, 1)) * (180 / Math.PI)` (`> 0` tilting right = Right steer; `< 0` tilting left = Left steer).
-
-*Alternative considered:* Direct Euler subtraction (`beta - beta0`, `gamma - gamma0`). Rejected because `gamma` jumps wildly near steep `beta` angles (gimbal lock) and couples pitch with roll when the phone rests at a comfortable remote-controller tilt (`~30°–45°`).
-
-### 3. Independent Crosshair Deadzone Normalization & Pitch Stop-Latch State Machine
-Normalize each axis independently so steering stays active while pitch is flat (cruising or re-arming stop-latch):
+- Removing pitch throttle removes the need for a custom baseline capture (`Set Flat Here`). The roll angle is naturally referenced to gravity's horizon (`0°` when level left-to-right).
+- Quadratic ease-out beyond the `±6°` deadzone makes reaching near-max steering effortless:
 
 ```text
-normalizeAxis(angleDeg, deadzoneDeg, maxDeg):
-  if |angleDeg| <= deadzoneDeg -> 0
-  else -> sign(angleDeg) * clamp((|angleDeg| - deadzoneDeg) / max(1, maxDeg - deadzoneDeg), 0, 1)
+t     = clamp((|rollRightDeg| - 6) / (30 - 6), 0, 1)
+eased = 1 - (1 - t)^2
+steerNorm = sign(rollRightDeg) * eased   (0 inside ±6°)
+steerPct  = Math.round(steerNorm * 100) || 0
 ```
 
-- `steerNorm = normalizeAxis(relRollRightDeg, config.steerDeadzoneDeg, config.steerMaxDeg)` (`steerPct = Math.round(steerNorm * 100)`).
-- `pitchNorm = normalizeAxis(relPitchDownDeg, config.pitchDeadzoneDeg, config.pitchMaxDeg)`.
-- State: `{ speedPct: number (-100..100), stopLatched: boolean, pitchAction, steerPct }`.
-- `MotionPitchAction` values (`as const`): `'flat-idle'`, `'flat-cruise'`, `'accel-forward'`, `'accel-reverse'`, `'braking'`, `'stop-latched'`, `'inverted'`.
-- Per step with `dt = clamp(dtSec, 0, MOTION_MAX_DT_SEC)`:
-  1. If `isInverted`: `steerPct = 0`, `speedPct` unchanged, `pitchAction = 'inverted'` (keep `stopLatched` as-is).
-  2. Else if `pitchNorm === 0`: `stopLatched = false`, `speedPct` unchanged, `pitchAction = speedPct === 0 ? 'flat-idle' : 'flat-cruise'`.
-  3. Else if `stopLatched`: `speedPct = 0`, `pitchAction = 'stop-latched'` (ignores both `+` and `-` `pitchNorm` until a sample with `pitchNorm === 0` arrives).
-  4. Else if `speedPct === 0` or `Math.sign(pitchNorm) === Math.sign(speedPct)`: accelerate by `pitchNorm * config.accelRatePctPerSec * dt`, clamped to `[-100, 100]`, `pitchAction = pitchNorm > 0 ? 'accel-forward' : 'accel-reverse'`.
-  5. Else (`Math.sign(pitchNorm) !== Math.sign(speedPct)`): brake toward `0` by `pitchNorm * config.brakeRatePctPerSec * dt`; if the step reaches or crosses `0`, clamp `speedPct = 0`, set `stopLatched = true`, and set `pitchAction = 'stop-latched'`; otherwise set `pitchAction = 'braking'`.
+Halfway between deadzone and max (`18°`), `t = 0.5` yields `eased = 0.75` (`75%`) instead of `50%`.
 
-### 4. Fullscreen, Portrait Orientation Lock & Rotation Safety Net
-- Inside the `Start Motion` click handler (preserving transient user activation):
-  1. Check `DeviceOrientationEvent` availability; if `requestPermission` exists (iOS/Bluefy), await it and abort with an error badge if denied.
-  2. Call `document.documentElement.requestFullscreen?.()` (catching/ignoring rejection so unsupported browsers continue cleanly). Track whether Motion Lab initiated fullscreen.
-  3. Call `screen.orientation?.lock?.('portrait-primary')`, setting lock status to `'locked'` on resolve or `'unlocked-fallback'` when absent/rejected.
-  4. Capture the current `screen.orientation?.angle ?? 0` as the session baseline angle and attach `deviceorientation` + orientation-change (`screen.orientation` `'change'` / `window` `'orientationchange'`) listeners.
-- If the orientation angle changes while the session runs without a lock, zero `speedPct` and `steerPct`, clear `stopLatched`, clear the flat baseline so the next posture can re-center cleanly, and display a rotation warning until `Set Flat Here` or restart.
-- On `Stop Motion` or `MotionLab` unmount: cancel `requestAnimationFrame`, detach listeners, call `screen.orientation?.unlock?.()`, and call `document.exitFullscreen?.()` only if Motion Lab entered fullscreen and `document.fullscreenElement` is active.
+### 3. Speed-Holding Gear Box & Cubic Ease-Out Progressive Braking
+- Gear targets (`DRIVE_GEAR_META`): `'3': +100%`, `'2': +65%`, `'1': +35%`, `'R': -50%`.
+- Selecting a gear (including re-tapping an attenuated active gear) sets `activeGear = gear`, `speedPct = targetSpeedPct = gearSpeed`, and cancels any active brake ramp.
+- **Tap brake (`< 250 ms`):** lowers `|targetSpeedPct|` by `MOTION_BRAKE_STEP_PCT` (`20%`) in the current travel direction; if remaining magnitude `< MOTION_BRAKE_MIN_HOLD_PCT` (`5%`), target snaps to `0%` and `activeGear` clears.
+- **Hold brake (`>= 250 ms`):** fires immediately when the hold timer hits `250 ms`, sets `targetSpeedPct = 0`, clears `activeGear`, and ramps smoothly to `0%`.
+- Both brake modes use the same cubic ease-out curve as `src/driver/braking.ts` over `BRAKE_FULL_STOP_DURATION_MS` (`800 ms`):
+  `speedPct = target + (start - target) * (1 - u)^3`.
 
-### 5. 2D Bullseye Coordinate Convention
-- Dot normalized position:
-  - `x = clamp(relRollRightDeg / Math.max(1, config.steerMaxDeg), -1.15, 1.15)`
-  - `y = -clamp(relPitchDownDeg / Math.max(1, config.pitchMaxDeg), -1.15, 1.15)`
-  (Pointing downward / `+Forward` moves the dot UP toward `FWD`; pointing upward / `-Reverse` moves the dot DOWN toward `REV`.)
-- Render full-span horizontal pitch-flat band (`|relPitchDownDeg| <= pitchDeadzoneDeg`), vertical steering-straight band (`|relRollRightDeg| <= steerDeadzoneDeg`), center flat intersection circle/ellipse, and outer maximum-tilt border. Highlight the horizontal pitch-flat band and pitch badge distinctly when `pitchAction === 'stop-latched'`.
+### 4. Bird's-Eye Vehicle Stage & Scrolling Textured Floor
+- Floor texture uses an SVG `<pattern width="64" height="64" patternUnits="userSpaceOnUse">` with grid lines, center dashed lane stripe, and grit dots, shifted vertically by `patternTransform="translate(0 <floorOffsetPx>)"`.
+- Scroll update per step (`dt = clamp(dtSec, 0, MOTION_MAX_DT_SEC)`):
+  `floorOffsetPx = ((floorOffsetPx + (speedPct / 100) * 240 * dt) % 64 + 64) % 64`.
+  Forward (`speedPct > 0`) increases `floorOffsetPx`, scrolling the floor downward under the upward-facing car; reverse scrolls upward; `0%` freezes motion and shows the `✋` badge.
+- Front wheels pivot up to `±35°` proportional to `steerPct`, framed by dashed max-angle lines (`strokeDasharray="4 4"`) and a center straight guide highlighted in emerald when `isCentered` (`0%`).
+
+### 5. Orientation Lock Lifecycle & Simulation Loop
+- `Start Motion` keeps the exact user-activation flow: `DeviceOrientationEvent.requestPermission()` (when present) → `requestFullscreen?.()` → `screen.orientation?.lock?.('portrait-primary')` → attach `deviceorientation` + orientation-change listeners.
+- Unexpected screen orientation change while unlocked resets `speedPct`, `activeGear`, and steering to stopped/centered and displays a warning cleared on the next gear selection or restart.
+- Running the `20 ms` interval while `MotionLab` is mounted lets the user test `GearBox`, `BrakePedal`, and scrolling floor even on desktop browsers without motion sensors.
 
 ## Risks / Trade-offs
 
-- **iOS WebKit lacks `screen.orientation.lock()` and ignores manifest `orientation`** → Fall back gracefully to `'unlocked-fallback'` status badge plus unexpected-rotation reset; users on iOS can enable Control Center Portrait Lock manually.
-- **`requestFullscreen()` rejected or exited by system gesture on Android** → Keep motion session running in `'unlocked-fallback'` status instead of aborting, and surface the current lock state clearly so the operator knows whether lock held.
-- **Noisy or infrequent `deviceorientation` events when phone rests still** → Integrate speed using `requestAnimationFrame` with the latest sensor sample and clamp `dt <= MOTION_MAX_DT_SEC` (`0.1 s`) to prevent sudden jumps after tab stalls.
-- **Co-existing `mobile-cockpit-ui` change still plans direct-angle tilt** → Kept completely untouched in this change; once Motion Lab feel is validated on-phone, a follow-up update/change can fold the proven constants and `src/core/motion-gesture.ts` into the cockpit `DriveTab`.
+- **No calibration for skewed wrists when tilting:** Horizon-referenced roll assumes the user holds the phone reasonably level left-to-right; the `±6°` deadzone absorbs small posture drift without requiring a manual re-center button.
+- **iOS WebKit lacks `screen.orientation.lock()`:** Retains `'unlocked-fallback'` badge and unexpected-rotation reset safety net.
+- **`jsdom` PointerEvent capture quirks:** `BrakePedal` guards `el.setPointerCapture?.(e.pointerId)` so unit tests run cleanly without polyfills.

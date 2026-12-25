@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { BRAKE_TAP_MAX_MS } from '../core/constants.ts';
 import { MotionLab } from './MotionLab.tsx';
 
 function dispatchOrientation(beta: number | null, gamma: number | null): void {
@@ -11,11 +12,10 @@ function dispatchOrientation(beta: number | null, gamma: number | null): void {
   window.dispatchEvent(event);
 }
 
-function setRangeValue(input: HTMLInputElement, value: number): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-  setter?.call(input, String(value));
-  input.dispatchEvent(new Event('input', { bubbles: true }));
-  input.dispatchEvent(new Event('change', { bubbles: true }));
+function dispatchPointer(target: Element, type: string, pointerId = 1): void {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'pointerId', { value: pointerId });
+  target.dispatchEvent(event);
 }
 
 interface MockOrientationController {
@@ -125,96 +125,90 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     return el as HTMLElement;
   };
 
-  it('enters fullscreen, locks portrait, captures baseline, simulates combined gestures + stop-latch, and cleans up on Stop', async () => {
+  it('omits removed pitch/tuning/bullseye/re-center controls and runs full gear, brake, and eased tilt loop', async () => {
     const orientation = installScreenOrientation();
 
     await act(async () => {
       root.render(<MotionLab />);
     });
 
-    expect(byTestId('motion-lock-badge').textContent).toBe('Lock Inactive');
-    expect(byTestId('motion-sensor-badge').textContent).toBe('Sensors Inactive');
+    // Removed controls stay absent
+    expect(container.textContent).not.toContain('Set Flat Here');
+    expect(container.textContent).not.toContain('Zero Speed');
+    expect(container.textContent).not.toContain('Gesture Tuning');
+    expect(container.querySelector('[data-testid="motion-bullseye"]')).toBeNull();
 
+    // Starts stopped with hand stop badge and centered 0% steering
+    expect(byTestId('vehicle-stop-badge').textContent).toContain('✋');
+    expect(byTestId('steer-center-indicator').textContent).toBe('CENTERED · 0%');
+
+    // Start Motion locks portrait + fullscreen
     await act(async () => {
       byTestId('motion-toggle-btn').click();
     });
-
     expect(document.documentElement.requestFullscreen).toHaveBeenCalledTimes(1);
     expect(orientation.lock).toHaveBeenCalledWith('portrait-primary');
     expect(byTestId('motion-lock-badge').textContent).toBe('Portrait Locked');
     expect(byTestId('motion-sensor-badge').textContent).toBe('Sensors Active');
-    expect(byTestId('motion-toggle-btn').textContent).toBe('Stop Motion');
 
-    // First valid reading captures flat baseline (30, 0)
+    // Select 2nd gear -> +65%, scrolls floor downward, hides stop badge
     await act(async () => {
-      dispatchOrientation(30, 0);
+      byTestId('gear-btn-2').click();
+      vi.advanceTimersByTime(100);
     });
-    expect(byTestId('motion-pitch-badge').textContent).toContain('Flat (Idle)');
-    expect(byTestId('motion-steer-badge').textContent).toContain('Center 0%');
+    expect(byTestId('dashboard-gear').textContent).toBe('2nd');
+    expect(byTestId('dashboard-speed').textContent).toBe('+65%');
+    expect(container.querySelector('[data-testid="vehicle-stop-badge"]')).toBeNull();
+    const fwdTransform = byTestId('vehicle-floor-pattern').getAttribute('patternTransform');
+    expect(fwdTransform).not.toBe('translate(0 0.00)');
 
-    // Point downward (beta=0 -> +30° fwd) + tilt right (gamma=18)
+    // Tilt right halfway (18° from level) -> ease-out yields RIGHT 75%
     await act(async () => {
       dispatchOrientation(0, 18);
-      vi.advanceTimersByTime(1000);
+      vi.advanceTimersByTime(40);
     });
-    expect(byTestId('motion-pitch-badge').textContent).toContain('Accelerating Forward');
-    expect(byTestId('motion-steer-badge').textContent).toContain('Right');
-    const reachedSpeedText = byTestId('motion-speed-readout').textContent ?? '0%';
-    const reachedSpeed = parseInt(reachedSpeedText, 10);
-    expect(reachedSpeed).toBeGreaterThan(40);
-    expect(reachedSpeed).toBeLessThanOrEqual(50);
+    expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 75%');
+    expect(byTestId('steer-center-indicator').getAttribute('data-centered')).toBe('false');
 
-    // Bullseye dot moved upward (-y => top < 50%) and rightward (left > 50%)
-    const dotStyle = byTestId('bullseye-dot').style;
-    expect(parseFloat(dotStyle.top)).toBeLessThan(50);
-    expect(parseFloat(dotStyle.left)).toBeGreaterThan(50);
-
-    // Tilt left briefly to verify Left steering label
+    // Screen-down flips steering back to 0%
     await act(async () => {
-      dispatchOrientation(30, -18);
-      vi.advanceTimersByTime(20);
+      dispatchOrientation(120, 18);
+      vi.advanceTimersByTime(40);
     });
-    expect(byTestId('motion-steer-badge').textContent).toContain('Left');
+    expect(byTestId('vehicle-inverted-badge')).not.toBeNull();
+    expect(byTestId('steer-center-indicator').textContent).toBe('CENTERED · 0%');
 
-    // Return flat -> cruises at the reached forward speed
+    // Short brake tap steps +65% down to +45% keeping 2nd gear active
+    const pedal = byTestId('brake-pedal');
     await act(async () => {
-      dispatchOrientation(30, 0);
-      vi.advanceTimersByTime(200);
+      dispatchPointer(pedal, 'pointerdown', 1);
+      vi.advanceTimersByTime(80);
+      dispatchPointer(pedal, 'pointerup', 1);
+      vi.advanceTimersByTime(900);
     });
-    expect(byTestId('motion-pitch-badge').textContent).toContain('Flat (Cruising)');
-    expect(byTestId('motion-speed-readout').textContent).toBe(reachedSpeedText);
+    expect(byTestId('dashboard-gear').textContent).toBe('2nd');
+    expect(byTestId('dashboard-speed').textContent).toBe('+45%');
 
-    // Set Flat Here at tilted posture keeps speed unchanged and zeroes relative angles
+    // Re-tapping active 2nd gear restores +65%
     await act(async () => {
-      dispatchOrientation(20, 10);
-      vi.advanceTimersByTime(20);
+      byTestId('gear-btn-2').click();
     });
-    const speedBeforeRecenter = byTestId('motion-speed-readout').textContent;
-    await act(async () => {
-      byTestId('motion-set-flat-btn').click();
-    });
-    expect(byTestId('motion-speed-readout').textContent).toBe(speedBeforeRecenter);
-    expect(byTestId('motion-angles-readout').textContent).toContain('Pitch: 0.0°');
-    expect(byTestId('motion-angles-readout').textContent).toContain('Roll: 0.0°');
+    expect(byTestId('dashboard-speed').textContent).toBe('+65%');
 
-    // Point upward past max to brake to 0% and engage stop-latch
+    // Long press brake (>= 250ms) clears active gear immediately and ramps smoothly to 0%
     await act(async () => {
-      dispatchOrientation(55, 10);
-      vi.advanceTimersByTime(1500);
+      dispatchPointer(pedal, 'pointerdown', 2);
+      vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
     });
-    expect(byTestId('motion-speed-readout').textContent).toBe('0%');
-    expect(byTestId('motion-pitch-badge').getAttribute('data-latched')).toBe('true');
-    expect(byTestId('bullseye-pitch-flat-band').getAttribute('data-latched')).toBe('true');
-    expect(byTestId('motion-pitch-badge').textContent).toContain('Stop-Latched');
-
-    // Zero Speed clears stop-latch
+    expect(byTestId('dashboard-gear').textContent).toBe('STOP');
     await act(async () => {
-      byTestId('motion-zero-speed-btn').click();
+      dispatchPointer(pedal, 'pointerup', 2);
+      vi.advanceTimersByTime(900);
     });
-    expect(byTestId('motion-pitch-badge').getAttribute('data-latched')).toBe('false');
-    expect(byTestId('motion-pitch-badge').textContent).toContain('Flat (Idle)');
+    expect(byTestId('dashboard-speed').textContent).toBe('0%');
+    expect(byTestId('vehicle-stop-badge').textContent).toContain('✋');
 
-    // Stop Motion releases portrait lock and exits fullscreen
+    // Stop Motion releases lock, exits fullscreen, and keeps stopped
     await act(async () => {
       byTestId('motion-toggle-btn').click();
     });
@@ -224,7 +218,7 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     expect(byTestId('motion-sensor-badge').textContent).toBe('Sensors Inactive');
   });
 
-  it('falls back to Unlocked / Fallback when fullscreen and orientation lock are unsupported or rejected', async () => {
+  it('falls back to Unlocked / Fallback when fullscreen and orientation lock reject', async () => {
     installScreenOrientation({ lockReject: true });
     document.documentElement.requestFullscreen = vi.fn(async () => {
       throw new Error('Fullscreen denied');
@@ -242,7 +236,7 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     expect(byTestId('motion-sensor-badge').textContent).toBe('Sensors Active');
   });
 
-  it('resets speed and steering and shows rotation warning on unexpected screen rotation while unlocked', async () => {
+  it('resets speed, gear, and steering on unexpected screen rotation while unlocked and clears warning on gear tap', async () => {
     const orientation = installScreenOrientation({ omitLock: true });
 
     await act(async () => {
@@ -252,30 +246,27 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     await act(async () => {
       byTestId('motion-toggle-btn').click();
     });
-    expect(byTestId('motion-lock-badge').textContent).toBe('Unlocked / Fallback');
 
     await act(async () => {
-      dispatchOrientation(30, 0);
-      dispatchOrientation(0, 18);
-      vi.advanceTimersByTime(600);
+      byTestId('gear-btn-3').click();
+      dispatchOrientation(0, 20);
+      vi.advanceTimersByTime(60);
     });
-    expect(byTestId('motion-speed-readout').textContent).not.toBe('0%');
+    expect(byTestId('dashboard-speed').textContent).toBe('+100%');
 
-    // Simulate OS auto-rotate to 90°
     await act(async () => {
       orientation.emitChange(90);
     });
-
-    expect(byTestId('motion-speed-readout').textContent).toBe('0%');
-    expect(byTestId('motion-steer-badge').textContent).toContain('Center 0%');
+    expect(byTestId('dashboard-speed').textContent).toBe('0%');
+    expect(byTestId('dashboard-gear').textContent).toBe('STOP');
+    expect(byTestId('steer-center-indicator').textContent).toBe('CENTERED · 0%');
     expect(byTestId('motion-rotation-warning').textContent).toContain('rotated unexpectedly');
 
-    // Re-centering clears warning
     await act(async () => {
-      dispatchOrientation(30, 0);
-      byTestId('motion-set-flat-btn').click();
+      byTestId('gear-btn-R').click();
     });
     expect(container.querySelector('[data-testid="motion-rotation-warning"]')).toBeNull();
+    expect(byTestId('dashboard-speed').textContent).toBe('-50%');
   });
 
   it('handles missing DeviceOrientationEvent and denied/rejected requestPermission', async () => {
@@ -291,7 +282,6 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     expect(byTestId('motion-sensor-badge').textContent).toBe('Sensors Unsupported');
     expect(byTestId('motion-sensor-error').textContent).toContain('not supported');
 
-    // Denied permission
     class DeniedEvent extends Event {
       static requestPermission = vi.fn(async () => 'denied' as const);
     }
@@ -300,9 +290,7 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
       byTestId('motion-toggle-btn').click();
     });
     expect(byTestId('motion-sensor-badge').textContent).toBe('Permission Denied');
-    expect(byTestId('motion-sensor-error').textContent).toContain('denied');
 
-    // Thrown permission error
     class ThrowEvent extends Event {
       static requestPermission = vi.fn(async () => {
         throw new Error('blocked');
@@ -313,70 +301,6 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
       byTestId('motion-toggle-btn').click();
     });
     expect(byTestId('motion-sensor-badge').textContent).toBe('Permission Denied');
-  });
-
-  it('updates tuning sliders immediately, reflects screen-down pause, and restores defaults', async () => {
-    installScreenOrientation();
-
-    await act(async () => {
-      root.render(<MotionLab />);
-    });
-
-    await act(async () => {
-      byTestId('motion-toggle-btn').click();
-    });
-
-    const pitchDeadzone = container.querySelector(
-      'input[aria-label="Pitch Deadzone"]',
-    ) as HTMLInputElement;
-    const steerDeadzone = container.querySelector(
-      'input[aria-label="Steering Deadzone"]',
-    ) as HTMLInputElement;
-    const maxPitch = container.querySelector(
-      'input[aria-label="Max Pitch Angle"]',
-    ) as HTMLInputElement;
-    const maxSteer = container.querySelector(
-      'input[aria-label="Max Steering Angle"]',
-    ) as HTMLInputElement;
-    const accelRate = container.querySelector(
-      'input[aria-label="Acceleration Rate"]',
-    ) as HTMLInputElement;
-    const brakeRate = container.querySelector(
-      'input[aria-label="Braking Rate"]',
-    ) as HTMLInputElement;
-
-    const initialPitchBandHeight = byTestId('bullseye-pitch-flat-band').style.height;
-
-    await act(async () => {
-      setRangeValue(pitchDeadzone, 15);
-      setRangeValue(steerDeadzone, 12);
-      setRangeValue(maxPitch, 40);
-      setRangeValue(maxSteer, 45);
-      setRangeValue(accelRate, 100);
-      setRangeValue(brakeRate, 150);
-    });
-
-    expect(byTestId('bullseye-pitch-flat-band').style.height).not.toBe(initialPitchBandHeight);
-    expect(accelRate.value).toBe('100');
-
-    // Screen-down pause
-    await act(async () => {
-      dispatchOrientation(20, 0);
-      dispatchOrientation(120, 0);
-      vi.advanceTimersByTime(100);
-    });
-    expect(byTestId('motion-pitch-badge').textContent).toContain('Paused (Screen Down)');
-
-    // Reset Defaults
-    await act(async () => {
-      byTestId('motion-reset-defaults-btn').click();
-    });
-    expect(pitchDeadzone.value).toBe('7');
-    expect(steerDeadzone.value).toBe('6');
-    expect(maxPitch.value).toBe('30');
-    expect(maxSteer.value).toBe('30');
-    expect(accelRate.value).toBe('50');
-    expect(brakeRate.value).toBe('90');
   });
 
   it('releases listeners, orientation lock, and fullscreen on unmount', async () => {
@@ -397,7 +321,6 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     expect(orientation.unlock).toHaveBeenCalled();
     expect(exitFullscreenMock).toHaveBeenCalledTimes(1);
 
-    // Re-create root so afterEach unmount is a clean no-op
     root = createRoot(container);
   });
 });

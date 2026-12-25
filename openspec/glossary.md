@@ -30,8 +30,3 @@
 - **Continuous heading:** Unwrapped yaw in degrees from the hub's built-in orientation sensor (IMU, which fuses its gyroscope and accelerometer), tracking smoothly across `±180°` turns.
 - **Heading hold:** Session-scoped closed-loop steering assist using continuous heading to keep a straight course when steering intention is straight during driving or the 1-meter distance calibration drive (disengaged during pre-drive straight-tracking trim).
 - **Diagnostic session recording (trace):** Opt-in timestamped log of commands, hub traffic, state changes, and errors exported as JSON for offline replay (off by default in session; on by default on the bench workspace).
-
-### Motion & Teleop Controls
-
-- **Flat baseline:** Captured resting phone posture used as the `0°` neutral reference for relative sideways steering tilt and downward/upward pointing pitch.
-- **Stop-latch:** Safety state engaged when opposing pitch deceleration brings simulated speed to `0%`, blocking further downward or upward pointing commands until pitch returns inside the flat deadzone band.
