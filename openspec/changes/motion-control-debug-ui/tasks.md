@@ -7,6 +7,7 @@
 ## 2. Option B Vehicle Stage, Metallic T-Bar SVG & 5+R H-Gate
 
 - [x] 2.1 Rebuild the `'tbar'` SVG in `src/components/GearBox.tsx` to match the Option A mockup (brushed-steel slot bezel, dark inner channel, 3D T-bar grip with silver end-caps, stalk, glowing LED strip, detent ticks + sub-ticks, active highlight box) and expand `'hgate'` to a 3-column 5-speed + Reverse gate (`1/3/5`, `2/4/R`, `N`); verify tap and drag across all 7 slots in `src/components/GearBox.test.tsx`.
+- [x] 2.2 Replace `'tbar'` custom pointer drag with a native 7-step vertical range slider over the left slot channel (confining `gear-btn-*` buttons to the right label column), move `'hgate'` gear labels outside the H tracks with clean pockets and a text-free spherical knob, and animate the `'hgate'` knob orthogonally along the H channels via the Neutral crossbar; update `src/components/GearBox.test.tsx` and `src/__integration__/motion-lab.test.tsx`.
 
 ## 3. Fullscreen-Exit Auto-Stop & Quality Gates
 

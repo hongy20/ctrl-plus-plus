@@ -52,18 +52,22 @@ Tilting the phone left or right relative to level SHALL control simulated steeri
 - **THEN** simulated steering holds at `0%` with a screen-down badge and resumes normal steering when returned upright.
 
 ### Requirement: Swapped dual-style speed-holding gear shifter
-The workspace SHALL place the gear shifter on the right and switch live between a vertical T-bar slot shifter and a three-column manual H-pattern gate. Both styles SHALL support tap and drag selection of five forward gears (`1st`–`5th`), `Reverse`, and `Neutral` (smooth stop). Selecting a gear SHALL hold its speed (`20%`, `40%`, `60%`, `80%`, `100%`, or `50%` reverse) and cancel braking; re-selecting an attenuated gear SHALL restore full speed.
+The workspace SHALL place the gear shifter on the right and switch live between a stepped vertical T-bar slot slider and a three-column manual H-pattern gate with gear labels placed outside the H tracks. Both styles SHALL support tap and drag across five forward gears (`1st`–`5th`), `Reverse`, and `Neutral` (smooth stop), holding speed or restoring attenuated speed when re-selected. Switching gears on the H-pattern gate SHALL animate the shift knob along the H tracks.
 
-#### Scenario: Selecting 1st through 5th or Reverse sets and holds the matching speed
-- **WHEN** the user taps or drags to `1st`, `2nd`, `3rd`, `4th`, `5th`, or `Reverse` in either shifter style.
-- **THEN** simulated target speed updates to `+20%`, `+40%`, `+60%`, `+80%`, `+100%`, or `-50%` respectively and holds steady until changed or braked.
+#### Scenario: Dragging the stepped vertical T-bar slider or tapping its gear labels selects any gear
+- **WHEN** the user drags the stepped vertical T-bar slider or taps a gear label for `1st`, `2nd`, `3rd`, `4th`, `5th`, `Neutral`, or `Reverse`.
+- **THEN** simulated target speed updates to `+20%`, `+40%`, `+60%`, `+80%`, `+100%`, `0%` smooth stop, or `-50%` respectively without label overlays blocking the slider.
+
+#### Scenario: Switching gears on the H-pattern gate animates along the H tracks with outside labels
+- **WHEN** the user switches between gears on the three-column H-pattern gate.
+- **THEN** gear labels stay visible outside the H tracks and the shift knob animates along the vertical channels and neutral crossbar to reach the selected pocket.
 
 #### Scenario: Re-selecting an attenuated active gear restores full gear speed
 - **WHEN** a short brake tap lowers speed while `5th` gear stays active and the user selects `5th` gear again.
 - **THEN** the active brake ramp cancels and speed returns to full `+100%`.
 
 #### Scenario: Selecting Neutral smoothly stops the vehicle and clears active gear
-- **WHEN** the vehicle is moving and the user taps or drags to `Neutral` in either shifter style.
+- **WHEN** the vehicle is moving and the user selects `Neutral` in either shifter style.
 - **THEN** active gear clears and simulated speed ramps smoothly to `0%`.
 
 #### Scenario: Switching between T-bar and H-pattern shifter styles preserves active gear and speed

@@ -138,14 +138,43 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
       vi.advanceTimersByTime(100);
       (container.querySelector('[data-testid="brake-variant-metal"]') as HTMLButtonElement).click();
       (container.querySelector('[data-testid="gear-variant-tbar"]') as HTMLButtonElement).click();
+    });
+
+    const tbarSlider = container.querySelector('[data-testid="tbar-slider"]') as HTMLInputElement;
+    const rangeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      rangeSetter?.call(tbarSlider, '4'); // '3' (+60%)
+      tbarSlider.dispatchEvent(new Event('input', { bubbles: true }));
+      tbarSlider.dispatchEvent(new Event('change', { bubbles: true }));
       dispatchPointer(brakePedal, 'pointerdown', 1);
       vi.advanceTimersByTime(80);
       dispatchPointer(brakePedal, 'pointerup', 1);
       vi.advanceTimersByTime(900);
-      (container.querySelector('[data-testid="gear-btn-N"]') as HTMLButtonElement).click();
+      rangeSetter?.call(tbarSlider, '1'); // 'N'
+      tbarSlider.dispatchEvent(new Event('input', { bubbles: true }));
+      tbarSlider.dispatchEvent(new Event('change', { bubbles: true }));
       vi.advanceTimersByTime(900);
       (container.querySelector('[data-testid="gear-variant-hgate"]') as HTMLButtonElement).click();
+      (container.querySelector('[data-testid="gear-btn-1"]') as HTMLButtonElement).click();
+    });
+
+    await act(async () => {
       (container.querySelector('[data-testid="gear-btn-R"]') as HTMLButtonElement).click();
+    });
+
+    const hgateKnob = container.querySelector('[data-testid="hgate-knob"]') as HTMLElement;
+    await act(async () => {
+      vi.advanceTimersByTime(110);
+    });
+    expect(hgateKnob.dataset.y).toBe('50.00');
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(hgateKnob.dataset.x).toBe('78.00');
+    expect(hgateKnob.dataset.y).toBe('72.00');
+
+    await act(async () => {
       dispatchOrientation(0, -18);
       vi.advanceTimersByTime(100);
       dispatchPointer(brakePedal, 'pointerdown', 2);

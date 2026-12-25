@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   DRIVE_GEAR_META,
   type DriveGear,
@@ -13,9 +13,16 @@ export interface GearBoxProps {
   disabled?: boolean;
 }
 
+export interface GatePoint {
+  xPct: number;
+  yPct: number;
+}
+
 type ShifterSlot = DriveGear | 'N';
 
-const TBAR_VIEW_H = 210;
+const TBAR_VIEW_H = 206;
+
+const TBAR_STEP_ORDER = ['R', 'N', '1', '2', '3', '4', '5'] as const;
 
 const TBAR_SLOTS = [
   { id: '5', label: '5', y: 22, color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)', stroke: '#34d399' },
@@ -29,24 +36,66 @@ const TBAR_SLOTS = [
 
 const TBAR_SUB_TICKS = [35.5, 62.5, 89.5, 116.5, 143.5, 170.5] as const;
 
+const HGATE_NEUTRAL_Y = 50;
+const HGATE_DRAG_THRESHOLD_PX = 4;
+
 const HGATE_POCKETS = [
-  { id: '1', label: '1', xPct: 20, yPct: 22, color: '#34d399' },
-  { id: '2', label: '2', xPct: 20, yPct: 78, color: '#34d399' },
-  { id: '3', label: '3', xPct: 50, yPct: 22, color: '#34d399' },
-  { id: '4', label: '4', xPct: 50, yPct: 78, color: '#34d399' },
-  { id: '5', label: '5', xPct: 80, yPct: 22, color: '#34d399' },
-  { id: 'R', label: 'R', xPct: 80, yPct: 78, color: '#fbbf24' },
-  { id: 'N', label: 'N', xPct: 50, yPct: 50, color: '#94a3b8' },
+  { id: '1', label: '1', xPct: 22, yPct: 28, labelXPct: 22, labelYPct: 10, color: '#34d399' },
+  { id: '2', label: '2', xPct: 22, yPct: 72, labelXPct: 22, labelYPct: 90, color: '#34d399' },
+  { id: '3', label: '3', xPct: 50, yPct: 28, labelXPct: 50, labelYPct: 10, color: '#34d399' },
+  { id: '4', label: '4', xPct: 50, yPct: 72, labelXPct: 50, labelYPct: 90, color: '#34d399' },
+  { id: '5', label: '5', xPct: 78, yPct: 28, labelXPct: 78, labelYPct: 10, color: '#34d399' },
+  { id: 'R', label: 'R', xPct: 78, yPct: 72, labelXPct: 78, labelYPct: 90, color: '#fbbf24' },
+  { id: 'N', label: 'N', xPct: 50, yPct: 50, labelXPct: 8, labelYPct: 50, color: '#94a3b8' },
 ] as const;
 
-function slotFromTbarNormY(normY: number): ShifterSlot {
-  if (normY < 1 / 7) return '5';
-  if (normY < 2 / 7) return '4';
-  if (normY < 3 / 7) return '3';
-  if (normY < 4 / 7) return '2';
-  if (normY < 5 / 7) return '1';
-  if (normY < 6 / 7) return 'N';
-  return 'R';
+/**
+ * Computes the orthogonal polyline waypoints connecting two H-gate positions
+ * strictly along the vertical gear channels and the `y = 50` Neutral crossbar.
+ */
+export function computeHgateTrackPath(from: GatePoint, to: GatePoint): GatePoint[] {
+  const path: GatePoint[] = [{ xPct: from.xPct, yPct: from.yPct }];
+  const pushPoint = (xPct: number, yPct: number) => {
+    const last = path[path.length - 1];
+    if (Math.hypot(xPct - last.xPct, yPct - last.yPct) > 0.01) {
+      path.push({ xPct, yPct });
+    }
+  };
+
+  if (Math.abs(from.xPct - to.xPct) <= 0.01) {
+    pushPoint(to.xPct, to.yPct);
+  } else {
+    pushPoint(from.xPct, HGATE_NEUTRAL_Y);
+    pushPoint(to.xPct, HGATE_NEUTRAL_Y);
+    pushPoint(to.xPct, to.yPct);
+  }
+  return path;
+}
+
+function samplePolylineAtDistance(
+  waypoints: readonly GatePoint[],
+  segLengths: readonly number[],
+  distance: number,
+): GatePoint {
+  let remaining = distance;
+  for (let i = 0; i < segLengths.length; i += 1) {
+    const len = segLengths[i];
+    if (remaining <= len || i === segLengths.length - 1) {
+      const t = len <= 0.001 ? 1 : Math.min(1, Math.max(0, remaining / len));
+      const a = waypoints[i];
+      const b = waypoints[i + 1];
+      return {
+        xPct: a.xPct + (b.xPct - a.xPct) * t,
+        yPct: a.yPct + (b.yPct - a.yPct) * t,
+      };
+    }
+    remaining -= len;
+  }
+  return waypoints[waypoints.length - 1];
+}
+
+function easeInOutQuad(u: number): number {
+  return u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2;
 }
 
 function slotFromHgateNormXY(normX: number, normY: number): ShifterSlot {
@@ -61,10 +110,10 @@ function slotFromHgateNormXY(normX: number, normY: number): ShifterSlot {
 }
 
 /**
- * Dual-style reusable speed-holding gear shifter with tap & pointer-drag support
+ * Dual-style reusable speed-holding gear shifter with tap & drag support
  * across 5 forward gears (1–5), Reverse (R), and Neutral (N -> smooth stop).
- * - Option A (`tbar`): Machined metallic SVG sequential T-bar slot shifter
- * - Option B (`hgate`): 3-column manual H-pattern gate with spherical shift knob
+ * - Option A (`tbar`): Machined metallic SVG sequential T-bar driven by a native 7-step vertical slider
+ * - Option B (`hgate`): 3-column manual H-pattern gate with outside labels and orthogonal track animation
  */
 export function GearBox({
   activeGear,
@@ -73,10 +122,98 @@ export function GearBox({
   variant = 'hgate',
   disabled = false,
 }: GearBoxProps) {
-  const draggingRef = useRef(false);
+  const dragStateRef = useRef<{
+    active: boolean;
+    startedOnButton: boolean;
+    captured: boolean;
+    originX: number;
+    originY: number;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
   const lastDragSlotRef = useRef<ShifterSlot | null>(null);
 
   const activeSlot: ShifterSlot = activeGear ?? 'N';
+  const activePocket = HGATE_POCKETS.find((p) => p.id === activeSlot) ?? HGATE_POCKETS[6];
+
+  const [knobPos, setKnobPos] = useState<GatePoint>({
+    xPct: activePocket.xPct,
+    yPct: activePocket.yPct,
+  });
+  const knobPosRef = useRef<GatePoint>({
+    xPct: activePocket.xPct,
+    yPct: activePocket.yPct,
+  });
+  const prevVariantRef = useRef<GearBoxVariant>(variant);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const target: GatePoint = { xPct: activePocket.xPct, yPct: activePocket.yPct };
+
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+
+    if (variant !== 'hgate') {
+      prevVariantRef.current = variant;
+      knobPosRef.current = target;
+      setKnobPos(target);
+      return;
+    }
+
+    if (prevVariantRef.current !== 'hgate') {
+      prevVariantRef.current = variant;
+      knobPosRef.current = target;
+      setKnobPos(target);
+      return;
+    }
+    prevVariantRef.current = variant;
+
+    const waypoints = computeHgateTrackPath(knobPosRef.current, target);
+    const segLengths: number[] = [];
+    let totalLength = 0;
+    for (let i = 0; i < waypoints.length - 1; i += 1) {
+      const len = Math.hypot(
+        waypoints[i + 1].xPct - waypoints[i].xPct,
+        waypoints[i + 1].yPct - waypoints[i].yPct,
+      );
+      segLengths.push(len);
+      totalLength += len;
+    }
+
+    if (totalLength <= 0.01) {
+      knobPosRef.current = target;
+      setKnobPos(target);
+      return;
+    }
+
+    const durationMs = Math.min(240, Math.max(120, totalLength * 2.2));
+    const startAt = Date.now();
+
+    const tick = () => {
+      const u = Math.min(1, Math.max(0, (Date.now() - startAt) / durationMs));
+      const next =
+        u >= 1
+          ? target
+          : samplePolylineAtDistance(waypoints, segLengths, totalLength * easeInOutQuad(u));
+      knobPosRef.current = next;
+      setKnobPos(next);
+      if (u < 1) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        rafRef.current = null;
+      }
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [variant, activePocket.xPct, activePocket.yPct]);
 
   const commitSlot = (slot: ShifterSlot) => {
     if (disabled) return;
@@ -84,17 +221,6 @@ export function GearBox({
       onSelectNeutral?.();
     } else {
       onSelectGear(slot);
-    }
-  };
-
-  const handleTbarPointer = (el: HTMLElement, clientY: number) => {
-    const rect = el.getBoundingClientRect();
-    if (rect.height <= 0) return;
-    const normY = (clientY - rect.top) / rect.height;
-    const slot = slotFromTbarNormY(normY);
-    if (slot !== lastDragSlotRef.current) {
-      lastDragSlotRef.current = slot;
-      commitSlot(slot);
     }
   };
 
@@ -112,6 +238,7 @@ export function GearBox({
 
   if (variant === 'tbar') {
     const activeMeta = TBAR_SLOTS.find((s) => s.id === activeSlot) ?? TBAR_SLOTS[5];
+    const stepIndex = Math.max(0, TBAR_STEP_ORDER.indexOf(activeSlot));
 
     return (
       <div
@@ -125,29 +252,7 @@ export function GearBox({
           Sequential T-Bar
         </div>
 
-        <div
-          data-testid="tbar-track"
-          onPointerDown={(e) => {
-            if (disabled) return;
-            draggingRef.current = true;
-            lastDragSlotRef.current = null;
-            e.currentTarget.setPointerCapture?.(e.pointerId);
-            handleTbarPointer(e.currentTarget, e.clientY);
-          }}
-          onPointerMove={(e) => {
-            if (!draggingRef.current || disabled) return;
-            handleTbarPointer(e.currentTarget, e.clientY);
-          }}
-          onPointerUp={() => {
-            draggingRef.current = false;
-            lastDragSlotRef.current = null;
-          }}
-          onPointerCancel={() => {
-            draggingRef.current = false;
-            lastDragSlotRef.current = null;
-          }}
-          className="relative mx-auto h-48 w-full max-w-40 touch-none"
-        >
+        <div className="relative mx-auto h-48 w-full max-w-40">
           <svg
             viewBox={`0 0 156 ${TBAR_VIEW_H}`}
             className="pointer-events-none h-full w-full"
@@ -182,7 +287,7 @@ export function GearBox({
             {/* Brushed-steel vertical pill slot bezel */}
             <rect
               x="34"
-              y="8"
+              y="6"
               width="32"
               height="194"
               rx="16"
@@ -193,7 +298,7 @@ export function GearBox({
             {/* Deep dark inner slot channel */}
             <rect
               x="43"
-              y="16"
+              y="14"
               width="14"
               height="178"
               rx="7"
@@ -322,7 +427,33 @@ export function GearBox({
             </g>
           </svg>
 
-          {/* Accessible transparent click hit targets aligned over each slot row */}
+          {/* Left slot column: native 7-step vertical slider with zero overlapping buttons */}
+          <div
+            data-testid="tbar-track"
+            className="absolute top-0 bottom-0 left-0 w-[58%] touch-none"
+          >
+            <input
+              type="range"
+              data-testid="tbar-slider"
+              aria-label="Sequential T-Bar Gear Slider"
+              min={0}
+              max={6}
+              step={1}
+              value={stepIndex}
+              disabled={disabled}
+              onChange={(e) => {
+                const idx = Number(e.currentTarget.value);
+                const slot = TBAR_STEP_ORDER[idx];
+                if (slot !== undefined) {
+                  commitSlot(slot);
+                }
+              }}
+              style={{ width: '176px', height: '88px' }}
+              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 -rotate-90 cursor-grab touch-none opacity-0 active:cursor-grabbing disabled:cursor-not-allowed"
+            />
+          </div>
+
+          {/* Right label column: accessible click targets strictly outside the slider column */}
           {TBAR_SLOTS.map((slot) => {
             const isActive = activeSlot === slot.id;
             const yPct = (slot.y / TBAR_VIEW_H) * 100;
@@ -334,10 +465,9 @@ export function GearBox({
                 aria-label={slot.id === 'N' ? 'Neutral' : `Gear ${slot.label}`}
                 aria-pressed={isActive}
                 disabled={disabled}
-                onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => commitSlot(slot.id)}
                 style={{ top: `${yPct.toFixed(2)}%` }}
-                className="absolute right-0 left-0 h-6 -translate-y-1/2 rounded opacity-0 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sky-400"
+                className="absolute right-0 left-[59%] h-6 -translate-y-1/2 rounded opacity-0 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sky-400"
               />
             );
           })}
@@ -347,8 +477,6 @@ export function GearBox({
   }
 
   // Option B: 3-column Manual 5-Speed + Reverse H-Pattern Shifter Gate
-  const activePocket = HGATE_POCKETS.find((p) => p.id === activeSlot) ?? HGATE_POCKETS[6];
-
   return (
     <div
       data-testid="gear-box"
@@ -365,48 +493,99 @@ export function GearBox({
         data-testid="hgate-plate"
         onPointerDown={(e) => {
           if (disabled) return;
-          draggingRef.current = true;
+          const startedOnButton = (e.target as HTMLElement | null)?.closest?.('button') != null;
+          suppressClickRef.current = false;
           lastDragSlotRef.current = null;
-          e.currentTarget.setPointerCapture?.(e.pointerId);
-          handleHgatePointer(e.currentTarget, e.clientX, e.clientY);
+          dragStateRef.current = {
+            active: true,
+            startedOnButton,
+            captured: !startedOnButton,
+            originX: e.clientX,
+            originY: e.clientY,
+          };
+          if (!startedOnButton) {
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+            handleHgatePointer(e.currentTarget, e.clientX, e.clientY);
+          }
         }}
         onPointerMove={(e) => {
-          if (!draggingRef.current || disabled) return;
+          const drag = dragStateRef.current;
+          if (!drag?.active || disabled) return;
+          if (!drag.captured) {
+            const dist = Math.hypot(e.clientX - drag.originX, e.clientY - drag.originY);
+            if (dist <= HGATE_DRAG_THRESHOLD_PX) return;
+            drag.captured = true;
+            suppressClickRef.current = true;
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+          }
           handleHgatePointer(e.currentTarget, e.clientX, e.clientY);
         }}
         onPointerUp={() => {
-          draggingRef.current = false;
+          dragStateRef.current = null;
           lastDragSlotRef.current = null;
         }}
         onPointerCancel={() => {
-          draggingRef.current = false;
+          dragStateRef.current = null;
           lastDragSlotRef.current = null;
         }}
-        className="relative mx-auto h-40 w-full max-w-44 touch-none rounded-xl border-2 border-slate-500/80 bg-gradient-to-br from-slate-700 via-slate-800 to-slate-900 p-2 shadow-inner"
+        className="relative mx-auto h-44 w-full max-w-44 touch-none rounded-xl border-2 border-slate-500/80 bg-gradient-to-br from-slate-700 via-slate-800 to-slate-900 shadow-inner"
       >
         {/* Corner plate bolts */}
-        <span aria-hidden="true" className="absolute top-1.5 left-1.5 h-1.5 w-1.5 rounded-full bg-slate-400/70" />
-        <span aria-hidden="true" className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-slate-400/70" />
-        <span aria-hidden="true" className="absolute bottom-1.5 left-1.5 h-1.5 w-1.5 rounded-full bg-slate-400/70" />
-        <span aria-hidden="true" className="absolute right-1.5 bottom-1.5 h-1.5 w-1.5 rounded-full bg-slate-400/70" />
+        <span aria-hidden="true" className="pointer-events-none absolute top-1.5 left-1.5 h-1.5 w-1.5 rounded-full bg-slate-400/70" />
+        <span aria-hidden="true" className="pointer-events-none absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-slate-400/70" />
+        <span aria-hidden="true" className="pointer-events-none absolute bottom-1.5 left-1.5 h-1.5 w-1.5 rounded-full bg-slate-400/70" />
+        <span aria-hidden="true" className="pointer-events-none absolute right-1.5 bottom-1.5 h-1.5 w-1.5 rounded-full bg-slate-400/70" />
 
-        {/* Recessed 3-column H-pattern tracks */}
-        <svg viewBox="0 0 100 100" className="pointer-events-none h-full w-full" aria-hidden="true">
-          <g stroke="#0b1120" strokeWidth="9" strokeLinecap="round" fill="none">
-            <line x1="20" y1="22" x2="20" y2="78" />
-            <line x1="50" y1="22" x2="50" y2="78" />
-            <line x1="80" y1="22" x2="80" y2="78" />
-            <line x1="20" y1="50" x2="80" y2="50" />
+        {/* Recessed 3-column H-pattern tracks and clean circular end-pockets */}
+        <svg viewBox="0 0 100 100" className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+          <g stroke="#334155" strokeWidth="11.5" strokeLinecap="round" fill="none">
+            <line x1="22" y1="28" x2="22" y2="72" />
+            <line x1="50" y1="28" x2="50" y2="72" />
+            <line x1="78" y1="28" x2="78" y2="72" />
+            <line x1="22" y1="50" x2="78" y2="50" />
           </g>
-          <g stroke="#334155" strokeWidth="1.8" strokeLinecap="round" fill="none" opacity="0.55">
-            <line x1="20" y1="22" x2="20" y2="78" />
-            <line x1="50" y1="22" x2="50" y2="78" />
-            <line x1="80" y1="22" x2="80" y2="78" />
-            <line x1="20" y1="50" x2="80" y2="50" />
+          <g stroke="#090f1d" strokeWidth="8.5" strokeLinecap="round" fill="none">
+            <line x1="22" y1="28" x2="22" y2="72" />
+            <line x1="50" y1="28" x2="50" y2="72" />
+            <line x1="78" y1="28" x2="78" y2="72" />
+            <line x1="22" y1="50" x2="78" y2="50" />
           </g>
+          {HGATE_POCKETS.filter((p) => p.id !== 'N').map((pocket) => (
+            <circle
+              key={pocket.id}
+              cx={pocket.xPct}
+              cy={pocket.yPct}
+              r="7.2"
+              fill="#090f1d"
+              stroke="#334155"
+              strokeWidth="1.8"
+            />
+          ))}
+          <circle cx="50" cy="50" r="4.2" fill="#090f1d" stroke="#475569" strokeWidth="1.2" />
         </svg>
 
-        {/* Circular gear pocket buttons */}
+        {/* Engraved gear labels positioned strictly outside the H tracks */}
+        {HGATE_POCKETS.map((pocket) => {
+          const isActive = activeSlot === pocket.id;
+          return (
+            <span
+              key={pocket.id}
+              data-testid={`hgate-label-${pocket.id}`}
+              aria-hidden="true"
+              style={{
+                left: `${pocket.labelXPct}%`,
+                top: `${pocket.labelYPct}%`,
+                color: isActive ? pocket.color : pocket.id === 'R' ? '#f59e0b' : '#cbd5e1',
+                textShadow: isActive ? `0 0 8px ${pocket.color}` : undefined,
+              }}
+              className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 font-mono text-xs font-black"
+            >
+              {pocket.label}
+            </span>
+          );
+        })}
+
+        {/* Clean circular accessible hit targets seated on each pocket (no interior text) */}
         {HGATE_POCKETS.map((pocket) => {
           const isActive = activeSlot === pocket.id;
           const isNeutral = pocket.id === 'N';
@@ -418,36 +597,40 @@ export function GearBox({
               aria-label={isNeutral ? 'Neutral' : `Gear ${pocket.label}`}
               aria-pressed={isActive}
               disabled={disabled}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => commitSlot(pocket.id)}
+              onClick={() => {
+                if (suppressClickRef.current) {
+                  suppressClickRef.current = false;
+                  return;
+                }
+                commitSlot(pocket.id);
+              }}
               style={{ left: `${pocket.xPct}%`, top: `${pocket.yPct}%` }}
-              className={`absolute flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 font-mono font-black transition-all disabled:opacity-40 ${
-                isNeutral ? 'h-6 w-6 text-[9px]' : 'h-8 w-8 text-xs'
-              } ${
-                isActive
-                  ? 'border-transparent bg-transparent text-transparent'
-                  : pocket.id === 'R'
-                    ? 'border-slate-600 bg-slate-950 text-amber-400'
-                    : 'border-slate-600 bg-slate-950 text-slate-300'
+              className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sky-400 disabled:pointer-events-none ${
+                isNeutral ? 'h-7 w-7' : 'h-9 w-9'
               }`}
-            >
-              {pocket.label}
-            </button>
+            />
           );
         })}
 
-        {/* Brushed-metal spherical shift knob seated in active pocket */}
+        {/* Clean 3D metallic spherical shift knob animating strictly along the H tracks */}
         <div
           data-testid="hgate-knob"
+          data-x={knobPos.xPct.toFixed(2)}
+          data-y={knobPos.yPct.toFixed(2)}
           style={{
-            left: `${activePocket.xPct}%`,
-            top: `${activePocket.yPct}%`,
+            left: `${knobPos.xPct}%`,
+            top: `${knobPos.yPct}%`,
             borderColor: activePocket.color,
-            boxShadow: `0 0 11px ${activePocket.color}`,
+            boxShadow: `0 0 10px ${activePocket.color}`,
+            background:
+              'radial-gradient(circle at 32% 30%, #f1f5f9 0%, #94a3b8 28%, #475569 65%, #0f172a 100%)',
           }}
-          className="pointer-events-none absolute flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 bg-gradient-to-br from-slate-200 via-slate-500 to-slate-900 font-mono text-sm font-black text-slate-950 transition-all duration-150"
+          className="pointer-events-none absolute h-7 w-7 -translate-x-1/2 -translate-y-1/2 rounded-full border-2"
         >
-          {activePocket.label}
+          <span
+            aria-hidden="true"
+            className="absolute top-1 left-1.5 h-1.5 w-1.5 rounded-full bg-white/75"
+          />
         </div>
       </div>
     </div>
