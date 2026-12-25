@@ -148,6 +148,9 @@ export const MOTION_BRAKE_STEP_PCT = 20;
 export const MOTION_BRAKE_MIN_HOLD_PCT = 5;
 export const MOTION_FLOOR_TILE_PX = 64;
 export const MOTION_FLOOR_MAX_PX_PER_SEC = 240;
+export const MOTION_FLOOR_MAX_YAW_DEG_PER_SEC = 85;
+export const MOTION_WHEEL_TREAD_PITCH_PX = 10;
+export const MOTION_WHEEL_TREAD_MAX_PX_PER_SEC = 180;
 
 /** How long transient UI status toasts stay visible before auto-dismissing (ms). */
 export const STATUS_TOAST_MS = 4000;

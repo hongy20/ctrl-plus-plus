@@ -1,23 +1,23 @@
 # Tasks
 
-## 1. Horizon-Referenced Eased Tilt Steering & Gear/Brake Engine
+## 1. Rotating Floor & Four-Wheel Tread Kinematics
 
-- [x] 1.1 Update `src/core/constants.ts` (remove unused pitch/accel/brake-rate constants; add `MOTION_BRAKE_STEP_PCT`, `MOTION_BRAKE_MIN_HOLD_PCT`, `MOTION_FLOOR_TILE_PX`, `MOTION_FLOOR_MAX_PX_PER_SEC`), refactor `src/core/motion-gesture.ts` to horizon-referenced roll with quadratic ease-out steering, speed-holding gears (`1st`, `2nd`, `3rd`, `R`), cubic ease-out tap/hold braking, and scrolling floor integration, and verify all branches in `src/core/motion-gesture.test.ts`.
+- [x] 1.1 Add `MOTION_FLOOR_MAX_YAW_DEG_PER_SEC`, `MOTION_WHEEL_TREAD_PITCH_PX`, and `MOTION_WHEEL_TREAD_MAX_PX_PER_SEC` to `src/core/constants.ts`, extend `src/core/motion-gesture.ts` with `BRAKE_PEDAL_VARIANTS`, `GEAR_BOX_VARIANTS`, 2D world-frame rotating floor coordinates (`floorX`, `floorY`, `floorHeadingDeg`), and `wheelTreadOffsetPx`, and verify forward/reverse/turning/stopped kinematics in `src/core/motion-gesture.test.ts`.
 
-## 2. Reusable Cockpit Components
+## 2. Option B Vehicle Stage & Dual-Style Brake/Shifter Components
 
-- [x] 2.1 Implement prop-driven `src/components/GearBox.tsx`, `src/components/BrakePedal.tsx`, and `src/components/VehicleStage.tsx` (scrolling textured floor, `✋` stop badge, pivoting front wheels with dashed max-angle guides, explicit `0%` centered indicator, and speed/gear/steering dashboard) with co-located unit tests in `src/components/GearBox.test.tsx`, `src/components/BrakePedal.test.tsx`, and `src/components/VehicleStage.test.tsx`.
+- [x] 2.1 Upgrade `src/components/VehicleStage.tsx` (Option B tubular buggy, animated treads on all 4 wheels, 2D rotating/scrolling textured floor, curved steering trajectory path, dashed max-angle wheel guides, `CENTERED · 0%` cue, `✋ STOP` badge, and 3-column dashboard), `src/components/BrakePedal.tsx` (`'metal'` Option A drilled pedal + hydraulic bar and `'rubber'` Option B ribbed pedal + force arc), and `src/components/GearBox.tsx` (`'tbar'` Option A vertical slot lever and `'hgate'` Option B manual H-pattern gate with tap/drag and `N` neutral stop), with co-located unit tests covering both styles and interactions.
 
-## 3. Simplified Motion Lab & Integration Isolation Tests
+## 3. Swapped A/B Motion Lab Shell & Quality Gates
 
-- [x] 3.1 Refactor `src/bench/MotionLab.tsx` to combine fullscreen portrait lock lifecycle and unexpected-rotation reset with `VehicleStage`, `GearBox`, and `BrakePedal` (removing `Set Flat Here`, `Zero Speed`, bullseye graph, pitch readouts, and gesture tuning sliders), update `src/bench/MotionLab.test.tsx`, and update `src/__integration__/motion-lab.test.tsx` to verify active hub connections stay open with zero outbound packets during gear, brake, and tilt interactions.
+- [x] 3.1 Update `src/bench/MotionLab.tsx` to swap layout (**Brake left**, **Gearbox right**) with live `A | B` style toggles for both controls and wire `onSelectNeutral` + 2D floor/tread props, update `src/bench/MotionLab.test.tsx` and `src/__integration__/motion-lab.test.tsx`.
 
-## 4. Glossary Cleanup, Quality Gates & Phone Preview Verification
+## 4. Quality Gates & Phone Preview Verification
 
-- [x] 4.1 Remove obsolete `Flat baseline` and `Stop-latch` entries from `openspec/glossary.md` and verify `npx openspec validate --all --strict && npm run lint && npm test && npm run build` exits `0` with `>= 80%` coverage and clean Vite PWA build.
-- [ ] 4.2 Verify eased tilt-to-turn steering, `GearBox`, `BrakePedal` tap-vs-hold feel, bird's-eye `VehicleStage` scrolling floor, dashed wheel guides, and portrait lock on a real phone via the HTTPS PR preview before archiving.
+- [x] 4.1 Verify `npx openspec validate --all --strict && npm run lint && npm test && npm run build` exits `0` with `>= 80%` coverage and clean Vite PWA build.
+- [ ] 4.2 Compare Option A vs Option B Brake Pedal and Gearbox live on a real phone via the HTTPS PR preview alongside the Option B stage, 4-wheel treads, and rotating floor; record winning selections before archiving.
 
 ## Workflow follow-up
 
-- Archive `motion-control-debug-ui` after review and phone preview verification pass.
-- Reuse `GearBox`, `BrakePedal`, `VehicleStage`, and `src/core/motion-gesture.ts` in `mobile-cockpit-ui` (or a follow-up cockpit integration change).
+- Archive `motion-control-debug-ui` after review and phone preview selection pass.
+- Reuse the chosen `GearBox`, `BrakePedal`, `VehicleStage`, and `src/core/motion-gesture.ts` in `mobile-cockpit-ui` (or a follow-up cockpit integration change).

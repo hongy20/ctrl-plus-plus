@@ -2,83 +2,75 @@
 
 ## Context
 
-See `proposal.md` (Why) for motivation. After testing the initial Motion Lab preview on a real phone, we confirmed portrait locking (`requestFullscreen()` + `screen.orientation.lock('portrait-primary')` + PWA manifest `orientation: 'portrait'`) and tilt-to-turn steering work well, while pitch-based acceleration/deceleration feels unintuitive.
+See `proposal.md` (Why) for motivation. After reviewing the Option B vehicle stage mockup, we are keeping Option B's tubular off-road buggy, 3-column motorsport dashboard, 4-wheel animated tread marks, and a 2D rotating/scrolling floor during turns, while swapping the control layout (**Brake on the left**, **Gearbox on the right**) and implementing **both** Option A and Option B styles for Brake and Gearbox with live `A | B` toggles so the user can compare them directly on a phone.
 
-ESLint `no-restricted-imports` rules in `eslint.config.js` keep `src/core/*` free of DOM/UI/higher-layer imports and prevent `src/components/*` and `src/bench/*` from importing `src/lwp/*` or `src/driver/*`. TypeScript `enum` declarations and annotated `as const` declarations are forbidden; use plain `as const` tuples/objects and derive union types.
+ESLint rules in `eslint.config.js` prohibit DOM/UI imports in `src/core/*`, prohibit `lwp/`/`driver/` imports in UI modules, prohibit TypeScript `enum`, and prohibit explicit type annotations on `as const` declarations.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- Replace pitch throttle, stop-latch, `Set Flat Here`, `Zero Speed`, bullseye graph, and tuning sliders with a clean, phone-ready control loop: **eased horizon-referenced roll steering**, a reusable **`GearBox`**, a reusable **`BrakePedal`**, and a reusable bird's-eye **`VehicleStage`**.
-- Keep `GearBox`, `BrakePedal`, and `VehicleStage` purely prop-driven under `src/components/` so the final cockpit UI can reuse them directly without coupling to `MotionLab`.
-- Keep Motion Lab completely isolated from Bluetooth/hub motor commands (`MotionLab` accepts no `VehicleSession` prop).
+- Animate tread marks across all four wheels (front and rear) in sync with simulated speed/direction, freezing at `0%`.
+- Translate and rotate the textured asphalt floor in 2D world coordinates whenever the vehicle turns while moving, freezing completely at `0%` even if steering is turned.
+- Provide two polished, prop-driven variants of both `BrakePedal` (`'metal' | 'rubber'`) and `GearBox` (`'tbar' | 'hgate'`) with live toggles in `MotionLab` (Brake left, Gearbox right).
+- Support both tap and pointer-drag gear selection across `3`, `2`, `1`, `N` (Neutral → smooth stop), and `R` in both shifter styles.
+- Keep `MotionLab` isolated from Bluetooth/hub motor commands (no `VehicleSession` prop).
 
 **Non-Goals:**
-- Sending drive, brake, steering, or BLE commands from Motion Lab.
+- Sending BLE commands from `MotionLab` or adding fake decorative telemetry (such as tire temperatures).
 - Modifying `src/lwp/*`, `src/driver/*`, `src/session/*`, or `openspec/changes/mobile-cockpit-ui/`.
 
 ## Decisions
 
-### 1. Module Layout
-- `src/core/constants.ts`:
-  - `MOTION_STEER_DEADZONE_DEG = 6`
-  - `MOTION_STEER_MAX_DEG = 30`
-  - `MOTION_MAX_DT_SEC = 0.1`
-  - `MOTION_BRAKE_STEP_PCT = 20`
-  - `MOTION_BRAKE_MIN_HOLD_PCT = 5`
-  - `MOTION_FLOOR_TILE_PX = 64`
-  - `MOTION_FLOOR_MAX_PX_PER_SEC = 240`
-- `src/core/motion-gesture.ts`: pure TS engine exporting `DRIVE_GEARS`, `DRIVE_GEAR_META`, `MOTION_LOCK_STATUSES`, `MOTION_SENSOR_STATUSES`, `extractRollFromOrientation`, `computeEasedSteering`, `selectDriveGear`, `triggerBrakeStep`, `triggerBrakeFullStop`, `stepMotionDrive`, and `resetMotionDrive`.
-- `src/components/GearBox.tsx`: reusable prop-driven gear selector (`3rd`, `2nd`, `1st`, `R`).
-- `src/components/BrakePedal.tsx`: reusable prop-driven tap-vs-hold brake pedal (`BRAKE_TAP_MAX_MS = 250`).
-- `src/components/VehicleStage.tsx`: reusable prop-driven bird's-eye SVG vehicle with scrolling textured floor pattern, dashed max-steering-angle wheel guides, explicit centered `0%` indicator, `✋` stop overlay, screen-down pill, and compact speed/gear/steering dashboard.
-- `src/bench/MotionLab.tsx`: lightweight shell combining fullscreen portrait lock lifecycle, unexpected-rotation reset, `VehicleStage`, `GearBox`, and `BrakePedal`.
-- `src/bench/BenchApp.tsx` & `vite.config.ts`: unchanged switcher and `orientation: 'portrait'` manifest field.
+### 1. New Constants & Style Types (`src/core/constants.ts`, `src/core/motion-gesture.ts`)
+- Add:
+  - `MOTION_FLOOR_MAX_YAW_DEG_PER_SEC = 85`
+  - `MOTION_WHEEL_TREAD_PITCH_PX = 10`
+  - `MOTION_WHEEL_TREAD_MAX_PX_PER_SEC = 180`
+- Add `as const` variant unions:
+  - `BRAKE_PEDAL_VARIANTS = ['metal', 'rubber'] as const` (`BrakePedalVariant`)
+  - `GEAR_BOX_VARIANTS = ['tbar', 'hgate'] as const` (`GearBoxVariant`)
 
-### 2. Horizon-Referenced Roll & Quadratic Ease-Out Steering
-Compute the device-frame "up" vector's X and Z components from W3C `DeviceOrientationEvent` `(beta, gamma)`:
+### 2. 2D World-Frame Rotating Floor & 4-Wheel Tread Kinematics
+Replace the 1D `floorOffsetPx` with periodic 2D world-frame floor coordinates plus a repeating tire tread phase:
 
 ```text
-ux = -cos(betaRad) * sin(gammaRad)
-uz =  cos(betaRad) * cos(gammaRad)
-isInverted   = uz < -0.15
-rollRightDeg = -asin(clamp(ux, -1, 1)) * (180 / Math.PI) || 0
+speedRatio    = speedPct / 100
+steerRatio    = steerPct / 100
+yawDeltaDeg   = speedRatio * steerRatio * MOTION_FLOOR_MAX_YAW_DEG_PER_SEC * dt
+midHeadingRad = (floorHeadingDeg + 0.5 * yawDeltaDeg) * (PI / 180)
+travelPx      = speedRatio * MOTION_FLOOR_MAX_PX_PER_SEC * dt
+
+floorX          = wrap(floorX + travelPx * sin(midHeadingRad), MOTION_FLOOR_TILE_PX)
+floorY          = wrap(floorY - travelPx * cos(midHeadingRad), MOTION_FLOOR_TILE_PX)
+floorHeadingDeg = wrap(floorHeadingDeg + yawDeltaDeg, 360)
+wheelTreadOffsetPx = wrap(wheelTreadOffsetPx + speedRatio * MOTION_WHEEL_TREAD_MAX_PX_PER_SEC * dt, MOTION_WHEEL_TREAD_PITCH_PX)
 ```
 
-- Removing pitch throttle removes the need for a custom baseline capture (`Set Flat Here`). The roll angle is naturally referenced to gravity's horizon (`0°` when level left-to-right).
-- Quadratic ease-out beyond the `±6°` deadzone makes reaching near-max steering effortless:
+- Rendering via SVG pattern transform centered around the car (`(120, 150)`):
+  `patternTransform="translate(120 150) rotate(${(-floorHeadingDeg).toFixed(2)}) translate(${(-floorX).toFixed(2)} ${(-floorY).toFixed(2)})"`.
+- Notice when `speedPct === 0`, `yawDeltaDeg === 0`, `travelPx === 0`, and tread delta is `0` — so floor translation, floor rotation, and all 4 wheel tread patterns freeze cleanly even if the user tilts sideways.
+- In `resetMotionDrive(state)`, preserve `floorX`, `floorY`, `floorHeadingDeg`, and `wheelTreadOffsetPx` so stopping never causes a jarring visual snap.
 
-```text
-t     = clamp((|rollRightDeg| - 6) / (30 - 6), 0, 1)
-eased = 1 - (1 - t)^2
-steerNorm = sign(rollRightDeg) * eased   (0 inside ±6°)
-steerPct  = Math.round(steerNorm * 100) || 0
-```
+### 3. Option B Bird's-Eye Vehicle Stage & 3-Column Dashboard (`src/components/VehicleStage.tsx`)
+- Render tubular off-road buggy with wishbone suspension arms, coil-over springs, roll-cage X-frame, seats, rear spare tire, headlights, and glowing taillights.
+- Clip repeating chevron/lug tread bars inside all 4 tires (`front-wheel-left`, `front-wheel-right`, `rear-wheel-left`, `rear-wheel-right`), each shifted by `translate(0 ${wheelTreadOffsetPx})`.
+- Render a glowing sky-blue curved trajectory ribbon ahead of the front axle scaled by `steerPct` when turning, swapping to a crisp emerald straight line (`steer-center-guide`) when `isCentered`.
+- Keep dashed max-angle front-wheel guides (`strokeDasharray="4 4"`), `CENTERED · 0%` pill, `✋ STOP` badge, and screen-down badge.
+- 3-column Option B dashboard: `GEAR` (+ `ACTIVE` / `BRAKING` / `STOPPED` status dot), `SPEED` (+ framed bidirectional center-zero bar with side arrows), and `STEERING` (+ segmented chevron progress bar).
 
-Halfway between deadzone and max (`18°`), `t = 0.5` yields `eased = 0.75` (`75%`) instead of `50%`.
+### 4. Dual-Style `BrakePedal` (`src/components/BrakePedal.tsx`)
+- Shares identical pointer-captured + keyboard `< 250 ms` tap (`onBrakeStep`) vs `>= 250 ms` hold (`onBrakeStop`) logic on `data-testid="brake-pedal"` (`data-variant={variant}`).
+- Computes brake attenuation level (`0..5` lit segments) from `holdTriggered` / `activeGear` speed drop in `20%` steps.
+- **`'metal'` (Option A):** Brushed-aluminum perforated pedal plate with circular machined holes and ergonomic left-foot contour mounted on a recessed vertical track alongside a glowing crimson hydraulic pressure bar (`-20%` notches + `HOLD STOP` chamber).
+- **`'rubber'` (Option B):** 5-segment radial glowing rose-red force arc (`-20%` labels) overarching a bolted spring-housing frame with top coil spring, wide matte-rubber foot pad with diagonal grip ribs, and `FULL STOP` lock badge.
 
-### 3. Speed-Holding Gear Box & Cubic Ease-Out Progressive Braking
-- Gear targets (`DRIVE_GEAR_META`): `'3': +100%`, `'2': +65%`, `'1': +35%`, `'R': -50%`.
-- Selecting a gear (including re-tapping an attenuated active gear) sets `activeGear = gear`, `speedPct = targetSpeedPct = gearSpeed`, and cancels any active brake ramp.
-- **Tap brake (`< 250 ms`):** lowers `|targetSpeedPct|` by `MOTION_BRAKE_STEP_PCT` (`20%`) in the current travel direction; if remaining magnitude `< MOTION_BRAKE_MIN_HOLD_PCT` (`5%`), target snaps to `0%` and `activeGear` clears.
-- **Hold brake (`>= 250 ms`):** fires immediately when the hold timer hits `250 ms`, sets `targetSpeedPct = 0`, clears `activeGear`, and ramps smoothly to `0%`.
-- Both brake modes use the same cubic ease-out curve as `src/driver/braking.ts` over `BRAKE_FULL_STOP_DURATION_MS` (`800 ms`):
-  `speedPct = target + (start - target) * (1 - u)^3`.
-
-### 4. Bird's-Eye Vehicle Stage & Scrolling Textured Floor
-- Floor texture uses an SVG `<pattern width="64" height="64" patternUnits="userSpaceOnUse">` with grid lines, center dashed lane stripe, and grit dots, shifted vertically by `patternTransform="translate(0 <floorOffsetPx>)"`.
-- Scroll update per step (`dt = clamp(dtSec, 0, MOTION_MAX_DT_SEC)`):
-  `floorOffsetPx = ((floorOffsetPx + (speedPct / 100) * 240 * dt) % 64 + 64) % 64`.
-  Forward (`speedPct > 0`) increases `floorOffsetPx`, scrolling the floor downward under the upward-facing car; reverse scrolls upward; `0%` freezes motion and shows the `✋` badge.
-- Front wheels pivot up to `±35°` proportional to `steerPct`, framed by dashed max-angle lines (`strokeDasharray="4 4"`) and a center straight guide highlighted in emerald when `isCentered` (`0%`).
-
-### 5. Orientation Lock Lifecycle & Simulation Loop
-- `Start Motion` keeps the exact user-activation flow: `DeviceOrientationEvent.requestPermission()` (when present) → `requestFullscreen?.()` → `screen.orientation?.lock?.('portrait-primary')` → attach `deviceorientation` + orientation-change listeners.
-- Unexpected screen orientation change while unlocked resets `speedPct`, `activeGear`, and steering to stopped/centered and displays a warning cleared on the next gear selection or restart.
-- Running the `20 ms` interval while `MotionLab` is mounted lets the user test `GearBox`, `BrakePedal`, and scrolling floor even on desktop browsers without motion sensors.
+### 5. Dual-Style `GearBox` (`src/components/GearBox.tsx`)
+- Same prop interface plus optional `onSelectNeutral?: () => void` (wired to smooth full stop in `MotionLab`) and `variant?: 'tbar' | 'hgate'`.
+- Preserves `data-testid="gear-btn-3"`, `"gear-btn-2"`, `"gear-btn-1"`, `"gear-btn-N"`, `"gear-btn-R"` in both styles.
+- **`'tbar'` (Option A):** Recessed vertical metallic slot with horizontal detent ticks (`3`, `2`, `1`, `N`, `R`) and a wide horizontal dark-metallic T-bar handle with glowing LED edge strip; supports tapping any detent row or dragging vertically along `data-testid="tbar-track"`.
+- **`'hgate'` (Option B):** Brushed dark-titanium bolted gate plate with recessed H-channels and circular gear pockets (`1` top-left, `2` bottom-left, `3` top-right, `R` bottom-right, `N` center crossbar) plus a metallic spherical shift knob with glowing halo ring; supports tapping any pocket or pointer-dragging across `data-testid="hgate-plate"` (middle Y band → `N`, top-left → `1`, bottom-left → `2`, top-right → `3`, bottom-right → `R`).
 
 ## Risks / Trade-offs
 
-- **No calibration for skewed wrists when tilting:** Horizon-referenced roll assumes the user holds the phone reasonably level left-to-right; the `±6°` deadzone absorbs small posture drift without requiring a manual re-center button.
-- **iOS WebKit lacks `screen.orientation.lock()`:** Retains `'unlocked-fallback'` badge and unexpected-rotation reset safety net.
-- **`jsdom` PointerEvent capture quirks:** `BrakePedal` guards `el.setPointerCapture?.(e.pointerId)` so unit tests run cleanly without polyfills.
+- **Continuous floor rotation while cruising straight after a turn:** Desired — the car remains oriented along its last world heading until turned again, so the floor stays naturally rotated at that heading until steering bends it further.
+- **`jsdom` bounding rect zeroes during pointer drag tests:** Pointer-drag handlers compute normalized coordinates safely against `getBoundingClientRect()` and guard `setPointerCapture?.()`, allowing deterministic drag tests in `jsdom` via mocked `getBoundingClientRect`.

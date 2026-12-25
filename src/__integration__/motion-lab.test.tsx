@@ -126,7 +126,6 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
       '[data-testid="motion-toggle-btn"]',
     ) as HTMLButtonElement;
     const gear2 = container.querySelector('[data-testid="gear-btn-2"]') as HTMLButtonElement;
-    const gearR = container.querySelector('[data-testid="gear-btn-R"]') as HTMLButtonElement;
     const brakePedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
 
     await act(async () => {
@@ -137,11 +136,16 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
       gear2.click();
       dispatchOrientation(0, 18);
       vi.advanceTimersByTime(100);
+      (container.querySelector('[data-testid="brake-variant-metal"]') as HTMLButtonElement).click();
+      (container.querySelector('[data-testid="gear-variant-tbar"]') as HTMLButtonElement).click();
       dispatchPointer(brakePedal, 'pointerdown', 1);
       vi.advanceTimersByTime(80);
       dispatchPointer(brakePedal, 'pointerup', 1);
       vi.advanceTimersByTime(900);
-      gearR.click();
+      (container.querySelector('[data-testid="gear-btn-N"]') as HTMLButtonElement).click();
+      vi.advanceTimersByTime(900);
+      (container.querySelector('[data-testid="gear-variant-hgate"]') as HTMLButtonElement).click();
+      (container.querySelector('[data-testid="gear-btn-R"]') as HTMLButtonElement).click();
       dispatchOrientation(0, -18);
       vi.advanceTimersByTime(100);
       dispatchPointer(brakePedal, 'pointerdown', 2);

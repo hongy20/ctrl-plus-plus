@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Provides a standalone motion sandbox on mobile phones to verify portrait orientation lock, eased tilt-to-turn steering, reusable gear box and brake pedal controls, and a bird's-eye virtual vehicle stage without controlling a physical vehicle.
+Provides a standalone motion sandbox on mobile phones to verify portrait orientation lock, eased tilt-to-turn steering, dual-style brake pedal and gear shifter controls, and a bird's-eye virtual vehicle stage without controlling a physical vehicle.
 
 ## ADDED Requirements
 
@@ -47,22 +47,30 @@ Tilting the phone left or right relative to level SHALL control simulated steeri
 - **WHEN** the phone flips screen-down past vertical during an active motion session.
 - **THEN** simulated steering holds at `0%` with a screen-down badge and resumes normal steering when returned upright.
 
-### Requirement: Reusable speed-holding gear box
-The workspace SHALL provide a reusable gear box with `1st`, `2nd`, `3rd`, and `Reverse` gears. Selecting a gear SHALL set and hold that gear's speed (`35%`, `65%`, `100%` forward, or `50%` reverse) and cancel any active brake ramp. Re-selecting an active gear whose speed was reduced by braking SHALL restore that gear's full speed.
+### Requirement: Swapped dual-style speed-holding gear shifter
+The workspace SHALL place the reusable gear shifter on the right and allow live switching between a vertical T-bar slot shifter and a manual H-pattern gate. Both styles SHALL support tap and drag selection of `1st`, `2nd`, `3rd`, `Reverse`, and `Neutral` (smooth stop). Selecting a gear SHALL hold its speed (`35%`, `65%`, `100%`, or `50%` reverse) and cancel any brake ramp; re-selecting an attenuated active gear SHALL restore full speed.
 
 #### Scenario: Selecting 1st, 2nd, 3rd, or Reverse sets and holds the matching speed
-- **WHEN** the user selects `1st`, `2nd`, `3rd`, or `Reverse`.
+- **WHEN** the user taps or drags to `1st`, `2nd`, `3rd`, or `Reverse` in either shifter style.
 - **THEN** simulated target speed updates to `+35%`, `+65%`, `+100%`, or `-50%` respectively and holds steady until changed or braked.
 
 #### Scenario: Re-selecting an attenuated active gear restores full gear speed
-- **WHEN** a short brake tap lowers speed while `3rd` gear stays active and the user taps `3rd` gear again.
+- **WHEN** a short brake tap lowers speed while `3rd` gear stays active and the user selects `3rd` gear again.
 - **THEN** the active brake ramp cancels and speed returns to full `+100%`.
 
-### Requirement: Reusable tap-and-hold progressive brake pedal
-The workspace SHALL provide a reusable brake pedal. A short tap (under `250 ms`) SHALL smoothly lower speed toward `0%` by `20%` of full speed in the current travel direction, snapping to stopped and clearing the active gear if remaining speed falls below the stop threshold. A long press (`250 ms` or longer) SHALL smoothly brake to `0%` and clear the active gear.
+#### Scenario: Selecting Neutral smoothly stops the vehicle and clears active gear
+- **WHEN** the vehicle is moving and the user taps or drags to `Neutral` in either shifter style.
+- **THEN** active gear clears and simulated speed ramps smoothly to `0%`.
+
+#### Scenario: Switching between T-bar and H-pattern shifter styles preserves active gear and speed
+- **WHEN** the user switches between the vertical T-bar and manual H-pattern shifter styles while a gear is active.
+- **THEN** the newly selected shifter style renders immediately showing the same active gear and target speed.
+
+### Requirement: Dual-style tap-and-hold progressive brake pedal
+The workspace SHALL place the reusable brake pedal on the left and allow live switching between a drilled metal pedal with a vertical hydraulic pressure bar and a ribbed rubber pedal with a five-segment force arc. A short tap (under `250 ms`) SHALL smoothly lower speed toward `0%` by `20%`, stopping if below the stop threshold. A long press (`250 ms` or longer) SHALL smoothly brake to `0%` and clear active gear.
 
 #### Scenario: Short tap steps forward or reverse speed down smoothly by 20% while keeping active gear
-- **WHEN** the vehicle holds `+65%` in `2nd` gear or `-50%` in `R` gear and the user taps the brake pedal for under `250 ms`.
+- **WHEN** the vehicle holds `+65%` in `2nd` gear or `-50%` in `R` gear and the user taps either brake pedal style for under `250 ms`.
 - **THEN** speed ramps smoothly toward `+45%` or `-30%` respectively while keeping the active gear highlighted.
 
 #### Scenario: Short tap near zero snaps to full stop and clears active gear
@@ -70,20 +78,28 @@ The workspace SHALL provide a reusable brake pedal. A short tap (under `250 ms`)
 - **THEN** speed ramps smoothly to `0%` and the active gear clears.
 
 #### Scenario: Long press brakes smoothly to 0% and clears active gear at the hold threshold
-- **WHEN** the user presses and holds the brake pedal for `250 ms` or longer while moving.
+- **WHEN** the user presses and holds either brake pedal style for `250 ms` or longer while moving.
 - **THEN** active gear clears immediately once the hold threshold passes and speed ramps smoothly to `0%`.
 
-### Requirement: Bird's-eye virtual vehicle stage with scrolling floor and dashboard
-The workspace SHALL display a top-down virtual vehicle over a textured floor that scrolls downward when moving forward, scrolls upward when reversing, and freezes with a hand stop indicator at `0%`. Front wheels SHALL pivot with steering inside dashed maximum-angle guides and highlight clearly when centered at `0%`. A dashboard SHALL show active gear, speed, and steering status.
+#### Scenario: Switching between metal and rubber brake pedal styles preserves braking behavior and state
+- **WHEN** the user toggles between the drilled metal pedal and ribbed rubber pedal while moving or braking.
+- **THEN** the newly selected pedal style displays immediately with the matching brake attenuation state and keeps tap-vs-hold behavior intact.
 
-#### Scenario: Forward and reverse gears scroll the textured floor in opposite directions without the stop indicator
-- **WHEN** the vehicle moves forward and then switches to reverse.
-- **THEN** the textured floor scrolls downward for forward travel, scrolls upward for reverse travel, and hides the hand stop indicator while moving.
+### Requirement: Bird's-eye virtual vehicle stage with four-wheel treads, rotating floor, and dashboard
+The workspace SHALL show a top-down vehicle over a textured floor that translates with speed and direction, rotates when turning while moving, and freezes with a hand stop indicator at `0%`. All four wheels SHALL display tread marks moving with speed and direction and freezing at `0%`. Front wheels SHALL pivot between dashed max-angle guides with a curved steering path and centered `0%` cue. A three-column dashboard SHALL show gear, speed, and steering.
 
-#### Scenario: Stopping at 0% freezes the floor and shows the hand stop indicator
-- **WHEN** simulated speed is `0%`.
-- **THEN** the textured floor stops scrolling and displays the hand stop indicator.
+#### Scenario: Forward and reverse gears move all four wheel treads and the textured floor in opposite directions
+- **WHEN** the vehicle drives forward and then switches to reverse.
+- **THEN** the textured floor and all four wheel tread patterns move in opposite directions matching travel, and the hand stop indicator stays hidden.
+
+#### Scenario: Turning while moving rotates the textured floor and draws a curved steering path
+- **WHEN** the vehicle moves forward or in reverse with non-zero steering.
+- **THEN** the textured floor rotates continuously matching the turn direction and speed, and a curved trajectory path bends ahead of the front wheels.
+
+#### Scenario: Stopping at 0% freezes the floor, rotation, and all four wheel treads with a hand stop indicator
+- **WHEN** simulated speed is `0%`, even if the phone tilts sideways.
+- **THEN** floor translation, floor rotation, and all four wheel tread patterns freeze in place and the hand stop indicator appears.
 
 #### Scenario: Front wheels pivot inside dashed max-angle guides and highlight clearly when centered at 0%
 - **WHEN** steering is centered at `0%` and then turns left or right toward maximum steering.
-- **THEN** the centered state shows an explicit `0%` centered indicator and straight guide, and non-zero steering pivots the front wheels between the dashed maximum-angle guides.
+- **THEN** centered steering shows an explicit `0%` centered indicator and straight guide, and non-zero steering pivots the front wheels between the dashed maximum-angle guides.

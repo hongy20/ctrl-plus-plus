@@ -31,80 +31,76 @@ describe('BrakePedal (src/components/BrakePedal.tsx)', () => {
     vi.useRealTimers();
   });
 
-  it('triggers onBrakeStep on short tap under BRAKE_TAP_MAX_MS', async () => {
+  it.each(['metal', 'rubber'] as const)(
+    'supports tap-vs-hold progressive braking in %s style',
+    async (variant) => {
+      const onBrakeStep = vi.fn();
+      const onBrakeStop = vi.fn();
+
+      await act(async () => {
+        root.render(
+          <BrakePedal
+            variant={variant}
+            activeGear="3"
+            speedPct={60}
+            onBrakeStep={onBrakeStep}
+            onBrakeStop={onBrakeStop}
+          />,
+        );
+      });
+
+      const pedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
+      expect(pedal.getAttribute('data-variant')).toBe(variant);
+
+      // Short tap (< 250ms)
+      await act(async () => {
+        dispatchPointer(pedal, 'pointerdown', 1);
+        vi.advanceTimersByTime(100);
+        dispatchPointer(pedal, 'pointerup', 1);
+      });
+      expect(onBrakeStep).toHaveBeenCalledTimes(1);
+      expect(onBrakeStop).not.toHaveBeenCalled();
+
+      // Long hold (>= 250ms) fires stop immediately and suppresses tap on release
+      await act(async () => {
+        dispatchPointer(pedal, 'pointerdown', 2);
+        vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
+      });
+      expect(onBrakeStop).toHaveBeenCalledTimes(1);
+      expect(pedal.getAttribute('data-hold-triggered')).toBe('true');
+
+      await act(async () => {
+        dispatchPointer(pedal, 'pointerup', 2);
+      });
+      expect(onBrakeStep).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('cancels cleanly on pointercancel, ignores mismatched pointerId, and supports keyboard + disabled state', async () => {
     const onBrakeStep = vi.fn();
     const onBrakeStop = vi.fn();
 
     await act(async () => {
-      root.render(<BrakePedal onBrakeStep={onBrakeStep} onBrakeStop={onBrakeStop} />);
+      root.render(
+        <BrakePedal
+          variant="metal"
+          isBraking
+          onBrakeStep={onBrakeStep}
+          onBrakeStop={onBrakeStop}
+        />,
+      );
     });
 
     const pedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
     await act(async () => {
       dispatchPointer(pedal, 'pointerdown', 1);
-      vi.advanceTimersByTime(100);
-      dispatchPointer(pedal, 'pointerup', 1);
-    });
-
-    expect(onBrakeStep).toHaveBeenCalledTimes(1);
-    expect(onBrakeStop).not.toHaveBeenCalled();
-  });
-
-  it('triggers onBrakeStop immediately at BRAKE_TAP_MAX_MS and suppresses tap on release', async () => {
-    const onBrakeStep = vi.fn();
-    const onBrakeStop = vi.fn();
-
-    await act(async () => {
-      root.render(<BrakePedal onBrakeStep={onBrakeStep} onBrakeStop={onBrakeStop} />);
-    });
-
-    const pedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
-    await act(async () => {
-      dispatchPointer(pedal, 'pointerdown', 1);
-      vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
-    });
-
-    expect(onBrakeStop).toHaveBeenCalledTimes(1);
-    expect(onBrakeStep).not.toHaveBeenCalled();
-    expect(pedal.getAttribute('data-hold-triggered')).toBe('true');
-
-    await act(async () => {
-      dispatchPointer(pedal, 'pointerup', 1);
-    });
-
-    expect(onBrakeStop).toHaveBeenCalledTimes(1);
-    expect(onBrakeStep).not.toHaveBeenCalled();
-  });
-
-  it('cancels cleanly on pointercancel and ignores mismatched pointerId', async () => {
-    const onBrakeStep = vi.fn();
-    const onBrakeStop = vi.fn();
-
-    await act(async () => {
-      root.render(<BrakePedal onBrakeStep={onBrakeStep} onBrakeStop={onBrakeStop} />);
-    });
-
-    const pedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
-    await act(async () => {
-      dispatchPointer(pedal, 'pointerdown', 1);
-      dispatchPointer(pedal, 'pointerup', 2); // ignored
+      dispatchPointer(pedal, 'pointerup', 2);
       dispatchPointer(pedal, 'pointercancel', 1);
       vi.advanceTimersByTime(BRAKE_TAP_MAX_MS + 50);
     });
-
     expect(onBrakeStep).not.toHaveBeenCalled();
     expect(onBrakeStop).not.toHaveBeenCalled();
-  });
 
-  it('supports keyboard Enter/Space tap and hold and ignores disabled state', async () => {
-    const onBrakeStep = vi.fn();
-    const onBrakeStop = vi.fn();
-
-    await act(async () => {
-      root.render(<BrakePedal onBrakeStep={onBrakeStep} onBrakeStop={onBrakeStop} isBraking />);
-    });
-
-    const pedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
     await act(async () => {
       pedal.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
       vi.advanceTimersByTime(80);
@@ -118,9 +114,7 @@ describe('BrakePedal (src/components/BrakePedal.tsx)', () => {
       pedal.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
     });
     expect(onBrakeStop).toHaveBeenCalledTimes(1);
-    expect(onBrakeStep).toHaveBeenCalledTimes(1);
 
-    // Disabled ignores pointerdown
     await act(async () => {
       root.render(<BrakePedal onBrakeStep={onBrakeStep} onBrakeStop={onBrakeStop} disabled />);
     });

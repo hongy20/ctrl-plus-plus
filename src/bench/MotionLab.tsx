@@ -3,6 +3,8 @@ import { BrakePedal } from '../components/BrakePedal.tsx';
 import { GearBox } from '../components/GearBox.tsx';
 import { VehicleStage } from '../components/VehicleStage.tsx';
 import {
+  BRAKE_PEDAL_VARIANTS,
+  GEAR_BOX_VARIANTS,
   INITIAL_MOTION_DRIVE_STATE,
   extractRollFromOrientation,
   resetMotionDrive,
@@ -10,7 +12,9 @@ import {
   stepMotionDrive,
   triggerBrakeFullStop,
   triggerBrakeStep,
+  type BrakePedalVariant,
   type DriveGear,
+  type GearBoxVariant,
   type MotionDriveState,
   type MotionOrientationLockStatus,
   type MotionSensorStatus,
@@ -18,6 +22,16 @@ import {
 } from '../core/motion-gesture.ts';
 
 const SIM_TICK_MS = 20;
+
+const BRAKE_VARIANT_LABELS = {
+  metal: 'A · Metal',
+  rubber: 'B · Rubber',
+} as const satisfies Record<BrakePedalVariant, string>;
+
+const GEAR_VARIANT_LABELS = {
+  tbar: 'A · T-Bar',
+  hgate: 'B · H-Gate',
+} as const satisfies Record<GearBoxVariant, string>;
 
 const LOCK_STATUS_META = {
   inactive: { label: 'Lock Inactive', className: 'border-slate-600 bg-slate-800 text-slate-300' },
@@ -68,8 +82,9 @@ function readScreenAngle(): number {
 
 /**
  * Standalone simulated Motion Lab combining fullscreen portrait lock,
- * horizon-referenced eased tilt-to-turn steering, reusable GearBox and BrakePedal,
- * and bird's-eye VehicleStage. Accepts no VehicleSession prop so it cannot send motor commands.
+ * horizon-referenced eased tilt-to-turn steering, Option B bird's-eye VehicleStage
+ * (4-wheel treads + rotating floor), and swapped dual-style Brake (left) + Gearbox (right).
+ * Accepts no VehicleSession prop so it cannot send hub motor commands.
  */
 export function MotionLab() {
   const [running, setRunning] = useState(false);
@@ -78,6 +93,8 @@ export function MotionLab() {
   const [sensorError, setSensorError] = useState<string | null>(null);
   const [rotationWarning, setRotationWarning] = useState<string | null>(null);
   const [driveState, setDriveState] = useState<MotionDriveState>(INITIAL_MOTION_DRIVE_STATE);
+  const [brakeVariant, setBrakeVariant] = useState<BrakePedalVariant>('rubber');
+  const [gearVariant, setGearVariant] = useState<GearBoxVariant>('hgate');
 
   const runningRef = useRef(false);
   const lockStatusRef = useRef<MotionOrientationLockStatus>('inactive');
@@ -109,7 +126,7 @@ export function MotionLab() {
     }
   }, []);
 
-  // Run simulation tick while mounted so GearBox, BrakePedal, and floor scroll work even without sensors.
+  // Run simulation tick while mounted so GearBox, BrakePedal, treads, and rotating floor work even without sensors.
   useEffect(() => {
     lastTickMsRef.current = Date.now();
     const timer = setInterval(() => {
@@ -126,7 +143,10 @@ export function MotionLab() {
         next.isCentered !== prev.isCentered ||
         next.isInverted !== prev.isInverted ||
         next.activeGear !== prev.activeGear ||
-        next.floorOffsetPx !== prev.floorOffsetPx ||
+        next.floorX !== prev.floorX ||
+        next.floorY !== prev.floorY ||
+        next.floorHeadingDeg !== prev.floorHeadingDeg ||
+        next.wheelTreadOffsetPx !== prev.wheelTreadOffsetPx ||
         (next.brakeRamp !== null) !== (prev.brakeRamp !== null)
       ) {
         driveStateRef.current = next;
@@ -281,14 +301,16 @@ export function MotionLab() {
 
   return (
     <div data-testid="motion-lab" className="space-y-3">
-      <section className="space-y-2.5 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+      <section className="space-y-2.5 rounded-lg border border-slate-700 bg-slate-800/70 p-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             data-testid="motion-toggle-btn"
             onClick={() => (running ? handleStopMotion() : void handleStartMotion())}
-            className={`rounded px-3 py-1.5 text-sm font-semibold ${
-              running ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
+            className={`rounded-full px-3.5 py-1 text-xs font-semibold ${
+              running
+                ? 'border border-rose-500/70 bg-rose-900/70 text-rose-100'
+                : 'border border-emerald-400 bg-emerald-600 text-white'
             }`}
           >
             {running ? 'Stop Motion' : 'Start Motion'}
@@ -297,13 +319,13 @@ export function MotionLab() {
           <div className="flex flex-wrap gap-1.5 text-[11px]">
             <span
               data-testid="motion-lock-badge"
-              className={`rounded border px-2 py-0.5 font-medium ${lockMeta.className}`}
+              className={`rounded-full border px-2.5 py-0.5 font-medium ${lockMeta.className}`}
             >
               {lockMeta.label}
             </span>
             <span
               data-testid="motion-sensor-badge"
-              className={`rounded border px-2 py-0.5 font-medium ${sensorMeta.className}`}
+              className={`rounded-full border px-2.5 py-0.5 font-medium ${sensorMeta.className}`}
             >
               {sensorMeta.label}
             </span>
@@ -338,16 +360,79 @@ export function MotionLab() {
         isCentered={driveState.isCentered}
         isInverted={driveState.isInverted}
         isBraking={driveState.brakeRamp !== null}
-        floorOffsetPx={driveState.floorOffsetPx}
+        floorX={driveState.floorX}
+        floorY={driveState.floorY}
+        floorHeadingDeg={driveState.floorHeadingDeg}
+        wheelTreadOffsetPx={driveState.wheelTreadOffsetPx}
       />
 
-      <div className="grid grid-cols-2 items-stretch gap-3">
-        <GearBox activeGear={driveState.activeGear} onSelectGear={handleSelectGear} />
-        <BrakePedal
-          onBrakeStep={handleBrakeStep}
-          onBrakeStop={handleBrakeStop}
-          isBraking={driveState.brakeRamp !== null}
-        />
+      {/* Swapped layout: Brake on LEFT, Gearbox on RIGHT — both with live A / B style switchers */}
+      <div data-testid="motion-controls-grid" className="grid grid-cols-2 items-stretch gap-2.5">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-1 px-0.5">
+            <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+              Brake
+            </span>
+            <div className="flex gap-1" role="group" aria-label="Brake style">
+              {BRAKE_PEDAL_VARIANTS.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  data-testid={`brake-variant-${v}`}
+                  aria-pressed={brakeVariant === v}
+                  onClick={() => setBrakeVariant(v)}
+                  className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold ${
+                    brakeVariant === v
+                      ? 'border-rose-400 bg-rose-900/70 text-rose-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-400'
+                  }`}
+                >
+                  {BRAKE_VARIANT_LABELS[v]}
+                </button>
+              ))}
+            </div>
+          </div>
+          <BrakePedal
+            variant={brakeVariant}
+            speedPct={driveState.speedPct}
+            activeGear={driveState.activeGear}
+            onBrakeStep={handleBrakeStep}
+            onBrakeStop={handleBrakeStop}
+            isBraking={driveState.brakeRamp !== null}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-1 px-0.5">
+            <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+              Gearbox
+            </span>
+            <div className="flex gap-1" role="group" aria-label="Gearbox style">
+              {GEAR_BOX_VARIANTS.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  data-testid={`gear-variant-${v}`}
+                  aria-pressed={gearVariant === v}
+                  onClick={() => setGearVariant(v)}
+                  className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold ${
+                    gearVariant === v
+                      ? 'border-emerald-400 bg-emerald-900/70 text-emerald-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-400'
+                  }`}
+                >
+                  {GEAR_VARIANT_LABELS[v]}
+                </button>
+              ))}
+            </div>
+          </div>
+          <GearBox
+            variant={gearVariant}
+            activeGear={driveState.activeGear}
+            onSelectGear={handleSelectGear}
+            onSelectNeutral={handleBrakeStop}
+          />
+        </div>
       </div>
     </div>
   );

@@ -3,10 +3,13 @@ import {
   MOTION_BRAKE_MIN_HOLD_PCT,
   MOTION_BRAKE_STEP_PCT,
   MOTION_FLOOR_MAX_PX_PER_SEC,
+  MOTION_FLOOR_MAX_YAW_DEG_PER_SEC,
   MOTION_FLOOR_TILE_PX,
   MOTION_MAX_DT_SEC,
   MOTION_STEER_DEADZONE_DEG,
   MOTION_STEER_MAX_DEG,
+  MOTION_WHEEL_TREAD_MAX_PX_PER_SEC,
+  MOTION_WHEEL_TREAD_PITCH_PX,
 } from './constants.ts';
 
 export const DRIVE_GEARS = ['3', '2', '1', 'R'] as const;
@@ -19,6 +22,14 @@ export const DRIVE_GEAR_META = {
   '1': { label: '1st', shortLabel: '1st', speedPct: 35 },
   R: { label: 'Reverse', shortLabel: 'R', speedPct: -50 },
 } as const satisfies Record<DriveGear, { label: string; shortLabel: string; speedPct: number }>;
+
+export const BRAKE_PEDAL_VARIANTS = ['metal', 'rubber'] as const;
+
+export type BrakePedalVariant = (typeof BRAKE_PEDAL_VARIANTS)[number];
+
+export const GEAR_BOX_VARIANTS = ['tbar', 'hgate'] as const;
+
+export type GearBoxVariant = (typeof GEAR_BOX_VARIANTS)[number];
 
 export const MOTION_LOCK_STATUSES = ['inactive', 'locked', 'unlocked-fallback'] as const;
 
@@ -61,8 +72,13 @@ export interface MotionDriveState {
   steerPct: number;
   isCentered: boolean;
   isInverted: boolean;
-  /** Repeating vertical offset [0, MOTION_FLOOR_TILE_PX) for the scrolling floor texture. */
-  floorOffsetPx: number;
+  /** Periodic 2D world-frame floor coordinates in [0, MOTION_FLOOR_TILE_PX). */
+  floorX: number;
+  floorY: number;
+  /** Vehicle heading angle in degrees [0, 360); rotates floor opposite during turns. */
+  floorHeadingDeg: number;
+  /** Repeating tire tread phase in [0, MOTION_WHEEL_TREAD_PITCH_PX). */
+  wheelTreadOffsetPx: number;
 }
 
 export const INITIAL_MOTION_DRIVE_STATE: MotionDriveState = {
@@ -73,7 +89,10 @@ export const INITIAL_MOTION_DRIVE_STATE: MotionDriveState = {
   steerPct: 0,
   isCentered: true,
   isInverted: false,
-  floorOffsetPx: 0,
+  floorX: 0,
+  floorY: 0,
+  floorHeadingDeg: 0,
+  wheelTreadOffsetPx: 0,
 };
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -84,8 +103,8 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function wrapFloorOffset(offsetPx: number): number {
-  return ((offsetPx % MOTION_FLOOR_TILE_PX) + MOTION_FLOOR_TILE_PX) % MOTION_FLOOR_TILE_PX;
+function wrapModulo(value: number, period: number): number {
+  return ((value % period) + period) % period;
 }
 
 /**
@@ -213,7 +232,8 @@ export function triggerBrakeFullStop(state: MotionDriveState): MotionDriveState 
 }
 
 /**
- * Advances eased tilt steering, active cubic ease-out brake ramps, and textured floor scrolling.
+ * Advances eased tilt steering, active cubic ease-out brake ramps,
+ * 2D world-frame rotating floor coordinates, and 4-wheel tire tread offset.
  */
 export function stepMotionDrive(
   state: MotionDriveState,
@@ -261,8 +281,18 @@ export function stepMotionDrive(
     }
   }
 
-  const floorOffsetPx = wrapFloorOffset(
-    state.floorOffsetPx + (speedPct / 100) * MOTION_FLOOR_MAX_PX_PER_SEC * dt,
+  const speedRatio = speedPct / 100;
+  const steerRatio = steerPct / 100;
+  const yawDeltaDeg = speedRatio * steerRatio * MOTION_FLOOR_MAX_YAW_DEG_PER_SEC * dt;
+  const midHeadingRad = (state.floorHeadingDeg + 0.5 * yawDeltaDeg) * DEG_TO_RAD;
+  const travelPx = speedRatio * MOTION_FLOOR_MAX_PX_PER_SEC * dt;
+
+  const floorX = wrapModulo(state.floorX + travelPx * Math.sin(midHeadingRad), MOTION_FLOOR_TILE_PX);
+  const floorY = wrapModulo(state.floorY - travelPx * Math.cos(midHeadingRad), MOTION_FLOOR_TILE_PX);
+  const floorHeadingDeg = wrapModulo(state.floorHeadingDeg + yawDeltaDeg, 360);
+  const wheelTreadOffsetPx = wrapModulo(
+    state.wheelTreadOffsetPx + speedRatio * MOTION_WHEEL_TREAD_MAX_PX_PER_SEC * dt,
+    MOTION_WHEEL_TREAD_PITCH_PX,
   );
 
   return {
@@ -273,16 +303,22 @@ export function stepMotionDrive(
     steerPct,
     isCentered,
     isInverted,
-    floorOffsetPx,
+    floorX,
+    floorY,
+    floorHeadingDeg,
+    wheelTreadOffsetPx,
   };
 }
 
 /**
- * Resets simulated speed, active gear, brake ramp, and steering while keeping the floor frozen in place.
+ * Resets simulated speed, active gear, brake ramp, and steering while preserving floor and tread pose.
  */
 export function resetMotionDrive(state: MotionDriveState): MotionDriveState {
   return {
     ...INITIAL_MOTION_DRIVE_STATE,
-    floorOffsetPx: state.floorOffsetPx,
+    floorX: state.floorX,
+    floorY: state.floorY,
+    floorHeadingDeg: state.floorHeadingDeg,
+    wheelTreadOffsetPx: state.wheelTreadOffsetPx,
   };
 }
