@@ -9,6 +9,7 @@
   { "id": "hub-imu-telemetry", "title": "Heading Telemetry" },
   { "id": "drive-stall-detection", "title": "Drive Stall Protection" },
   { "id": "bench-test-ui", "title": "Hardware Bench Workspace" },
+  { "id": "motion-debug-ui", "title": "Motion Sandbox Workspace" },
   { "id": "quality-gates", "title": "Quality Gates & Delivery" },
   { "id": "openspec-ebook-opds", "title": "Specification E-Book & OPDS Feed" }
 ]
