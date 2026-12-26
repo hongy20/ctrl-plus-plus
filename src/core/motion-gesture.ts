@@ -25,27 +25,6 @@ export const DRIVE_GEAR_META = {
   R: { label: 'Reverse', shortLabel: 'R', speedPct: -50 },
 } as const satisfies Record<DriveGear, { label: string; shortLabel: string; speedPct: number }>;
 
-export const BRAKE_PEDAL_VARIANTS = ['metal', 'rubber'] as const;
-
-export type BrakePedalVariant = (typeof BRAKE_PEDAL_VARIANTS)[number];
-
-export const GEAR_BOX_VARIANTS = ['tbar', 'hgate'] as const;
-
-export type GearBoxVariant = (typeof GEAR_BOX_VARIANTS)[number];
-
-export const MOTION_LOCK_STATUSES = ['inactive', 'locked', 'unlocked-fallback'] as const;
-
-export type MotionOrientationLockStatus = (typeof MOTION_LOCK_STATUSES)[number];
-
-export const MOTION_SENSOR_STATUSES = [
-  'inactive',
-  'active',
-  'permission-denied',
-  'unsupported',
-] as const;
-
-export type MotionSensorStatus = (typeof MOTION_SENSOR_STATUSES)[number];
-
 export interface RollSample {
   /** Positive when tilted right (right turn); negative when tilted left. */
   rollRightDeg: number;
@@ -327,18 +306,5 @@ export function stepMotionDrive(
     floorY,
     floorHeadingDeg,
     wheelTreadOffsetPx,
-  };
-}
-
-/**
- * Resets simulated speed, active gear, brake ramp, and steering while preserving floor and tread pose.
- */
-export function resetMotionDrive(state: MotionDriveState): MotionDriveState {
-  return {
-    ...INITIAL_MOTION_DRIVE_STATE,
-    floorX: state.floorX,
-    floorY: state.floorY,
-    floorHeadingDeg: state.floorHeadingDeg,
-    wheelTreadOffsetPx: state.wheelTreadOffsetPx,
   };
 }

@@ -35,7 +35,6 @@ export default defineConfig(() => {
                 theme_color: '#0f172a',
                 background_color: '#0f172a',
                 display: 'standalone',
-                orientation: 'portrait',
                 icons: [
                   {
                     src: 'icon-192.png',

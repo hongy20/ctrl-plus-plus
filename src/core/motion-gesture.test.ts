@@ -5,14 +5,11 @@ import {
   MOTION_WHEEL_TREAD_PITCH_PX,
 } from './constants.ts';
 import {
-  BRAKE_PEDAL_VARIANTS,
   DRIVE_GEARS,
   DRIVE_GEAR_META,
-  GEAR_BOX_VARIANTS,
   INITIAL_MOTION_DRIVE_STATE,
   computeEasedSteering,
   extractRollFromOrientation,
-  resetMotionDrive,
   resolveGearForSpeedPct,
   selectDriveGear,
   stepMotionDrive,
@@ -36,10 +33,8 @@ function advanceSeconds(
 }
 
 describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & treads)', () => {
-  it('exports expected gear and style variant tuples', () => {
+  it('exports expected gear tuple', () => {
     expect(DRIVE_GEARS).toEqual(['5', '4', '3', '2', '1', 'R']);
-    expect(BRAKE_PEDAL_VARIANTS).toEqual(['metal', 'rubber']);
-    expect(GEAR_BOX_VARIANTS).toEqual(['tbar', 'hgate']);
   });
 
   describe('extractRollFromOrientation', () => {
@@ -223,7 +218,7 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
       expect(after.wheelTreadOffsetPx).toBe(3.5);
     });
 
-    it('zeroes steering while screen-down and preserves floor/tread pose on resetMotionDrive', () => {
+    it('zeroes steering while screen-down', () => {
       const inverted = stepMotionDrive(
         INITIAL_MOTION_DRIVE_STATE,
         { rollRightDeg: 25, isInverted: true },
@@ -231,23 +226,6 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
       );
       expect(inverted.steerPct).toBe(0);
       expect(inverted.isInverted).toBe(true);
-
-      const active: MotionDriveState = {
-        ...triggerBrakeStep(selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '3')),
-        steerPct: 80,
-        isCentered: false,
-        floorX: 15,
-        floorY: 25,
-        floorHeadingDeg: 30,
-        wheelTreadOffsetPx: 4,
-      };
-      expect(resetMotionDrive(active)).toEqual({
-        ...INITIAL_MOTION_DRIVE_STATE,
-        floorX: 15,
-        floorY: 25,
-        floorHeadingDeg: 30,
-        wheelTreadOffsetPx: 4,
-      });
     });
   });
 });

@@ -63,17 +63,6 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     class MockDeviceOrientationEvent extends Event {}
     vi.stubGlobal('DeviceOrientationEvent', MockDeviceOrientationEvent);
 
-    Object.defineProperty(window.screen, 'orientation', {
-      configurable: true,
-      value: {
-        angle: 0,
-        lock: vi.fn(async () => undefined),
-        unlock: vi.fn(),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      },
-    });
-
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -89,7 +78,7 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     vi.restoreAllMocks();
   });
 
-  it('preserves an active hub session and sends zero hub motor commands during gear, brake, and tilt interactions', async () => {
+  it('preserves an active hub session and sends zero hub motor commands during tilt, T-bar gear, and rubber brake interactions', async () => {
     const adapter = new MockHubAdapter('hub-motion-iso', 'Buggy');
     const session = new VehicleSession(adapter);
 
@@ -122,24 +111,7 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
       motionTab.click();
     });
 
-    const toggleBtn = container.querySelector(
-      '[data-testid="motion-toggle-btn"]',
-    ) as HTMLButtonElement;
-    const gear2 = container.querySelector('[data-testid="gear-btn-2"]') as HTMLButtonElement;
     const brakePedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
-
-    await act(async () => {
-      toggleBtn.click();
-    });
-
-    await act(async () => {
-      gear2.click();
-      dispatchOrientation(0, 18);
-      vi.advanceTimersByTime(100);
-      (container.querySelector('[data-testid="brake-variant-metal"]') as HTMLButtonElement).click();
-      (container.querySelector('[data-testid="gear-variant-tbar"]') as HTMLButtonElement).click();
-    });
-
     const tbarTrack = container.querySelector('[data-testid="tbar-track"]') as HTMLElement;
     vi.spyOn(tbarTrack, 'getBoundingClientRect').mockReturnValue({
       top: 0,
@@ -159,6 +131,16 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
       tbarTrack.dispatchEvent(event);
     };
 
+    // Tilt works automatically with no Start Motion button
+    await act(async () => {
+      dispatchOrientation(0, 18);
+      vi.advanceTimersByTime(60);
+    });
+    expect(container.querySelector('[data-testid="steer-center-indicator"]')?.textContent).toBe(
+      'RIGHT 75%',
+    );
+
+    // Drag T-bar to 5th (+100%)
     await act(async () => {
       pointerAtY('pointerdown', 103); // '2'
       pointerAtY('pointermove', 22);  // '5' (+100%)
@@ -186,31 +168,17 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     expect(container.querySelector('[data-testid="dashboard-gear"]')?.textContent).toBe('3');
     expect(container.querySelector('[data-testid="dashboard-speed"]')?.textContent).toBe('+60%');
 
+    // Drag T-bar to N -> stop
     await act(async () => {
-      pointerAtY('pointerdown', 157, 10); // 'N'
+      pointerAtY('pointerdown', 157, 10);
       pointerAtY('pointerup', 157, 10);
       vi.advanceTimersByTime(900);
-      (container.querySelector('[data-testid="gear-variant-hgate"]') as HTMLButtonElement).click();
-      (container.querySelector('[data-testid="gear-btn-1"]') as HTMLButtonElement).click();
     });
+    expect(container.querySelector('[data-testid="dashboard-speed"]')?.textContent).toBe('0%');
 
+    // Reverse (-50%) -> long-press full stop
     await act(async () => {
       (container.querySelector('[data-testid="gear-btn-R"]') as HTMLButtonElement).click();
-    });
-
-    const hgateKnob = container.querySelector('[data-testid="hgate-knob"]') as HTMLElement;
-    await act(async () => {
-      vi.advanceTimersByTime(110);
-    });
-    expect(hgateKnob.dataset.y).toBe('50.00');
-
-    await act(async () => {
-      vi.advanceTimersByTime(300);
-    });
-    expect(hgateKnob.dataset.x).toBe('78.00');
-    expect(hgateKnob.dataset.y).toBe('72.00');
-
-    await act(async () => {
       dispatchOrientation(0, -18);
       vi.advanceTimersByTime(100);
       dispatchPointer(brakePedal, 'pointerdown', 2);

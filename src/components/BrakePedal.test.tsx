@@ -31,50 +31,46 @@ describe('BrakePedal (src/components/BrakePedal.tsx)', () => {
     vi.useRealTimers();
   });
 
-  it.each(['metal', 'rubber'] as const)(
-    'supports tap-vs-hold progressive braking in %s style',
-    async (variant) => {
-      const onBrakeStep = vi.fn();
-      const onBrakeStop = vi.fn();
+  it('supports tap-vs-hold progressive braking on the ribbed rubber pedal', async () => {
+    const onBrakeStep = vi.fn();
+    const onBrakeStop = vi.fn();
 
-      await act(async () => {
-        root.render(
-          <BrakePedal
-            variant={variant}
-            activeGear="3"
-            speedPct={60}
-            onBrakeStep={onBrakeStep}
-            onBrakeStop={onBrakeStop}
-          />,
-        );
-      });
+    await act(async () => {
+      root.render(
+        <BrakePedal
+          activeGear="3"
+          speedPct={60}
+          onBrakeStep={onBrakeStep}
+          onBrakeStop={onBrakeStop}
+        />,
+      );
+    });
 
-      const pedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
-      expect(pedal.getAttribute('data-variant')).toBe(variant);
+    const pedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
+    expect(pedal.getAttribute('data-variant')).toBeNull();
 
-      // Short tap (< 250ms)
-      await act(async () => {
-        dispatchPointer(pedal, 'pointerdown', 1);
-        vi.advanceTimersByTime(100);
-        dispatchPointer(pedal, 'pointerup', 1);
-      });
-      expect(onBrakeStep).toHaveBeenCalledTimes(1);
-      expect(onBrakeStop).not.toHaveBeenCalled();
+    // Short tap (< 250ms)
+    await act(async () => {
+      dispatchPointer(pedal, 'pointerdown', 1);
+      vi.advanceTimersByTime(100);
+      dispatchPointer(pedal, 'pointerup', 1);
+    });
+    expect(onBrakeStep).toHaveBeenCalledTimes(1);
+    expect(onBrakeStop).not.toHaveBeenCalled();
 
-      // Long hold (>= 250ms) fires stop immediately and suppresses tap on release
-      await act(async () => {
-        dispatchPointer(pedal, 'pointerdown', 2);
-        vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
-      });
-      expect(onBrakeStop).toHaveBeenCalledTimes(1);
-      expect(pedal.getAttribute('data-hold-triggered')).toBe('true');
+    // Long hold (>= 250ms) fires stop immediately and suppresses tap on release
+    await act(async () => {
+      dispatchPointer(pedal, 'pointerdown', 2);
+      vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
+    });
+    expect(onBrakeStop).toHaveBeenCalledTimes(1);
+    expect(pedal.getAttribute('data-hold-triggered')).toBe('true');
 
-      await act(async () => {
-        dispatchPointer(pedal, 'pointerup', 2);
-      });
-      expect(onBrakeStep).toHaveBeenCalledTimes(1);
-    },
-  );
+    await act(async () => {
+      dispatchPointer(pedal, 'pointerup', 2);
+    });
+    expect(onBrakeStep).toHaveBeenCalledTimes(1);
+  });
 
   it('cancels cleanly on pointercancel, ignores mismatched pointerId, and supports keyboard + disabled state', async () => {
     const onBrakeStep = vi.fn();
@@ -83,7 +79,6 @@ describe('BrakePedal (src/components/BrakePedal.tsx)', () => {
     await act(async () => {
       root.render(
         <BrakePedal
-          variant="metal"
           isBraking
           onBrakeStep={onBrakeStep}
           onBrakeStop={onBrakeStop}

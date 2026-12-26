@@ -2,27 +2,22 @@
 
 ## Why
 
-Follow-up phone review of Motion Lab confirmed that the bird's-eye Option B vehicle stage and 3-column dashboard hit the right feel, while requesting four concrete upgrades: animated tread marks on all four wheels that follow speed/direction and freeze when stopped, a textured floor that rotates realistically during turns, a swapped ergonomic layout (**Brake on the left**, **Gearbox on the right**), and realistic motorsport **Brake** and **Gearbox** designs where both **Option A** and **Option B** can be tried live side-by-side before picking winners for the final cockpit UI.
+Phone testing on the Motion Lab HTTPS preview finalized the winning cockpit controls: the bird's-eye tubular buggy `VehicleStage` with 4-wheel animated treads and a rotating textured floor, the **Ribbed Rubber** spring `BrakePedal` (on the left), and the **Sequential T-Bar** vertical slider `GearBox` (on the right) with automatic forward-gear downshifting on short brake taps. Removing the rejected H-gate shifter, metal brake pedal, and top `Start Motion` / lock / sensor status bar simplifies the sandbox and prepares clean reusable components for the real cockpit UI.
 
 ## What Changes
 
-- Extend `src/core/motion-gesture.ts` (with constants in `src/core/constants.ts`) with 2D world-frame floor kinematics (`floorX`, `floorY`, `floorHeadingDeg`) that translate and rotate seamlessly during turns while moving (freezing when stopped), plus repeating 4-wheel tire tread offset (`wheelTreadOffsetPx`), style union types (`BrakePedalVariant`, `GearBoxVariant`), and automatic forward-gear downshifting (`5 → 4 → 3 → 2 → 1 → Stop`) on short `-20%` brake taps (keeping `R` active while reversing above `0%`).
-- Upgrade `src/components/VehicleStage.tsx` to Option B's tubular off-road buggy aesthetic:
-  - Animated tire tread cleats on **all four wheels** (front and rear), scrolling with driving speed/direction and freezing at `0%`.
-  - Rotating and translating textured floor during turns when moving, paired with a curved steering trajectory ribbon (and emerald straight guide at `0%`), dashed max-steering-angle wheel guides, `✋ STOP` badge, and Option B's 3-column dashboard (`GEAR` + active dot, `SPEED` + bidirectional center bar, `STEERING` + chevron bar).
-- Upgrade `src/components/BrakePedal.tsx` to support both selectable styles (`variant: 'metal' | 'rubber'`):
-  - **Option A (`metal`):** Brushed-aluminum drilled foot pedal plate on a recessed vertical track beside a 5-segment crimson hydraulic pressure bar (`-20%` step notches and `HOLD STOP` lock zone).
-  - **Option B (`rubber`):** Sculpted wide matte-rubber foot pad with diagonal grip ribs and compressing top coil spring framed by a 5-segment glowing rose-red force arc and `FULL STOP` lock badge.
-- Upgrade `src/components/GearBox.tsx` to support both selectable styles (`variant: 'tbar' | 'hgate'`) with tap and pointer-drag support plus `N` (Neutral → smooth stop) across five forward gears (`1`–`5`: `+20%`, `+40%`, `+60%`, `+80%`, `+100%`) and `R` (`-50%`):
-  - **Option A (`tbar`):** Full SVG machined sequential slot shifter with brushed-steel pill bezel, deep dark slot channel, sculpted 3D T-bar grip with metallic silver end-caps, vertical stem, glowing LED strip, detent ticks/sub-ticks, and highlighted active gear box (`5`, `4`, `3`, `2`, `1`, `N`, `R`), driven by a direct vertical pointer/touch `role="slider"` track over the left slot column with live handlebar finger-tracking and 7-step detent snapping, keeping tap buttons confined to the right-side label column so dragging never hits an overlay button.
-  - **Option B (`hgate`):** Machined 3-column manual H-pattern shifter gate with clean circular end-pockets, gear labels engraved outside the H tracks (`1`/`3`/`5` above top pockets, `2`/`4`/`R` below bottom pockets, `N` outside the Neutral crossbar), and a metallic spherical shift knob that animates smoothly along the orthogonal H channels via the Neutral crossbar.
-- Update `src/bench/MotionLab.tsx` to swap control placement (**Brake on the left**, **Gearbox on the right**), automatically invoke `Stop Motion` when the user exits fullscreen manually, and expose compact inline `A | B` style toggles on both panels so the user can compare both brake pedals and both shifters live on a phone.
+- Simplify `src/core/motion-gesture.ts` (with constants in `src/core/constants.ts`) to retain only horizon-referenced sideways roll extraction, quadratic ease-out steering, the 5-forward + Reverse gear table (`1`–`5`: `+20%`..`+100%`, `R`: `-50%`), progressive brake step with forward auto-downshift (`5 → 4 → 3 → 2 → 1 → Stop`) and full-stop ramp, and 2D world-frame rotating floor + 4-wheel tread kinematics. Remove variant union types (`BrakePedalVariant`, `GearBoxVariant`), lock/sensor status unions, and `resetMotionDrive`.
+- Keep `src/components/VehicleStage.tsx` with the bird's-eye tubular off-road buggy, animated tire tread cleats on all four wheels (scrolling with speed/direction and freezing at `0%`), 2D translating and rotating textured floor, curved steering trajectory ribbon (emerald straight guide at `0%`), dashed max-angle front-wheel guides, `✋ STOP` badge, and 3-column dashboard (`GEAR`, `SPEED`, `STEERING`).
+- Simplify `src/components/BrakePedal.tsx` (placed on the left) to keep only the ribbed rubber foot pad with compressing coil spring, 5-segment radial force arc, and `FULL STOP` badge (`< 250 ms` tap `-20%` vs `>= 250 ms` hold stop). Remove the `metal` variant and `variant` prop.
+- Simplify `src/components/GearBox.tsx` (placed on the right) to keep only the machined sequential vertical T-bar slot shifter (`5`, `4`, `3`, `2`, `1`, `N`, `R`) with direct vertical pointer/touch/keyboard handlebar slider track and right-side gear-label buttons. Remove the `hgate` variant, `computeHgateTrackPath`, and `variant` prop.
+- Simplify `src/bench/MotionLab.tsx` (accessible via the `Hardware Bench | Motion Lab` header switcher in `src/bench/BenchApp.tsx`, defaulting to `Hardware Bench`) to listen to `deviceorientation` automatically while mounted (with silent one-shot iOS `requestPermission()` on first pointer interaction when needed), remove the `Start Motion` / `Stop Motion`, `Lock Inactive`, `Sensors Inactive`, error/rotation banners, fullscreen, orientation-lock, and `A | B` style toggle controls, and send zero motor commands to a connected hub.
+- Revert the unused `orientation: 'portrait'` line in `vite.config.ts`.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `motion-debug-ui`: Standalone Motion Lab sandbox with fullscreen portrait orientation lock, eased horizon-referenced tilt-to-turn steering, swapped dual-style `BrakePedal` (left) and `GearBox` (right) controls with live `A | B` comparison toggles, and Option B's bird's-eye `VehicleStage` with 4-wheel animated treads, rotating textured floor, curved steering guide, and 3-column dashboard.
+- `motion-debug-ui`: Standalone Motion Lab sandbox with automatic eased tilt-to-turn steering, ribbed rubber `BrakePedal` (left), sequential vertical T-bar `GearBox` (right) with forward auto-downshifting on brake taps, and bird's-eye `VehicleStage` with 4-wheel animated treads, rotating textured floor, curved steering guide, and 3-column dashboard.
 
 ### Modified Capabilities
 
@@ -30,6 +25,6 @@ Follow-up phone review of Motion Lab confirmed that the bird's-eye Option B vehi
 
 ## Impact
 
-- **Modified Source Files:** `src/core/constants.ts`, `src/core/motion-gesture.ts`, `src/components/VehicleStage.tsx`, `src/components/BrakePedal.tsx`, `src/components/GearBox.tsx`, `src/bench/MotionLab.tsx`.
-- **Tests:** Co-located unit tests (`src/core/motion-gesture.test.ts`, `src/components/VehicleStage.test.tsx`, `src/components/BrakePedal.test.tsx`, `src/components/GearBox.test.tsx`, `src/bench/MotionLab.test.tsx`) and integration test `src/__integration__/motion-lab.test.tsx`.
-- **Safety & Compatibility:** Zero BLE/LWP protocol changes, zero motor commands sent from Motion Lab, and no changes to `src/lwp/*`, `src/driver/*`, or `src/session/*`. Existing `mobile-cockpit-ui` planning artifacts remain untouched.
+- **Modified Source Files:** `src/core/constants.ts`, `src/core/motion-gesture.ts`, `src/components/VehicleStage.tsx`, `src/components/BrakePedal.tsx`, `src/components/GearBox.tsx`, `src/bench/MotionLab.tsx`, `src/bench/BenchApp.tsx`.
+- **Tests:** Co-located unit tests (`src/core/motion-gesture.test.ts`, `src/components/VehicleStage.test.tsx`, `src/components/BrakePedal.test.tsx`, `src/components/GearBox.test.tsx`, `src/bench/MotionLab.test.tsx`, `src/bench/BenchApp.test.tsx`) and integration test `src/__integration__/motion-lab.test.tsx`.
+- **Safety & Compatibility:** Zero BLE/LWP protocol changes, zero motor commands sent from Motion Lab, zero changes to `vite.config.ts` vs `main`, and no changes to `src/lwp/*`, `src/driver/*`, or `src/session/*`. Existing `mobile-cockpit-ui` planning artifacts remain untouched.
