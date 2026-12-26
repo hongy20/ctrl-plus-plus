@@ -175,8 +175,26 @@ export function selectDriveGear(state: MotionDriveState, gear: DriveGear): Motio
 }
 
 /**
+ * Resolves the gear matching a stepped target speed percentage.
+ * Forward gears downshift across 20% bands; reverse stays 'R' above the stop threshold.
+ */
+export function resolveGearForSpeedPct(targetSpeedPct: number): DriveGear | null {
+  if (Math.abs(targetSpeedPct) < MOTION_BRAKE_MIN_HOLD_PCT) {
+    return null;
+  }
+  if (targetSpeedPct < 0) {
+    return 'R';
+  }
+  if (targetSpeedPct > 80) return '5';
+  if (targetSpeedPct > 60) return '4';
+  if (targetSpeedPct > 40) return '3';
+  if (targetSpeedPct > 20) return '2';
+  return '1';
+}
+
+/**
  * Applies a short-tap progressive brake step (20% of full speed toward 0%).
- * Snaps target to 0% and clears active gear if remaining magnitude falls below the stop threshold.
+ * Downshifts forward gears to match the stepped target speed and clears active gear below the stop threshold.
  */
 export function triggerBrakeStep(state: MotionDriveState): MotionDriveState {
   const currentTarget = state.targetSpeedPct;
@@ -196,7 +214,7 @@ export function triggerBrakeStep(state: MotionDriveState): MotionDriveState {
 
   return {
     ...state,
-    activeGear: stopsFully ? null : state.activeGear,
+    activeGear: resolveGearForSpeedPct(nextTarget),
     targetSpeedPct: nextTarget,
     brakeRamp: {
       startSpeedPct: state.speedPct,

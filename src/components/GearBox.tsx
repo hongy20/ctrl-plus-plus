@@ -112,7 +112,7 @@ function slotFromHgateNormXY(normX: number, normY: number): ShifterSlot {
 /**
  * Dual-style reusable speed-holding gear shifter with tap & drag support
  * across 5 forward gears (1–5), Reverse (R), and Neutral (N -> smooth stop).
- * - Option A (`tbar`): Machined metallic SVG sequential T-bar driven by a native 7-step vertical slider
+ * - Option A (`tbar`): Machined metallic SVG sequential T-bar driven by a direct vertical slider track
  * - Option B (`hgate`): 3-column manual H-pattern gate with outside labels and orthogonal track animation
  */
 export function GearBox({
@@ -131,6 +131,10 @@ export function GearBox({
   } | null>(null);
   const suppressClickRef = useRef(false);
   const lastDragSlotRef = useRef<ShifterSlot | null>(null);
+  const [tbarDragY, setTbarDragY] = useState<number | null>(null);
+  const tbarPointerIdRef = useRef<number | null>(null);
+  const tbarTouchActiveRef = useRef(false);
+  const lastTbarSlotRef = useRef<ShifterSlot | null>(null);
 
   const activeSlot: ShifterSlot = activeGear ?? 'N';
   const activePocket = HGATE_POCKETS.find((p) => p.id === activeSlot) ?? HGATE_POCKETS[6];
@@ -215,6 +219,15 @@ export function GearBox({
     };
   }, [variant, activePocket.xPct, activePocket.yPct]);
 
+  useEffect(() => {
+    if (variant !== 'tbar' || disabled) {
+      tbarPointerIdRef.current = null;
+      tbarTouchActiveRef.current = false;
+      lastTbarSlotRef.current = null;
+      setTbarDragY(null);
+    }
+  }, [variant, disabled]);
+
   const commitSlot = (slot: ShifterSlot) => {
     if (disabled) return;
     if (slot === 'N') {
@@ -222,6 +235,30 @@ export function GearBox({
     } else {
       onSelectGear(slot);
     }
+  };
+
+  const updateTbarFromClientY = (el: HTMLElement, clientY: number) => {
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const rawSvgY = ((clientY - rect.top) / rect.height) * TBAR_VIEW_H;
+    const clampedY = Math.min(184, Math.max(22, rawSvgY));
+    setTbarDragY(clampedY);
+    const slotIdx = Math.min(
+      TBAR_SLOTS.length - 1,
+      Math.max(0, Math.round((clampedY - 22) / 27)),
+    );
+    const nextSlot = TBAR_SLOTS[slotIdx].id;
+    if (nextSlot !== lastTbarSlotRef.current) {
+      lastTbarSlotRef.current = nextSlot;
+      commitSlot(nextSlot);
+    }
+  };
+
+  const endTbarDrag = () => {
+    tbarPointerIdRef.current = null;
+    tbarTouchActiveRef.current = false;
+    lastTbarSlotRef.current = null;
+    setTbarDragY(null);
   };
 
   const handleHgatePointer = (el: HTMLElement, clientX: number, clientY: number) => {
@@ -239,6 +276,7 @@ export function GearBox({
   if (variant === 'tbar') {
     const activeMeta = TBAR_SLOTS.find((s) => s.id === activeSlot) ?? TBAR_SLOTS[5];
     const stepIndex = Math.max(0, TBAR_STEP_ORDER.indexOf(activeSlot));
+    const handleY = tbarDragY ?? activeMeta.y;
 
     return (
       <div
@@ -382,8 +420,9 @@ export function GearBox({
             <g
               data-testid="tbar-handle"
               style={{
-                transform: `translateY(${activeMeta.y}px)`,
-                transition: 'transform 150ms cubic-bezier(0.22, 1, 0.36, 1)',
+                transform: `translateY(${handleY.toFixed(2)}px)`,
+                transition:
+                  tbarDragY !== null ? 'none' : 'transform 150ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
             >
               {/* Stem entering slot */}
@@ -427,31 +466,85 @@ export function GearBox({
             </g>
           </svg>
 
-          {/* Left slot column: native 7-step vertical slider with zero overlapping buttons */}
+          {/* Left slot column: direct vertical pointer/touch/keyboard slider with zero overlapping buttons */}
           <div
             data-testid="tbar-track"
-            className="absolute top-0 bottom-0 left-0 w-[58%] touch-none"
-          >
-            <input
-              type="range"
-              data-testid="tbar-slider"
-              aria-label="Sequential T-Bar Gear Slider"
-              min={0}
-              max={6}
-              step={1}
-              value={stepIndex}
-              disabled={disabled}
-              onChange={(e) => {
-                const idx = Number(e.currentTarget.value);
-                const slot = TBAR_STEP_ORDER[idx];
-                if (slot !== undefined) {
-                  commitSlot(slot);
-                }
-              }}
-              style={{ width: '176px', height: '88px' }}
-              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 -rotate-90 cursor-grab touch-none opacity-0 active:cursor-grabbing disabled:cursor-not-allowed"
-            />
-          </div>
+            role="slider"
+            tabIndex={disabled ? -1 : 0}
+            aria-label="Sequential T-Bar Gear Slider"
+            aria-orientation="vertical"
+            aria-valuemin={0}
+            aria-valuemax={6}
+            aria-valuenow={stepIndex}
+            aria-valuetext={activeSlot === 'N' ? 'Neutral' : `Gear ${activeSlot}`}
+            aria-disabled={disabled}
+            onPointerDown={(e) => {
+              if (disabled) return;
+              if (e.cancelable) e.preventDefault();
+              tbarPointerIdRef.current = e.pointerId;
+              lastTbarSlotRef.current = null;
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              updateTbarFromClientY(e.currentTarget, e.clientY);
+            }}
+            onPointerMove={(e) => {
+              if (disabled || tbarPointerIdRef.current !== e.pointerId) return;
+              updateTbarFromClientY(e.currentTarget, e.clientY);
+            }}
+            onPointerUp={(e) => {
+              if (tbarPointerIdRef.current !== e.pointerId) return;
+              endTbarDrag();
+            }}
+            onPointerCancel={(e) => {
+              if (tbarPointerIdRef.current !== e.pointerId) return;
+              endTbarDrag();
+            }}
+            onLostPointerCapture={() => {
+              if (tbarPointerIdRef.current !== null) endTbarDrag();
+            }}
+            onTouchStart={(e) => {
+              if (disabled || tbarPointerIdRef.current !== null) return;
+              const t = e.touches[0];
+              if (!t) return;
+              tbarTouchActiveRef.current = true;
+              lastTbarSlotRef.current = null;
+              updateTbarFromClientY(e.currentTarget, t.clientY);
+            }}
+            onTouchMove={(e) => {
+              if (disabled || !tbarTouchActiveRef.current || tbarPointerIdRef.current !== null) {
+                return;
+              }
+              const t = e.touches[0];
+              if (!t) return;
+              if (e.cancelable) e.preventDefault();
+              updateTbarFromClientY(e.currentTarget, t.clientY);
+            }}
+            onTouchEnd={() => {
+              if (tbarTouchActiveRef.current) endTbarDrag();
+            }}
+            onTouchCancel={() => {
+              if (tbarTouchActiveRef.current) endTbarDrag();
+            }}
+            onKeyDown={(e) => {
+              if (disabled) return;
+              if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                commitSlot(TBAR_STEP_ORDER[Math.min(6, stepIndex + 1)]);
+              } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+                e.preventDefault();
+                commitSlot(TBAR_STEP_ORDER[Math.max(0, stepIndex - 1)]);
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                commitSlot('R');
+              } else if (e.key === 'End') {
+                e.preventDefault();
+                commitSlot('5');
+              }
+            }}
+            style={{ touchAction: 'none' }}
+            className={`absolute top-0 bottom-0 left-0 w-[59%] touch-none rounded-lg select-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+              disabled ? 'cursor-not-allowed' : 'cursor-grab active:cursor-grabbing'
+            }`}
+          />
 
           {/* Right label column: accessible click targets strictly outside the slider column */}
           {TBAR_SLOTS.map((slot) => {
@@ -467,7 +560,7 @@ export function GearBox({
                 disabled={disabled}
                 onClick={() => commitSlot(slot.id)}
                 style={{ top: `${yPct.toFixed(2)}%` }}
-                className="absolute right-0 left-[59%] h-6 -translate-y-1/2 rounded opacity-0 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sky-400"
+                className="absolute right-0 left-[60%] h-6 -translate-y-1/2 rounded opacity-0 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sky-400"
               />
             );
           })}

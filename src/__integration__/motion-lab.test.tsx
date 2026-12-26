@@ -140,19 +140,55 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
       (container.querySelector('[data-testid="gear-variant-tbar"]') as HTMLButtonElement).click();
     });
 
-    const tbarSlider = container.querySelector('[data-testid="tbar-slider"]') as HTMLInputElement;
-    const rangeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    const tbarTrack = container.querySelector('[data-testid="tbar-track"]') as HTMLElement;
+    vi.spyOn(tbarTrack, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      left: 0,
+      right: 92,
+      bottom: 206,
+      width: 92,
+      height: 206,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const pointerAtY = (type: string, clientY: number, pointerId = 9) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      Object.defineProperty(event, 'clientY', { value: clientY });
+      tbarTrack.dispatchEvent(event);
+    };
+
     await act(async () => {
-      rangeSetter?.call(tbarSlider, '4'); // '3' (+60%)
-      tbarSlider.dispatchEvent(new Event('input', { bubbles: true }));
-      tbarSlider.dispatchEvent(new Event('change', { bubbles: true }));
+      pointerAtY('pointerdown', 103); // '2'
+      pointerAtY('pointermove', 22);  // '5' (+100%)
+      pointerAtY('pointerup', 22);
+    });
+    expect(container.querySelector('[data-testid="dashboard-gear"]')?.textContent).toBe('5');
+    expect(container.querySelector('[data-testid="dashboard-speed"]')?.textContent).toBe('+100%');
+
+    // Two short brake taps auto-downshift 5 -> 4 (+80%) -> 3 (+60%)
+    await act(async () => {
       dispatchPointer(brakePedal, 'pointerdown', 1);
       vi.advanceTimersByTime(80);
       dispatchPointer(brakePedal, 'pointerup', 1);
       vi.advanceTimersByTime(900);
-      rangeSetter?.call(tbarSlider, '1'); // 'N'
-      tbarSlider.dispatchEvent(new Event('input', { bubbles: true }));
-      tbarSlider.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="dashboard-gear"]')?.textContent).toBe('4');
+    expect(container.querySelector('[data-testid="dashboard-speed"]')?.textContent).toBe('+80%');
+
+    await act(async () => {
+      dispatchPointer(brakePedal, 'pointerdown', 1);
+      vi.advanceTimersByTime(80);
+      dispatchPointer(brakePedal, 'pointerup', 1);
+      vi.advanceTimersByTime(900);
+    });
+    expect(container.querySelector('[data-testid="dashboard-gear"]')?.textContent).toBe('3');
+    expect(container.querySelector('[data-testid="dashboard-speed"]')?.textContent).toBe('+60%');
+
+    await act(async () => {
+      pointerAtY('pointerdown', 157, 10); // 'N'
+      pointerAtY('pointerup', 157, 10);
       vi.advanceTimersByTime(900);
       (container.querySelector('[data-testid="gear-variant-hgate"]') as HTMLButtonElement).click();
       (container.querySelector('[data-testid="gear-btn-1"]') as HTMLButtonElement).click();

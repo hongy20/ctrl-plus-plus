@@ -174,19 +174,21 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     expect(byTestId('dashboard-gear').textContent).toBe('3');
     expect(byTestId('dashboard-speed').textContent).toBe('+60%');
 
-    // Short brake tap steps +60% -> +40%
+    // Short brake tap downshifts 3rd (+60%) -> 2nd (+40%)
     await act(async () => {
       dispatchPointer(byTestId('brake-pedal'), 'pointerdown', 1);
       vi.advanceTimersByTime(80);
       dispatchPointer(byTestId('brake-pedal'), 'pointerup', 1);
       vi.advanceTimersByTime(900);
     });
+    expect(byTestId('dashboard-gear').textContent).toBe('2');
     expect(byTestId('dashboard-speed').textContent).toBe('+40%');
 
-    // Re-tapping active 3rd gear restores +60%
+    // Tapping 3rd gear upshifts back to +60%
     await act(async () => {
       byTestId('gear-btn-3').click();
     });
+    expect(byTestId('dashboard-gear').textContent).toBe('3');
     expect(byTestId('dashboard-speed').textContent).toBe('+60%');
 
     // Selecting Neutral smoothly stops vehicle and shows hand stop badge
@@ -198,17 +200,39 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     expect(byTestId('dashboard-speed').textContent).toBe('0%');
     expect(byTestId('vehicle-stop-badge').textContent).toContain('✋');
 
-    // Switch back to rubber brake & H-gate, run 5th (+100%) -> long-press stop
+    // Switch back to rubber brake & H-gate, run 5th (+100%) -> two taps downshift 5->4->3, then long-press stop
     await act(async () => {
       byTestId('brake-variant-rubber').click();
       byTestId('gear-variant-hgate').click();
       byTestId('gear-btn-5').click();
       dispatchPointer(byTestId('brake-pedal'), 'pointerdown', 2);
+      vi.advanceTimersByTime(80);
+      dispatchPointer(byTestId('brake-pedal'), 'pointerup', 2);
+    });
+    expect(byTestId('dashboard-gear').textContent).toBe('4');
+    await act(async () => {
+      vi.advanceTimersByTime(900);
+    });
+    expect(byTestId('dashboard-speed').textContent).toBe('+80%');
+
+    await act(async () => {
+      dispatchPointer(byTestId('brake-pedal'), 'pointerdown', 3);
+      vi.advanceTimersByTime(80);
+      dispatchPointer(byTestId('brake-pedal'), 'pointerup', 3);
+    });
+    expect(byTestId('dashboard-gear').textContent).toBe('3');
+    await act(async () => {
+      vi.advanceTimersByTime(900);
+    });
+    expect(byTestId('dashboard-speed').textContent).toBe('+60%');
+
+    await act(async () => {
+      dispatchPointer(byTestId('brake-pedal'), 'pointerdown', 4);
       vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
     });
     expect(byTestId('dashboard-gear').textContent).toBe('STOP');
     await act(async () => {
-      dispatchPointer(byTestId('brake-pedal'), 'pointerup', 2);
+      dispatchPointer(byTestId('brake-pedal'), 'pointerup', 4);
       vi.advanceTimersByTime(900);
     });
     expect(byTestId('dashboard-speed').textContent).toBe('0%');

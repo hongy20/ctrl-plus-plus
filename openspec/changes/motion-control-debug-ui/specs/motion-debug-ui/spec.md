@@ -63,8 +63,8 @@ The workspace SHALL place the gear shifter on the right and switch live between 
 - **THEN** gear labels stay visible outside the H tracks and the shift knob animates along the vertical channels and neutral crossbar to reach the selected pocket.
 
 #### Scenario: Re-selecting an attenuated active gear restores full gear speed
-- **WHEN** a short brake tap lowers speed while `5th` gear stays active and the user selects `5th` gear again.
-- **THEN** the active brake ramp cancels and speed returns to full `+100%`.
+- **WHEN** a short brake tap lowers reverse speed from `-50%` to `-30%` while `Reverse` stays active and the user selects `Reverse` again.
+- **THEN** the active brake ramp cancels and speed returns to full `-50%`.
 
 #### Scenario: Selecting Neutral smoothly stops the vehicle and clears active gear
 - **WHEN** the vehicle is moving and the user selects `Neutral` in either shifter style.
@@ -75,11 +75,11 @@ The workspace SHALL place the gear shifter on the right and switch live between 
 - **THEN** the newly selected shifter style renders immediately showing the same active gear and target speed.
 
 ### Requirement: Dual-style tap-and-hold progressive brake pedal
-The workspace SHALL place the reusable brake pedal on the left and allow live switching between a drilled metal pedal with a vertical hydraulic pressure bar and a ribbed rubber pedal with a five-segment force arc. A short tap (under `250 ms`) SHALL smoothly lower speed toward `0%` by `20%`, stopping if below the stop threshold. A long press (`250 ms` or longer) SHALL smoothly brake to `0%` and clear active gear.
+The workspace SHALL place the reusable brake pedal on the left and allow live switching between a drilled metal pedal with a vertical hydraulic pressure bar and a ribbed rubber pedal with a five-segment force arc. A short tap (under `250 ms`) SHALL smoothly lower speed toward `0%` by `20%`, downshifting forward gears to match the new speed and stopping below the stop threshold. A long press (`250 ms` or longer) SHALL smoothly brake to `0%` and clear active gear.
 
-#### Scenario: Short tap steps forward or reverse speed down smoothly by 20% while keeping active gear
-- **WHEN** the vehicle holds `+60%` in `3rd` gear or `-50%` in `R` gear and the user taps either brake pedal style for under `250 ms`.
-- **THEN** speed ramps smoothly toward `+40%` or `-30%` respectively while keeping the active gear highlighted.
+#### Scenario: Short tap downshifts forward gears by 20% steps and attenuates reverse speed
+- **WHEN** the vehicle holds `+100%` in `5th` gear and the user taps either brake pedal twice for under `250 ms`, or holds `-50%` in `Reverse` and taps once.
+- **THEN** forward speed steps to `+80%` in `4th` gear and `+60%` in `3rd` gear, while reverse speed ramps toward `-30%` keeping `Reverse` active.
 
 #### Scenario: Short tap near zero snaps to full stop and clears active gear
 - **WHEN** remaining speed after a `20%` brake step falls below the minimum stop threshold.
