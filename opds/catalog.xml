@@ -2,7 +2,7 @@
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/">
   <id>urn:ctrl-plus-plus:openspec:catalog</id>
   <title>Ctrl++ OpenSpec Documentation</title>
-  <updated>2026-12-26T10:34:53Z</updated>
+  <updated>2026-12-27T18:17:27Z</updated>
   <author>
     <name>Ctrl++</name>
   </author>
@@ -11,13 +11,13 @@
   <entry>
     <id>urn:ctrl-plus-plus:openspec:ebook</id>
     <title>Ctrl++ Specifications</title>
-    <updated>2026-12-26T10:34:53Z</updated>
+    <updated>2026-12-27T18:17:27Z</updated>
     <author>
       <name>Ctrl++</name>
     </author>
     <dc:language>en</dc:language>
-    <dc:issued>2026-12-26</dc:issued>
-    <summary type="text">Updated 2026-12-26 (commit ae3afd4) — Part I: 15 specifications; Active changes: 1 active change.</summary>
-    <link rel="http://opds-spec.org/acquisition" href="https://github.com/hongy20/ctrl-plus-plus/releases/download/specs-2026-12-26-ae3afd4/ctrl-plus-plus-specs.epub" type="application/epub+zip" length="69249"/>
+    <dc:issued>2026-12-27</dc:issued>
+    <summary type="text">Updated 2026-12-27 (commit bf468ad) — Part I: 17 specifications; Active changes: 0 active changes.</summary>
+    <link rel="http://opds-spec.org/acquisition" href="https://github.com/hongy20/ctrl-plus-plus/releases/download/specs-2026-12-27-bf468ad/ctrl-plus-plus-specs.epub" type="application/epub+zip" length="70357"/>
   </entry>
 </feed>
