@@ -9,6 +9,7 @@ import { useCockpitFullscreen } from '../hooks/use-cockpit-fullscreen.ts';
 import { useCockpitTilt } from '../hooks/use-cockpit-tilt.ts';
 import type { VehicleSession } from '../session/vehicle-session.ts';
 import { BrakePedal } from './BrakePedal.tsx';
+import { CopyLogsButton } from './CopyLogsButton.tsx';
 import { GearBox } from './GearBox.tsx';
 import { InstrumentCluster } from './InstrumentCluster.tsx';
 import { NextMoveConsole } from './NextMoveConsole.tsx';
@@ -17,6 +18,7 @@ export interface DriveStepProps {
   session: VehicleSession;
   sessionStarted: boolean;
   onSessionStartedChange: (started: boolean) => void;
+  onExit?: () => void;
   navigationMenu?: ReactNode;
   onRegisterSilentExit?: (exitFn: (() => Promise<void>) | null) => void;
 }
@@ -45,6 +47,7 @@ export function DriveStep({
   session,
   sessionStarted,
   onSessionStartedChange,
+  onExit,
   navigationMenu,
   onRegisterSilentExit,
 }: DriveStepProps) {
@@ -301,6 +304,8 @@ export function DriveStep({
           >
             ▶ Start
           </button>
+
+          <CopyLogsButton session={session} testId="standby-copy-logs-btn" route="control-standby" />
         </div>
       </section>
     );
@@ -412,15 +417,26 @@ export function DriveStep({
                 Rotate your device back to landscape orientation to resume driving.
               </p>
             )}
-            <button
-              type="button"
-              data-testid="estop-resume-btn"
-              disabled={!caps.canResume || needsLandscapeToResume}
-              onClick={handleResume}
-              className="w-full rounded-xl bg-emerald-500 px-5 py-3 text-base font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
-            >
-              ▶ Resume
-            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                data-testid="estop-exit-btn"
+                onClick={onExit}
+                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-3 text-base font-bold text-slate-100 hover:bg-slate-700"
+              >
+                Exit
+              </button>
+              <button
+                type="button"
+                data-testid="estop-resume-btn"
+                disabled={!caps.canResume || needsLandscapeToResume}
+                onClick={handleResume}
+                className="rounded-xl bg-emerald-500 px-4 py-3 text-base font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+              >
+                ▶ Resume
+              </button>
+            </div>
+            <CopyLogsButton session={session} testId="estop-copy-logs-btn" route="control-estop" />
           </div>
         </div>
       )}

@@ -39,7 +39,9 @@ describe('DebugLogger & Hex Helpers (src/core/debug-logger.ts)', () => {
     const entries = logger.getEntries();
     expect(entries.map((e) => e.tag)).toEqual(['two', 'three']);
 
-    const parsed = JSON.parse(logger.exportTraceJson({ legoSetId: '42124' })) as {
+    const json = logger.exportTraceJson({ legoSetId: '42124' });
+    expect(json).not.toContain('\n');
+    const parsed = JSON.parse(json) as {
       version: number;
       meta?: { legoSetId?: string };
       entries: Array<{ tag: string; hex?: string }>;

@@ -66,6 +66,7 @@ export function BrakePedal({
   const activeRef = useRef(false);
   const holdFiredRef = useRef(false);
   const activePointerIdRef = useRef<number | null>(null);
+  const touchActiveRef = useRef(false);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onBrakeStepRef = useRef(onBrakeStep);
   const onBrakeStopRef = useRef(onBrakeStop);
@@ -109,6 +110,7 @@ export function BrakePedal({
     if (!activeRef.current) return;
     activeRef.current = false;
     activePointerIdRef.current = null;
+    touchActiveRef.current = false;
     clearHoldTimer();
 
     const firedHold = holdFiredRef.current;
@@ -124,6 +126,7 @@ export function BrakePedal({
   const cancelPress = () => {
     activeRef.current = false;
     activePointerIdRef.current = null;
+    touchActiveRef.current = false;
     holdFiredRef.current = false;
     clearHoldTimer();
     setPressing(false);
@@ -141,8 +144,11 @@ export function BrakePedal({
       data-hold-triggered={holdTriggered ? 'true' : 'false'}
       aria-label={`Brake pedal: tap minus ${MOTION_BRAKE_STEP_PCT} percent, hold to stop`}
       disabled={disabled}
+      style={{ WebkitTouchCallout: 'none' }}
+      onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         if (disabled) return;
+        if (e.cancelable) e.preventDefault();
         activePointerIdRef.current = e.pointerId;
         e.currentTarget.setPointerCapture?.(e.pointerId);
         beginPress();
@@ -153,7 +159,28 @@ export function BrakePedal({
         }
         endPress();
       }}
-      onPointerCancel={cancelPress}
+      onPointerCancel={(e) => {
+        if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
+          return;
+        }
+        cancelPress();
+      }}
+      onTouchStart={(e) => {
+        if (disabled || activePointerIdRef.current !== null) return;
+        if (e.cancelable) e.preventDefault();
+        touchActiveRef.current = true;
+        beginPress();
+      }}
+      onTouchEnd={() => {
+        if (!touchActiveRef.current) return;
+        touchActiveRef.current = false;
+        endPress();
+      }}
+      onTouchCancel={() => {
+        if (!touchActiveRef.current) return;
+        touchActiveRef.current = false;
+        cancelPress();
+      }}
       onKeyDown={(e) => {
         if (e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return;
         e.preventDefault();

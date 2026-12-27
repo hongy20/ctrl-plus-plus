@@ -133,4 +133,47 @@ describe('BrakePedal (src/components/BrakePedal.tsx)', () => {
     expect(pedal.className).not.toContain('min-h-52');
     expect(pedal.querySelector('svg')?.getAttribute('class')).toContain('flex-1');
   });
+
+  it('prevents contextmenu, ignores mismatched pointercancel, and supports touch-only hold stop', async () => {
+    const onBrakeStep = vi.fn();
+    const onBrakeStop = vi.fn();
+
+    await act(async () => {
+      root.render(<BrakePedal onBrakeStep={onBrakeStep} onBrakeStop={onBrakeStop} />);
+    });
+
+    const pedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
+    const ctxEvent = new Event('contextmenu', { bubbles: true, cancelable: true });
+    pedal.dispatchEvent(ctxEvent);
+    expect(ctxEvent.defaultPrevented).toBe(true);
+
+    // Mismatched pointercancel must NOT cancel active hold
+    await act(async () => {
+      dispatchPointer(pedal, 'pointerdown', 10);
+      dispatchPointer(pedal, 'pointercancel', 99);
+      vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
+    });
+    expect(onBrakeStop).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      dispatchPointer(pedal, 'pointerup', 10);
+    });
+
+    // Touch-only hold fallback fires onBrakeStop
+    await act(async () => {
+      pedal.dispatchEvent(new Event('touchstart', { bubbles: true, cancelable: true }));
+      vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
+      pedal.dispatchEvent(new Event('touchend', { bubbles: true, cancelable: true }));
+    });
+    expect(onBrakeStop).toHaveBeenCalledTimes(2);
+    expect(onBrakeStep).not.toHaveBeenCalled();
+
+    // Touch cancel clears active press without triggering tap or stop
+    await act(async () => {
+      pedal.dispatchEvent(new Event('touchstart', { bubbles: true, cancelable: true }));
+      pedal.dispatchEvent(new Event('touchcancel', { bubbles: true, cancelable: true }));
+      vi.advanceTimersByTime(BRAKE_TAP_MAX_MS);
+    });
+    expect(onBrakeStop).toHaveBeenCalledTimes(2);
+    expect(onBrakeStep).not.toHaveBeenCalled();
+  });
 });

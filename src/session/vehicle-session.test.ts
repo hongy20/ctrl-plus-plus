@@ -749,5 +749,10 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
             e.detail === 'forward_right_90',
         ),
     ).toBe(true);
+
+    session.debugLog.record({ dir: 'cmd', tag: 'tilt:sample', detail: 'b=0,g=15' });
+    expect(
+      session.debugLog.getEntries().some((e) => e.tag === 'tilt:sample' && e.detail === 'b=0,g=15'),
+    ).toBe(true);
   });
 });

@@ -105,7 +105,7 @@ export class DebugLogger {
   }
 
   exportTraceJson(meta?: Record<string, unknown>): string {
-    return JSON.stringify(this.exportTrace(meta), null, 2);
+    return JSON.stringify(this.exportTrace(meta));
   }
 
   subscribe(listener: () => void): () => void {

@@ -339,4 +339,102 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     });
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
   });
+
+  it('prevents tilt BLE backlog during rapid reversal, stops cleanly on brake hold, copies minified logs, and exits cleanly from E-STOP', async () => {
+    Object.defineProperty(screen, 'orientation', { configurable: true, value: { angle: 90 } });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const adapter = new MockHubAdapter('hub-e2e-tilt-brake', 'Buggy');
+    const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
+
+    await act(async () => {
+      root.render(<App session={session} />);
+    });
+    await enterCockpit(container, adapter);
+
+    // Drive forward in 3rd gear
+    await act(async () => {
+      (container.querySelector('[data-testid="gear-btn-3"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    expect(session.getState()).toBe('DRIVING');
+
+    // Simulate slow BLE GATT writes while sweeping rapidly from right circle (+30°) to left (-30°)
+    const steerResolvers: Array<() => void> = [];
+    const steerTargets: number[] = [];
+    adapter.sendHandler = async (packet) => {
+      if (packet[2] === 0x81 && packet[3] === 0x01 && packet[5] === 0x0d) {
+        steerTargets.push(new DataView(packet.buffer, packet.byteOffset, packet.byteLength).getInt32(6, true));
+        await new Promise<void>((resolve) => {
+          steerResolvers.push(resolve);
+        });
+      }
+    };
+
+    await act(async () => {
+      dispatchOrientation(30, 0); // full right -> first in-flight write
+      for (const beta of [22, 14, 6, 0, -8, -16, -24, -30]) {
+        dispatchOrientation(beta, 0);
+        await vi.advanceTimersByTimeAsync(50);
+      }
+      await flushMicrotasks();
+    });
+    // Strict single-in-flight: only the initial right turn is in flight (zero backlog!)
+    expect(steerTargets).toHaveLength(1);
+    expect(steerTargets[0]).toBeGreaterThan(0);
+
+    // Release first write -> immediately sends latest opposite-direction left turn
+    await act(async () => {
+      steerResolvers.shift()?.();
+      await flushMicrotasks();
+    });
+    expect(steerTargets).toHaveLength(2);
+    expect(steerTargets[1]).toBeLessThan(0);
+
+    await act(async () => {
+      steerResolvers.shift()?.();
+      await flushMicrotasks();
+    });
+    adapter.sendHandler = undefined;
+
+    // Hold brake pedal -> stops cleanly to READY (Neutral)
+    const brakePedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
+    await act(async () => {
+      const down = new Event('pointerdown', { bubbles: true, cancelable: true });
+      Object.defineProperty(down, 'pointerId', { value: 7 });
+      brakePedal.dispatchEvent(down);
+      await vi.advanceTimersByTimeAsync(300);
+      const up = new Event('pointerup', { bubbles: true, cancelable: true });
+      Object.defineProperty(up, 'pointerId', { value: 7 });
+      brakePedal.dispatchEvent(up);
+      await flushMicrotasks();
+    });
+    expect(session.getState()).toBe('READY');
+    expect(container.querySelector('[data-testid="cluster-gear"]')?.textContent).toBe('N');
+
+    // E-STOP -> Copy Logs (minified single-line JSON) -> Exit cleanly to Step 1
+    await act(async () => {
+      (container.querySelector('[data-testid="cockpit-estop-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="estop-copy-logs-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    const copied = (writeText.mock.calls[0] as unknown as [string])[0];
+    expect(copied).not.toContain('\n');
+    expect(JSON.parse(copied).entries.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="estop-exit-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    expect(adapter.isConnected()).toBe(false);
+    expect(container.querySelector('[data-testid="fault-overlay"]')).toBeNull();
+    expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
+  });
 });

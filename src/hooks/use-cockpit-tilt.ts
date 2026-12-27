@@ -24,20 +24,30 @@ function readScreenOrientationAngle(): number {
     return 0;
   }
   const modernAngle = window.screen?.orientation?.angle;
-  if (typeof modernAngle === 'number' && Number.isFinite(modernAngle)) {
+  const legacyAngle = (window as unknown as { orientation?: number }).orientation;
+  if (typeof modernAngle === 'number' && Number.isFinite(modernAngle) && modernAngle !== 0) {
     return modernAngle;
   }
-  const legacyAngle = (window as unknown as { orientation?: number }).orientation;
-  if (typeof legacyAngle === 'number' && Number.isFinite(legacyAngle)) {
+  if (typeof legacyAngle === 'number' && Number.isFinite(legacyAngle) && legacyAngle !== 0) {
     return legacyAngle;
+  }
+  if (typeof modernAngle === 'number' && Number.isFinite(modernAngle)) {
+    return modernAngle;
   }
   return 0;
 }
 
+function quantizeSteerPct(steerPct: number, isCentered: boolean): number {
+  if (isCentered) {
+    return 0;
+  }
+  return Math.max(-100, Math.min(100, Math.round(steerPct / 2) * 2));
+}
+
 /**
  * Landscape-aware device orientation tilt steering wired to VehicleSession.
- * Coalesces outbound writes to STEER_COALESCE_INTERVAL_MS and pauses commands
- * while autonomous maneuvers are active so slight hand tilt never aborts them.
+ * Quantizes outbound steering to 2% steps with strict single-in-flight latest-value
+ * coalescing so slow BLE writes never back up stale turns ahead of reversals or brakes.
  */
 export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): CockpitTiltState {
   const [steerState, setSteerState] = useState({
@@ -47,10 +57,16 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
   });
 
   const permissionRequestedRef = useRef(false);
+  const enabledRef = useRef(enabled);
+  const inFlightRef = useRef(false);
+  const desiredNormRef = useRef<number | null>(null);
   const lastSentNormRef = useRef<number | null>(null);
   const lastSentAtRef = useRef(0);
-  const pendingNormRef = useRef<number | null>(null);
+  const lastLoggedNormRef = useRef<number | null>(null);
+  const latestSampleDetailRef = useRef<string>('');
   const coalesceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  enabledRef.current = enabled;
 
   const requestPermissionOnGesture = useCallback(() => {
     if (permissionRequestedRef.current || typeof window === 'undefined') {
@@ -73,89 +89,119 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
         clearTimeout(coalesceTimerRef.current);
         coalesceTimerRef.current = null;
       }
-      pendingNormRef.current = null;
     };
 
     if (!enabled || typeof window === 'undefined') {
       clearCoalesceTimer();
+      desiredNormRef.current = null;
       lastSentNormRef.current = null;
+      lastLoggedNormRef.current = null;
       setSteerState({ steerPct: 0, isCentered: true, isInverted: false });
       return undefined;
     }
 
-    const sendNorm = (steerNorm: number) => {
-      if (!session.getCapabilities().canSteer || session.drive.isManeuverActive()) {
-        return;
-      }
-      if (lastSentNormRef.current === steerNorm) {
-        return;
-      }
-      lastSentNormRef.current = steerNorm;
-      lastSentAtRef.current = Date.now();
-      void session.drive.setSteering(steerNorm).catch(() => undefined);
-    };
-
-    const scheduleSteerWrite = (steerNorm: number, immediate: boolean) => {
-      if (!session.getCapabilities().canSteer || session.drive.isManeuverActive()) {
+    const flushLatest = (immediate: boolean) => {
+      if (
+        !enabledRef.current ||
+        !session.getCapabilities().canSteer ||
+        session.drive.isManeuverActive()
+      ) {
         clearCoalesceTimer();
         return;
       }
-      if (immediate) {
-        clearCoalesceTimer();
-        sendNorm(steerNorm);
+      if (inFlightRef.current) {
         return;
       }
+      const target = desiredNormRef.current;
+      if (target === null || target === lastSentNormRef.current) {
+        clearCoalesceTimer();
+        return;
+      }
+      const prev = lastSentNormRef.current;
+      const reversedSign =
+        prev !== null && prev !== 0 && target !== 0 && Math.sign(target) !== Math.sign(prev);
       const elapsed = Date.now() - lastSentAtRef.current;
-      if (elapsed >= STEER_COALESCE_INTERVAL_MS && coalesceTimerRef.current === null) {
-        sendNorm(steerNorm);
+      const sendNow = immediate || reversedSign || elapsed >= STEER_COALESCE_INTERVAL_MS;
+
+      if (!sendNow) {
+        if (coalesceTimerRef.current === null) {
+          const waitMs = Math.max(0, STEER_COALESCE_INTERVAL_MS - elapsed);
+          coalesceTimerRef.current = setTimeout(() => {
+            coalesceTimerRef.current = null;
+            flushLatest(false);
+          }, waitMs);
+        }
         return;
       }
-      pendingNormRef.current = steerNorm;
-      if (coalesceTimerRef.current === null) {
-        const waitMs = Math.max(0, STEER_COALESCE_INTERVAL_MS - elapsed);
-        coalesceTimerRef.current = setTimeout(() => {
-          coalesceTimerRef.current = null;
-          const next = pendingNormRef.current;
-          pendingNormRef.current = null;
-          if (next !== null) {
-            sendNorm(next);
-          }
-        }, waitMs);
+
+      clearCoalesceTimer();
+      inFlightRef.current = true;
+      lastSentNormRef.current = target;
+      lastSentAtRef.current = Date.now();
+
+      if (session.debugLog.isEnabled()) {
+        const lastLogged = lastLoggedNormRef.current;
+        const shouldLog =
+          lastLogged === null ||
+          Math.abs(target - lastLogged) >= 0.1 ||
+          (target === 0 && lastLogged !== 0) ||
+          Math.sign(target) !== Math.sign(lastLogged);
+        if (shouldLog) {
+          lastLoggedNormRef.current = target;
+          session.debugLog.record({
+            dir: 'cmd',
+            tag: 'tilt:sample',
+            detail: latestSampleDetailRef.current,
+          });
+        }
       }
+
+      void session.drive
+        .setSteering(target)
+        .catch(() => undefined)
+        .finally(() => {
+          inFlightRef.current = false;
+          if (enabledRef.current && desiredNormRef.current !== lastSentNormRef.current) {
+            flushLatest(false);
+          }
+        });
     };
 
     const onDeviceOrientation = (event: DeviceOrientationEvent) => {
       if (event.beta === null || event.gamma === null) {
         return;
       }
-      const sample = extractRollFromOrientation(
-        event.beta,
-        event.gamma,
-        readScreenOrientationAngle(),
-      );
+      const angle = readScreenOrientationAngle();
+      const sample = extractRollFromOrientation(event.beta, event.gamma, angle);
       if (!sample) {
         return;
       }
 
       if (sample.isInverted) {
+        latestSampleDetailRef.current = `b=${event.beta.toFixed(1)},g=${event.gamma.toFixed(1)},ang=${angle},roll=${sample.rollRightDeg.toFixed(1)},pct=0,flip=1`;
         setSteerState((prev) =>
           prev.steerPct === 0 && prev.isCentered && prev.isInverted
             ? prev
             : { steerPct: 0, isCentered: true, isInverted: true },
         );
-        scheduleSteerWrite(0, true);
+        desiredNormRef.current = 0;
+        flushLatest(true);
         return;
       }
 
       const output = computeEasedSteering(sample.rollRightDeg, TILT_DEADZONE_DEG, TILT_MAX_DEG);
+      const quantizedPct = quantizeSteerPct(output.steerPct, output.isCentered);
+      const quantizedNorm = quantizedPct === 0 ? 0 : quantizedPct / 100;
+      const isCentered = quantizedPct === 0;
+
+      latestSampleDetailRef.current = `b=${event.beta.toFixed(1)},g=${event.gamma.toFixed(1)},ang=${angle},roll=${sample.rollRightDeg.toFixed(1)},pct=${quantizedPct}`;
       setSteerState((prev) =>
-        prev.steerPct === output.steerPct &&
-        prev.isCentered === output.isCentered &&
-        !prev.isInverted
+        prev.steerPct === quantizedPct && prev.isCentered === isCentered && !prev.isInverted
           ? prev
-          : { steerPct: output.steerPct, isCentered: output.isCentered, isInverted: false },
+          : { steerPct: quantizedPct, isCentered, isInverted: false },
       );
-      scheduleSteerWrite(output.steerNorm, output.isCentered);
+      desiredNormRef.current = quantizedNorm;
+      flushLatest(isCentered);
     };
 
     window.addEventListener('deviceorientation', onDeviceOrientation);

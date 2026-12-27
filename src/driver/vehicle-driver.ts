@@ -139,6 +139,8 @@ export class VehicleDriver {
   private lastSteerProgressAt = 0;
   private steerCommandEpoch = 0;
   private steerReleaseEpoch = 0;
+  private manualSteerInFlightCount = 0;
+  private steerCorrectionInFlight = false;
   private headingHoldEnabled = true;
   private headingHoldMode: 'none' | 'driving' | 'distance-cal' = 'none';
   private headingHoldLastSentPos: number | null = null;
@@ -651,6 +653,8 @@ export class VehicleDriver {
     this.transitionState('CONNECTING');
     this.activeCalibrationRunId += 1;
     this.steerCommandEpoch += 1;
+    this.manualSteerInFlightCount = 0;
+    this.steerCorrectionInFlight = false;
     this.cancelSteerSettleRelease();
     this.headingHoldDivergedLatch = false;
     this.disengageHeadingHold('disconnect', false);
@@ -778,6 +782,8 @@ export class VehicleDriver {
     this.disconnecting = true;
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
+    this.manualSteerInFlightCount = 0;
+    this.steerCorrectionInFlight = false;
     this.cancelSteerSettleRelease();
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
@@ -963,16 +969,21 @@ export class VehicleDriver {
     }
 
     this.rememberSteerTarget(targetPos);
-    await this.sendOrdinary(
-      encodeGoToAbsolutePosition(
-        this.vehicleProfile.steerPort,
-        targetPos,
-        STEER_SPEED,
-        STEER_MAX_POWER,
-        STEER_END_STATE,
-        0,
-      ),
-    );
+    this.manualSteerInFlightCount += 1;
+    try {
+      await this.sendOrdinary(
+        encodeGoToAbsolutePosition(
+          this.vehicleProfile.steerPort,
+          targetPos,
+          STEER_SPEED,
+          STEER_MAX_POWER,
+          STEER_END_STATE,
+          0,
+        ),
+      );
+    } finally {
+      this.manualSteerInFlightCount = Math.max(0, this.manualSteerInFlightCount - 1);
+    }
     if (this.steerCommandEpoch === epoch && isStraight && this.headingHold.isEngaged()) {
       this.headingHoldLastSentPos = targetPos;
     }
@@ -986,6 +997,7 @@ export class VehicleDriver {
     if (mode === 'full' || mode === 'step') {
       this.abortUTurn();
     }
+    const brakeEpoch = ++this.commandEpoch;
     let lastSentSpeedPct: number | null = null;
 
     return this.brakeController.brake(mode, {
@@ -995,12 +1007,14 @@ export class VehicleDriver {
       onAccepted: () => {
         if (this.blocked) {
           this.blocked = false;
-      this.blockedDirection = null;
+          this.blockedDirection = null;
           this.notify();
         }
       },
       sendDriveSpeed: async (mps) => {
-        const epoch = this.commandEpoch;
+        if (this.commandEpoch !== brakeEpoch) {
+          return;
+        }
         const speedPct = this.mapMpsToSpeedPct(mps);
         const effectiveCommanded = speedPct === 0 ? 0 : mps;
         this.commandedSpeedMps = effectiveCommanded;
@@ -1011,12 +1025,12 @@ export class VehicleDriver {
           );
           lastSentSpeedPct = speedPct;
         }
-        if (this.commandEpoch === epoch && this.state === 'READY' && speedPct !== 0) {
+        if (this.commandEpoch === brakeEpoch && this.state === 'READY' && speedPct !== 0) {
           this.transitionState('DRIVING');
           this.enableImuNotifications();
           this.enableAccelNotifications();
           this.notify();
-        } else if (this.commandEpoch === epoch && this.state === 'DRIVING' && speedPct !== 0) {
+        } else if (this.commandEpoch === brakeEpoch && this.state === 'DRIVING' && speedPct !== 0) {
           this.enableAccelNotifications();
         }
       },
@@ -1497,6 +1511,8 @@ export class VehicleDriver {
     this.abortUTurn();
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
+    this.manualSteerInFlightCount = 0;
+    this.steerCorrectionInFlight = false;
     this.cancelSteerSettleRelease();
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
@@ -1698,7 +1714,9 @@ export class VehicleDriver {
       this.disconnecting ||
       this.lowBatteryCutoff ||
       this.headingHold.isEngaged() ||
-      this.headingHoldWriteInFlight
+      this.headingHoldWriteInFlight ||
+      this.manualSteerInFlightCount > 0 ||
+      this.steerCorrectionInFlight
     ) {
       return;
     }
@@ -1735,6 +1753,7 @@ export class VehicleDriver {
     this.lastSteerCorrectionAt = now;
     this.lastSteerProgressAt = now;
     this.lastSteerObservedDeg = tel.angleDeg;
+    this.steerCorrectionInFlight = true;
     void this.sendOrdinary(
       encodeGoToAbsolutePosition(
         this.vehicleProfile.steerPort,
@@ -1744,7 +1763,11 @@ export class VehicleDriver {
         STEER_END_STATE,
         0,
       ),
-    ).catch(() => undefined);
+    )
+      .catch(() => undefined)
+      .finally(() => {
+        this.steerCorrectionInFlight = false;
+      });
     this.logger?.record({
       dir: 'state',
       tag: 'steer:correct',
@@ -2717,6 +2740,8 @@ export class VehicleDriver {
     this.abortUTurn();
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
+    this.manualSteerInFlightCount = 0;
+    this.steerCorrectionInFlight = false;
     this.cancelSteerSettleRelease();
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;

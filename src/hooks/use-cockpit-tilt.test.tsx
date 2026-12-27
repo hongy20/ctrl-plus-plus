@@ -45,18 +45,21 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     });
     container.remove();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  it('requests iOS orientation permission once, maps landscape roll, coalesces writes, and zeroes on screen-down', async () => {
+  it('requests iOS orientation permission once, maps landscape roll with 2% quantization, coalesces writes, and zeroes on screen-down', async () => {
     const reqPerm = vi.fn(async () => 'granted');
     vi.stubGlobal('DeviceOrientationEvent', { requestPermission: reqPerm });
     Object.defineProperty(screen, 'orientation', { configurable: true, value: { angle: 90 } });
 
     const setSteering = vi.fn(async () => undefined);
+    const logRecord = vi.fn();
     const session = {
       getCapabilities: () => ({ canSteer: true }),
       drive: { setSteering, isManeuverActive: () => false },
+      debugLog: { isEnabled: () => true, record: logRecord },
     } as unknown as VehicleSession;
 
     let api!: CockpitTiltState;
@@ -74,14 +77,15 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     });
     expect(setSteering).not.toHaveBeenCalled();
 
-    // First right tilt in landscape (angle=90 -> +beta steers right) sends immediately
+    // First right tilt in landscape (angle=90 -> +beta steers right, quantized to 2% -> 76%)
     await act(async () => {
       dispatchOrientation(17.5, 0);
     });
-    expect(api.steerPct).toBe(75);
+    expect(api.steerPct).toBe(76);
     expect(api.isCentered).toBe(false);
     expect(setSteering).toHaveBeenCalledTimes(1);
-    expect(setSteering).toHaveBeenLastCalledWith(0.75);
+    expect(setSteering).toHaveBeenLastCalledWith(0.76);
+    expect(logRecord).toHaveBeenCalledTimes(1);
 
     // Rapid follow-up within coalesce window defers until interval expires
     await act(async () => {
@@ -101,8 +105,81 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     expect(api.isInverted).toBe(true);
     expect(api.steerPct).toBe(0);
     expect(setSteering).toHaveBeenLastCalledWith(0);
+  });
 
-    vi.unstubAllGlobals();
+  it('drops intermediate angles while a BLE steering write is in flight and sends only the latest target', async () => {
+    Object.defineProperty(screen, 'orientation', { configurable: true, value: { angle: 90 } });
+    const resolvers: Array<() => void> = [];
+    const setSteering = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const session = {
+      getCapabilities: () => ({ canSteer: true }),
+      drive: { setSteering, isManeuverActive: () => false },
+      debugLog: { isEnabled: () => false, record: vi.fn() },
+    } as unknown as VehicleSession;
+
+    await act(async () => {
+      root.render(<Harness session={session} enabled={true} onState={() => undefined} />);
+    });
+
+    // Initial write starts in flight (+100%)
+    await act(async () => {
+      dispatchOrientation(30, 0);
+    });
+    expect(setSteering).toHaveBeenCalledTimes(1);
+    expect(setSteering).toHaveBeenLastCalledWith(1);
+
+    // Sweep through 10 intermediate tilts ending at -100% while first write is still pending
+    await act(async () => {
+      for (const beta of [24, 18, 12, 6, 0, -6, -12, -18, -24, -30]) {
+        dispatchOrientation(beta, 0);
+        await vi.advanceTimersByTimeAsync(STEER_COALESCE_INTERVAL_MS);
+      }
+    });
+    // Strict single-in-flight: zero queued writes while first is pending
+    expect(setSteering).toHaveBeenCalledTimes(1);
+
+    // Completing the first write immediately flushes ONLY the latest (-1) target (sign reversal)
+    await act(async () => {
+      resolvers.shift()?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(setSteering).toHaveBeenCalledTimes(2);
+    expect(setSteering).toHaveBeenLastCalledWith(-1);
+
+    await act(async () => {
+      resolvers.shift()?.();
+    });
+  });
+
+  it('falls back to non-zero window.orientation when screen.orientation.angle is 0', async () => {
+    Object.defineProperty(screen, 'orientation', { configurable: true, value: { angle: 0 } });
+    Object.defineProperty(window, 'orientation', { configurable: true, value: -90 });
+
+    const setSteering = vi.fn(async () => undefined);
+    const session = {
+      getCapabilities: () => ({ canSteer: true }),
+      drive: { setSteering, isManeuverActive: () => false },
+      debugLog: { isEnabled: () => false, record: vi.fn() },
+    } as unknown as VehicleSession;
+
+    let api!: CockpitTiltState;
+    await act(async () => {
+      root.render(<Harness session={session} enabled={true} onState={(s) => (api = s)} />);
+    });
+
+    await act(async () => {
+      dispatchOrientation(-30, 0);
+    });
+    // -90 deg (270 deg) maps negative beta to right turn (+100%)
+    expect(api.steerPct).toBe(100);
+    expect(setSteering).toHaveBeenLastCalledWith(1);
+    Object.defineProperty(window, 'orientation', { configurable: true, value: 0 });
   });
 
   it('pauses outbound steering commands while an autonomous maneuver is active or when disabled', async () => {
@@ -112,6 +189,7 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     const session = {
       getCapabilities: () => ({ canSteer: true }),
       drive: { setSteering, isManeuverActive: () => maneuverActive },
+      debugLog: { isEnabled: () => false, record: vi.fn() },
     } as unknown as VehicleSession;
 
     let api!: CockpitTiltState;

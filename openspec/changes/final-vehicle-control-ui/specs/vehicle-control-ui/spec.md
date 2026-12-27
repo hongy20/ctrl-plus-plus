@@ -7,15 +7,15 @@ Provides the root three-step vehicle control wizard with hub setup, calibration,
 ## ADDED Requirements
 
 ### Requirement: Root workspace routing, navigation menu, and route-change disconnection
-The app root SHALL open Vehicle Control at Step 1. A top-right navigation menu SHALL show on Steps 1–2, Step 3 standby, Hardware Bench, and Motion Lab, and hide once driving starts. Switching workspaces SHALL disconnect Bluetooth and reset Vehicle Control to Step 1 on return. Diagnostic logging SHALL default off except on Hardware Bench.
+The app root SHALL open Vehicle Control at Step 1. A top-right navigation menu SHALL show on Steps 1–2, Step 3 standby, Hardware Bench, and Motion Lab, and hide once driving starts. Switching workspaces SHALL disconnect Bluetooth and reset Vehicle Control to Step 1 on return. Diagnostic trace export SHALL produce minified single-line JSON. While temporary bench debugging is active, logging SHALL start enabled on Vehicle Control and Hardware Bench and off on Motion Lab.
 
-#### Scenario: App root opens Vehicle Control at Step 1 with diagnostic logging off
-- **WHEN** the user opens the app root.
-- **THEN** Vehicle Control displays Step 1, the top-right navigation menu is visible, and diagnostic logging starts turned off.
+#### Scenario: App root opens Vehicle Control at Step 1 with temporary diagnostic logging enabled
+- **WHEN** the user opens the app root during temporary bench debugging.
+- **THEN** Vehicle Control displays Step 1, the top-right navigation menu is visible, and diagnostic logging starts enabled so minified trace logs can be copied from Step 3 standby or overlays.
 
 #### Scenario: Switching among workspaces disconnects Bluetooth and resets Vehicle Control to Step 1
 - **WHEN** a hub is connected in Vehicle Control, Hardware Bench, or Motion Lab and the user switches to a different workspace via the top-right navigation menu.
-- **THEN** the app disconnects the active hub link immediately. Selecting Hardware Bench enables diagnostic logging automatically, selecting Motion Lab keeps diagnostic logging off, and returning to Vehicle Control opens Step 1 disconnected.
+- **THEN** the app disconnects the active hub link immediately. Selecting Hardware Bench enables diagnostic logging automatically, selecting Motion Lab turns diagnostic logging off, and returning to Vehicle Control opens Step 1 disconnected.
 
 #### Scenario: Navigation menu stays hidden during active Step 3 driving
 - **WHEN** the user starts the Step 3 driving session.
@@ -52,7 +52,7 @@ Step 2 SHALL fit portrait or landscape without fullscreen. It SHALL offer `Back`
 - **THEN** `Back` returns to Step 1 while keeping the hub connected, and `Next` opens Step 3 pre-session standby without requesting fullscreen.
 
 ### Requirement: Wizard Step 3 pre-session standby, fullscreen landscape lock, and safety overlays
-Step 3 SHALL open on responsive standby with readiness info, the top-right menu, inactive tilt steering, and `Start`. `Start` SHALL lock fullscreen landscape where supported, hide the menu, and fit `100%` without scrolling. Exiting fullscreen (or portrait rotation without fullscreen) SHALL trigger Emergency Stop with a `Resume` overlay. Disconnect or low battery on Steps 2–3 SHALL override `Resume` with a `Restart` overlay back to Step 1.
+Step 3 SHALL open on responsive standby with readiness info, the top-right menu, inactive tilt steering, and `Start`. `Start` SHALL lock fullscreen landscape where supported, hide the menu, and fit `100%` without scrolling. Exiting fullscreen or portrait rotation without fullscreen SHALL trigger Emergency Stop with `Resume` and `Exit`. Disconnect or low battery on Steps 2–3 SHALL override that overlay with `Restart` back to Step 1.
 
 #### Scenario: Pre-session standby shows Start and navigation menu without tilt steering
 - **WHEN** the user enters Step 3 from Step 2.
@@ -64,11 +64,15 @@ Step 3 SHALL open on responsive standby with readiness info, the top-right menu,
 
 #### Scenario: Exiting fullscreen triggers Emergency Stop and Resume re-enters fullscreen landscape
 - **WHEN** fullscreen exits during an active Step 3 driving session, and the user then taps `Resume` on the overlay.
-- **THEN** Emergency Stop triggers immediately and the overlay displays `Resume` without the navigation menu. Tapping `Resume` requests fullscreen and landscape again, resets Emergency Stop, and dismisses the overlay.
+- **THEN** Emergency Stop triggers immediately and the overlay displays `Resume` and `Exit` without the navigation menu. Tapping `Resume` requests fullscreen and landscape again, resets Emergency Stop, and dismisses the overlay.
+
+#### Scenario: Exiting from the Emergency Stop overlay disconnects and returns to Step 1
+- **WHEN** the Step 3 Emergency Stop overlay is visible and the user taps `Exit`.
+- **THEN** fullscreen exits without triggering another fault overlay, the active Bluetooth hub connection disconnects, and Vehicle Control returns to Step 1.
 
 #### Scenario: Portrait rotation triggers Emergency Stop when fullscreen is unavailable
 - **WHEN** the device does not support fullscreen mode (such as standalone mobile web app mode) and rotates from landscape to portrait during an active Step 3 driving session.
-- **THEN** Emergency Stop triggers immediately and the `Resume` overlay prompts the user to return to landscape before resuming.
+- **THEN** Emergency Stop triggers immediately and the `Resume` overlay prompts the user to return to landscape before resuming while keeping `Exit` available.
 
 #### Scenario: Disconnect or low-battery cutoff overrides Emergency Stop with Restart overlay
 - **WHEN** Bluetooth disconnects unexpectedly or effective battery drops below `10%` during Step 2 or Step 3 (even while the Emergency Stop `Resume` overlay is visible).
@@ -90,11 +94,11 @@ Active Step 3 SHALL place manual `E-STOP` above a resized ribbed rubber brake pe
 
 #### Scenario: Gearbox and progressive brake pedal control the real vehicle responsively
 - **WHEN** the user selects a forward or reverse gear on the resized vertical T-bar shifter, taps the resized brake pedal briefly, holds the brake pedal, or taps `E-STOP`.
-- **THEN** selecting a gear drives at that gear's speed ratio, a short brake tap steps speed down by `20%` with forward auto-downshift, a brake hold clears gear to Neutral and stops smoothly, and `E-STOP` triggers Emergency Stop immediately with the `Resume` overlay.
+- **THEN** selecting a gear drives at that gear's speed ratio, a short brake tap steps speed down by `20%` with forward auto-downshift, a brake hold clears gear to Neutral and stops smoothly (superseding any in-flight drive command), and `E-STOP` triggers Emergency Stop immediately with `Resume` and `Exit`.
 
 #### Scenario: Landscape tilt steering maps sideways roll accurately and zeroes when flipped screen-down
 - **WHEN** the user tilts the phone left or right like a steering wheel in either landscape screen orientation, holds inside the center deadzone, or flips the phone screen-down.
-- **THEN** sideways tilt steers the matching left or right direction with ease-out scaling, the deadzone holds `0%` with automatic heading hold while driving, and flipping screen-down locks steering at `0%` with the flip telltale lit.
+- **THEN** sideways tilt steers the matching left or right direction with ease-out scaling and quantized single-in-flight latest-value coalescing so rapid reversals and brake holds never wait behind stale queued turns, the deadzone holds `0%` with automatic heading hold while driving, and flipping screen-down locks steering at `0%` with the flip telltale lit.
 
 #### Scenario: Continuous tilt steering pauses during active autonomous maneuvers
 - **WHEN** an autonomous U-turn or recovery maneuver runs while the user tilts the phone slightly.

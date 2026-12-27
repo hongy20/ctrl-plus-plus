@@ -113,7 +113,7 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     });
   };
 
-  it('defaults to Step 1 with debugLog OFF, auto-enables debugLog on #/bench, keeps OFF on #/motion, and disconnects on every route switch', async () => {
+  it('defaults to Step 1 with temporary debugLog ON, keeps ON on #/bench, OFF on #/motion, and disconnects on every route switch', async () => {
     const adapter = new MockHubAdapter('hub-app', 'Buggy');
     const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
 
@@ -123,7 +123,7 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
 
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
-    expect(session.debugLog.isEnabled()).toBe(false);
+    expect(session.debugLog.isEnabled()).toBe(true);
 
     // Connect on #/
     await act(async () => {
@@ -158,14 +158,15 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     await openMenuAndClick('motion');
     expect(window.location.hash).toBe('#/motion');
     expect(adapter.isConnected()).toBe(false);
+    expect(session.getState()).toBe('DISCONNECTED');
     expect(session.debugLog.isEnabled()).toBe(false);
     expect(container.querySelector('[data-testid="motion-lab"]')).not.toBeNull();
 
-    // Return to #/: resets cleanly to Step 1
+    // Return to #/: resets cleanly to Step 1 with temporary debugLog ON
     await openMenuAndClick('control');
     expect(window.location.hash).toBe('#/');
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
-    expect(session.debugLog.isEnabled()).toBe(false);
+    expect(session.debugLog.isEnabled()).toBe(true);
   });
 
   it('hides sandwich menu during Step 3 driving & E-STOP overlay, and overrides with Restart fault overlay on disconnect/low-battery', async () => {
@@ -211,12 +212,13 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     expect(container.querySelector('[data-testid="wizard-step-3-cockpit"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="nav-menu-button"]')).toBeNull();
 
-    // Manual E-STOP -> Resume overlay shown, menu still hidden
+    // Manual E-STOP -> Resume & Exit overlay shown, menu still hidden
     await act(async () => {
       (container.querySelector('[data-testid="cockpit-estop-btn"]') as HTMLButtonElement).click();
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="estop-resume-overlay"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="estop-exit-btn"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="nav-menu-button"]')).toBeNull();
 
     // Unexpected BLE disconnect overrides Resume overlay with Restart fault overlay
@@ -235,6 +237,53 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     });
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
+  });
+
+  it('exits fullscreen silently, disconnects BLE, and returns to Step 1 on E-STOP Exit without fault overlay', async () => {
+    const adapter = new MockHubAdapter('hub-exit', 'Buggy');
+    const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
+
+    await act(async () => {
+      root.render(<App session={session} />);
+    });
+
+    await act(async () => {
+      (container.querySelector('[data-testid="step1-connect-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(85));
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="step1-next-btn"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (
+        container.querySelector('[data-testid="step2-calibrate-steering-btn"]') as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await calibrateSteering(adapter);
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="step2-next-btn"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="start-driving-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="cockpit-estop-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+
+    await act(async () => {
+      (container.querySelector('[data-testid="estop-exit-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+
+    expect(adapter.isConnected()).toBe(false);
+    expect(session.getState()).toBe('DISCONNECTED');
+    expect(container.querySelector('[data-testid="fault-overlay"]')).toBeNull();
+    expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
   });
 
   it('triggers Restart fault overlay on low battery cutoff (< 10%) during Step 2', async () => {

@@ -3002,4 +3002,69 @@ describe('VehicleDriver steering target hold (issue #57)', () => {
     await runOne('reverse_right_90', 84, 1);
     await runOne('reverse_uturn_180', 172, -1);
   });
+
+  it('supersedes an in-flight setSpeed write when brake(full) runs and ends in READY with StartPower(127) hold', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-27, 45);
+    let releaseSpeedWrite!: () => void;
+    const speedWritePending = new Promise<void>((resolve) => {
+      releaseSpeedWrite = resolve;
+    });
+
+    let blockedFirst = false;
+    adapter.sendHandler = async (packet) => {
+      // Delay the first StartSpeed packet (0x81, drivePort, ..., 0x07)
+      if (!blockedFirst && packet[2] === 0x81 && packet[5] === 0x07) {
+        blockedFirst = true;
+        await speedWritePending;
+      }
+    };
+
+    const speedPromise = driver.setSpeed(0.5);
+    await flushMicrotasks();
+
+    // While setSpeed write is still in flight, user holds brake -> full stop
+    const brakePromise = driver.brake('full');
+    await flushMicrotasks();
+
+    releaseSpeedWrite();
+    await speedPromise;
+    const brakeResult = await brakePromise;
+
+    expect(brakeResult.completed).toBe(true);
+    expect(driver.getState()).toBe('READY');
+    // Confirm electrical brake hold (StartPower 127 = 0x7f) was sent on drive port 0x00
+    const hasHold = adapter.sentPackets.some(
+      (p) => p[2] === 0x81 && p[3] === 0x00 && p[5] === 0x51 && p[6] === 0x00 && p[7] === 127,
+    );
+    expect(hasHold).toBe(true);
+  });
+
+  it('suppresses competing steer:correct while a manual setSteering write is in flight', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-27, 45);
+    await driver.setSteering(0.5); // target 27
+    await driver.setSpeed(0.5);
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS + 50);
+
+    let releaseSteerWrite!: () => void;
+    adapter.sendHandler = async (packet) => {
+      if (packet[2] === 0x81 && packet[3] === 0x01 && packet[5] === 0x0d) {
+        await new Promise<void>((resolve) => {
+          releaseSteerWrite = resolve;
+        });
+      }
+    };
+
+    adapter.clearSentPackets();
+    const steerPromise = driver.setSteering(-0.5); // target -9 (in flight)
+    await flushMicrotasks();
+
+    // Incoming steer encoder reading lagging far off target must NOT queue a competing steer:correct
+    adapter.emitMessage(encodePosPacket(0x01, 20));
+    await vi.advanceTimersByTimeAsync(STEER_CORRECTION_MIN_INTERVAL_MS + 50);
+    await flushMicrotasks();
+    expect(getSteerGoToTargets(adapter)).toEqual([-9]);
+
+    releaseSteerWrite();
+    await steerPromise;
+  });
 });

@@ -199,6 +199,7 @@ export class VehicleSession {
     setEnabled: (enabled: boolean) => void;
     getEntries: () => readonly DebugLogEntry[];
     clear: () => void;
+    record: (entry: Omit<DebugLogEntry, 't'> & { t?: number }) => void;
     exportTrace: (meta?: Record<string, unknown>) => DebugTrace;
     exportTraceJson: (meta?: Record<string, unknown>) => string;
     subscribe: (listener: () => void) => () => void;
@@ -318,6 +319,7 @@ export class VehicleSession {
       setEnabled: (enabled) => this.logger.setEnabled(enabled),
       getEntries: () => this.logger.getEntries(),
       clear: () => this.logger.clear(),
+      record: (entry) => this.logger.record(entry),
       exportTrace: (meta) =>
         this.logger.exportTrace({
           state: this.driver.getState(),

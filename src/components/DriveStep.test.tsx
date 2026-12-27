@@ -92,9 +92,11 @@ async function connectAndCalibrate(session: VehicleSession, adapter: MockHubAdap
 function Harness({
   session,
   initialStarted = false,
+  onExit,
 }: {
   session: VehicleSession;
   initialStarted?: boolean;
+  onExit?: () => void;
 }) {
   const [, setTick] = useState(0);
   const [started, setStarted] = useState(initialStarted);
@@ -104,6 +106,7 @@ function Harness({
       session={session}
       sessionStarted={started}
       onSessionStartedChange={setStarted}
+      onExit={onExit}
       navigationMenu={<div data-testid="mock-nav-menu">Menu</div>}
     />
   );
@@ -330,5 +333,56 @@ describe('DriveStep (src/components/DriveStep.tsx)', () => {
     expect(container.querySelector('[data-testid="estop-resume-overlay"]')?.textContent).toContain(
       'Exited fullscreen mode',
     );
+  });
+
+  it('calls onExit from E-STOP overlay and copies minified JSON logs from standby and E-STOP overlay', async () => {
+    const adapter = new MockHubAdapter('hub-logs', 'Buggy');
+    const session = new VehicleSession(adapter);
+    session.debugLog.setEnabled(true);
+    session.debugLog.record({ dir: 'state', tag: 'DriverState', detail: 'READY' });
+    await connectAndCalibrate(session, adapter);
+
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const onExit = vi.fn();
+    await act(async () => {
+      root.render(<Harness session={session} onExit={onExit} />);
+    });
+
+    await act(async () => {
+      (container.querySelector('[data-testid="standby-copy-logs-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const standbyJson = (writeText.mock.calls[0] as unknown as [string])[0];
+    expect(standbyJson).not.toContain('\n');
+    expect(JSON.parse(standbyJson).meta?.route).toBe('control-standby');
+
+    // Start cockpit -> E-STOP -> Copy Logs + Exit
+    await act(async () => {
+      (container.querySelector('[data-testid="start-driving-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="cockpit-estop-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="estop-copy-logs-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    const estopJson = (writeText.mock.calls[1] as unknown as [string])[0];
+    expect(estopJson).not.toContain('\n');
+    expect(JSON.parse(estopJson).meta?.route).toBe('control-estop');
+
+    await act(async () => {
+      (container.querySelector('[data-testid="estop-exit-btn"]') as HTMLButtonElement).click();
+    });
+    expect(onExit).toHaveBeenCalledTimes(1);
   });
 });
