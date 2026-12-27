@@ -174,6 +174,7 @@ describe('DriveStep (src/components/DriveStep.tsx)', () => {
 
     expect(container.querySelector('[data-testid="wizard-step-3-standby"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="mock-nav-menu"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('✓ Connect');
 
     await act(async () => {
       (container.querySelector('[data-testid="start-driving-btn"]') as HTMLButtonElement).click();
@@ -184,6 +185,7 @@ describe('DriveStep (src/components/DriveStep.tsx)', () => {
     expect(container.querySelector('[data-testid="wizard-step-3-cockpit"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="mock-nav-menu"]')).toBeNull();
     expect(container.querySelector('[data-testid="vehicle-stage"]')).toBeNull();
+    expect(container.querySelector('[data-testid="estop-icon"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="instrument-cluster"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="next-move-console"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="brake-pedal"]')).not.toBeNull();
@@ -360,5 +362,33 @@ describe('DriveStep (src/components/DriveStep.tsx)', () => {
       (container.querySelector('[data-testid="estop-exit-btn"]') as HTMLButtonElement).click();
     });
     expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it('tracks live targetSpeedMps in Gearbox and disables both Gearbox and BrakePedal during maneuvers while keeping E-STOP active', async () => {
+    const adapter = new MockHubAdapter('hub-lock', 'Buggy');
+    const session = new VehicleSession(adapter);
+    await connectAndCalibrate(session, adapter);
+
+    const maxSpeed = session.drive.getMaxSpeedMps();
+    vi.spyOn(session.drive, 'isManeuverActive').mockReturnValue(true);
+    vi.spyOn(session.drive, 'getTargetSpeedMps').mockReturnValue(-0.5 * maxSpeed);
+
+    await act(async () => {
+      root.render(<Harness session={session} initialStarted />);
+    });
+
+    const gearBox = container.querySelector('[data-testid="gear-box"]') as HTMLElement;
+    const brakePedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
+    const estopBtn = container.querySelector('[data-testid="cockpit-estop-btn"]') as HTMLButtonElement;
+    const track = container.querySelector('[data-testid="tbar-track"]') as HTMLElement;
+
+    expect(gearBox.getAttribute('data-disabled')).toBe('true');
+    expect(track.getAttribute('aria-disabled')).toBe('true');
+    expect(brakePedal.disabled).toBe(true);
+    expect(estopBtn.disabled).toBe(false);
+    expect(container.querySelector('[data-testid="cluster-gear"]')?.textContent).toBe('R');
+    expect(
+      (container.querySelector('[data-testid="tbar-handle"]') as HTMLElement).style.top,
+    ).toBe('89.32%');
   });
 });

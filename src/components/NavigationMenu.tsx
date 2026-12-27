@@ -79,9 +79,18 @@ export function NavigationMenu({ currentRoute, onNavigate }: NavigationMenuProps
                     setOpen(false);
                     onNavigate(item.route);
                   }}
+                  style={
+                    active
+                      ? {
+                          borderColor: 'var(--theme-accent-border, rgba(56, 189, 248, 0.72))',
+                          backgroundColor: 'var(--theme-accent-soft, rgba(14, 165, 233, 0.16))',
+                          color: 'var(--theme-accent-text, #e0f2fe)',
+                        }
+                      : undefined
+                  }
                   className={`flex w-full flex-col rounded-xl border px-3 py-2 text-left transition ${
                     active
-                      ? 'border-sky-400 bg-sky-950/70 text-sky-100'
+                      ? ''
                       : 'border-slate-800 bg-slate-950/60 text-slate-200 hover:bg-slate-800'
                   }`}
                 >

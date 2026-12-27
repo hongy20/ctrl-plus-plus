@@ -52,18 +52,6 @@ export function CalibrateStep({ session, onBack, onNext }: CalibrateStepProps) {
       data-testid="wizard-step-2"
       className="mx-auto flex w-full max-w-md flex-1 flex-col gap-3 px-4 py-4"
     >
-      <div className="grid grid-cols-3 gap-1.5 text-xs">
-        <div className="rounded-lg border border-emerald-500/60 bg-emerald-950/40 px-2 py-1 text-emerald-200">
-          ✓ Connect
-        </div>
-        <div className="rounded-lg border border-sky-400/80 bg-sky-950/60 px-2 py-1 font-bold text-sky-100">
-          2 Calibrate
-        </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-2 py-1 text-slate-500">
-          3 Drive
-        </div>
-      </div>
-
       <div
         className={`space-y-3 rounded-xl border p-4 ${
           steeringReady
@@ -106,7 +94,11 @@ export function CalibrateStep({ session, onBack, onNext }: CalibrateStepProps) {
           data-testid="step2-calibrate-steering-btn"
           disabled={!caps.canCalibrate}
           onClick={() => void runAction(() => session.calibration.runSteering())}
-          className="w-full rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-extrabold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+          style={{
+            backgroundColor: 'var(--theme-accent, #22d3ee)',
+            color: 'var(--theme-on-accent, #020617)',
+          }}
+          className="w-full rounded-xl px-4 py-2.5 text-sm font-extrabold transition hover:brightness-110 disabled:opacity-50"
         >
           {state === 'CALIBRATING'
             ? 'Calibrating...'
@@ -159,7 +151,12 @@ export function CalibrateStep({ session, onBack, onNext }: CalibrateStepProps) {
               data-testid="step2-distance-drive-btn"
               disabled={!caps.canStartDistanceCalibration}
               onClick={() => void runAction(() => session.calibration.startDistance())}
-              className="w-full rounded-lg border border-sky-500/60 bg-sky-950/60 px-3 py-2 text-xs font-bold text-sky-100 hover:bg-sky-900/70 disabled:opacity-40"
+              style={{
+                borderColor: 'var(--theme-accent-border, rgba(56, 189, 248, 0.6))',
+                backgroundColor: 'var(--theme-accent-soft, rgba(14, 165, 233, 0.16))',
+                color: 'var(--theme-accent-text, #e0f2fe)',
+              }}
+              className="w-full rounded-lg border px-3 py-2 text-xs font-bold transition hover:brightness-110 disabled:opacity-40"
             >
               Start 1m Drive
             </button>
@@ -214,7 +211,15 @@ export function CalibrateStep({ session, onBack, onNext }: CalibrateStepProps) {
           data-testid="step2-next-btn"
           disabled={!steeringReady || state !== 'READY' || session.drive.isLowBatteryCutoff()}
           onClick={onNext}
-          className="col-span-2 rounded-xl bg-sky-500 px-4 py-3 text-sm font-extrabold text-slate-950 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500"
+          style={
+            steeringReady && state === 'READY' && !session.drive.isLowBatteryCutoff()
+              ? {
+                  backgroundColor: 'var(--theme-accent, #22d3ee)',
+                  color: 'var(--theme-on-accent, #020617)',
+                }
+              : undefined
+          }
+          className="col-span-2 rounded-xl px-4 py-3 text-sm font-extrabold transition hover:brightness-110 disabled:bg-slate-800 disabled:text-slate-500"
         >
           Next
         </button>

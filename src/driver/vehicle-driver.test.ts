@@ -3067,4 +3067,39 @@ describe('VehicleDriver steering target hold (issue #57)', () => {
     releaseSteerWrite();
     await steerPromise;
   });
+
+  it('exposes live getTargetSpeedMps and notifies subscribers on setSpeed, brake, and maneuver legs', async () => {
+    const { adapter, driver } = await setupCalibratedDriver(-45, 45);
+    const seenTargets: number[] = [];
+    driver.subscribe(() => {
+      seenTargets.push(driver.getTargetSpeedMps());
+    });
+
+    expect(driver.getTargetSpeedMps()).toBe(0);
+    await driver.setSpeed(0.4);
+    expect(driver.getTargetSpeedMps()).toBeCloseTo(0.4, 5);
+    expect(seenTargets).toContain(0.4);
+
+    // Progressive full brake drops target speed to 0 and notifies
+    const brakePromise = driver.brake('full');
+    await vi.advanceTimersByTimeAsync(900);
+    await brakePromise;
+    expect(driver.getTargetSpeedMps()).toBe(0);
+    expect(seenTargets[seenTargets.length - 1]).toBe(0);
+
+    // Autonomous U-turn updates target speed and notifies subscribers
+    seenTargets.length = 0;
+    const uTurnPromise = driver.runUTurn('left');
+    await flushMicrotasks();
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS + 50);
+    await flushMicrotasks();
+    expect(seenTargets.some((t) => t > 0)).toBe(true);
+
+    // Abort cleanly to finish test
+    await driver.emergencyStop();
+    await uTurnPromise;
+    expect(driver.getTargetSpeedMps()).toBe(0);
+  });
 });

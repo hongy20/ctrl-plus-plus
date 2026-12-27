@@ -37,10 +37,42 @@ const LED_HEX = {
 
 const BRAKE_FLASH_MS = 250;
 
+function StopSignIcon() {
+  return (
+    <svg
+      viewBox="0 0 32 32"
+      data-testid="estop-icon"
+      aria-hidden="true"
+      className="h-6 w-6 shrink-0"
+    >
+      <polygon
+        points="10,2 22,2 30,10 30,22 22,30 10,30 2,22 2,10"
+        fill="#dc2626"
+        stroke="#fef2f2"
+        strokeWidth="2.4"
+        strokeLinejoin="round"
+      />
+      <text
+        x="16"
+        y="19.5"
+        textAnchor="middle"
+        fontSize="8.8"
+        fontWeight="900"
+        fontFamily="system-ui, sans-serif"
+        fill="#ffffff"
+        letterSpacing="0.2"
+      >
+        STOP
+      </text>
+    </svg>
+  );
+}
+
 /**
  * Wizard Step 3: responsive pre-session standby with Start CTA, transitioning into the
- * fullscreen landscape 3-pod cockpit with compact brake/gearbox controls, fixed-height
- * stall recovery console, and recoverable E-STOP Resume overlay.
+ * fullscreen landscape 3-pod cockpit with target/measured speedometer, vertically responsive
+ * gearbox tracking live target speed, maneuver lockout on gearbox + brake, fixed-height
+ * 7-action road-sign console, octagonal E-STOP icon, and recoverable Resume overlay.
  */
 export function DriveStep({
   session,
@@ -77,6 +109,7 @@ export function DriveStep({
   const voltageMv = session.hub.getVoltageMv();
   const tempDeciC = session.hub.getTemperatureDeciC();
   const speedMps = session.drive.getCurrentSpeedMps();
+  const targetSpeedMps = session.drive.getTargetSpeedMps();
   const maxSpeedMps = session.drive.getMaxSpeedMps();
   const isManeuverActive = session.drive.isManeuverActive();
   const isBlocked = session.drive.isBlocked();
@@ -115,10 +148,16 @@ export function DriveStep({
   }, [fullscreen.exitCockpitSilently, onRegisterSilentExit]);
 
   useEffect(() => {
-    if (!sessionStarted || state === 'EMERGENCY_STOP' || state === 'DISCONNECTED' || isBlocked) {
+    if (
+      !sessionStarted ||
+      state === 'EMERGENCY_STOP' ||
+      state === 'DISCONNECTED' ||
+      isBlocked ||
+      isManeuverActive
+    ) {
       setActiveGear(null);
     }
-  }, [sessionStarted, state, isBlocked]);
+  }, [sessionStarted, state, isBlocked, isManeuverActive]);
 
   const flashBraking = useCallback(() => {
     setIsBraking(true);
@@ -158,6 +197,7 @@ export function DriveStep({
   };
 
   const handleSelectGear = (gear: DriveGear) => {
+    if (isManeuverActive) return;
     setErrorMsg(null);
     setActiveGear(gear);
     const targetSpeed = (DRIVE_GEAR_META[gear].speedPct / 100) * session.drive.getMaxSpeedMps();
@@ -167,6 +207,7 @@ export function DriveStep({
   };
 
   const handleSelectNeutral = () => {
+    if (isManeuverActive) return;
     setErrorMsg(null);
     setActiveGear(null);
     void session.drive.brake('full').catch((err: unknown) => {
@@ -175,17 +216,15 @@ export function DriveStep({
   };
 
   const handleBrakeStep = () => {
+    if (isManeuverActive) return;
     flashBraking();
     setErrorMsg(null);
-    if (session.drive.isManeuverActive()) {
-      setActiveGear(null);
-      void session.drive.brake('full').catch((err: unknown) => {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      });
-      return;
-    }
     const max = session.drive.getMaxSpeedMps();
-    const speedPct = max > 0 ? Math.round((session.drive.getCurrentSpeedMps() / max) * 100) : 0;
+    const refSpeed =
+      session.drive.getTargetSpeedMps() !== 0
+        ? session.drive.getTargetSpeedMps()
+        : session.drive.getCurrentSpeedMps();
+    const speedPct = max > 0 ? Math.round((refSpeed / max) * 100) : 0;
     const nextPct =
       speedPct > 0 ? Math.max(0, speedPct - 20) : speedPct < 0 ? Math.min(0, speedPct + 20) : 0;
     setActiveGear(resolveGearForSpeedPct(nextPct));
@@ -195,6 +234,7 @@ export function DriveStep({
   };
 
   const handleBrakeStop = () => {
+    if (isManeuverActive) return;
     flashBraking();
     setErrorMsg(null);
     setActiveGear(null);
@@ -250,18 +290,6 @@ export function DriveStep({
       >
         {navigationMenu && <div className="flex justify-end">{navigationMenu}</div>}
 
-        <div className="grid grid-cols-3 gap-1.5 text-xs">
-          <div className="rounded-lg border border-emerald-500/60 bg-emerald-950/40 px-2 py-1 text-emerald-200">
-            ✓ Connect
-          </div>
-          <div className="rounded-lg border border-emerald-500/60 bg-emerald-950/40 px-2 py-1 text-emerald-200">
-            ✓ Calibrate
-          </div>
-          <div className="rounded-lg border border-sky-400/80 bg-sky-950/60 px-2 py-1 font-bold text-sky-100">
-            3 Drive
-          </div>
-        </div>
-
         <div className="my-auto space-y-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-5 text-center">
           <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-200">
@@ -290,7 +318,7 @@ export function DriveStep({
             <h2 className="text-xl font-extrabold text-white">Ready to Drive</h2>
             <p className="text-xs leading-relaxed text-slate-400">
               Starting enters fullscreen landscape mode, enables tilt steering, and hides the
-              navigation menu until you leave the session.
+              header and navigation menu until you leave the session.
             </p>
           </div>
 
@@ -299,7 +327,12 @@ export function DriveStep({
             data-testid="start-driving-btn"
             disabled={!connected || lowBatteryCutoff}
             onClick={handleStart}
-            className="w-full rounded-2xl bg-emerald-500 px-6 py-4 text-lg font-black tracking-wide text-slate-950 shadow-lg hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+            style={{
+              backgroundColor: 'var(--theme-accent, #22d3ee)',
+              color: 'var(--theme-on-accent, #020617)',
+              boxShadow: '0 8px 24px var(--theme-accent-glow, rgba(34, 211, 238, 0.35))',
+            }}
+            className="w-full rounded-2xl px-6 py-4 text-lg font-black tracking-wide transition hover:brightness-110 disabled:bg-slate-800 disabled:text-slate-500 disabled:shadow-none"
           >
             ▶ Start
           </button>
@@ -310,9 +343,11 @@ export function DriveStep({
 
   const showResumeOverlay = state === 'EMERGENCY_STOP' && connected && !lowBatteryCutoff;
   const needsLandscapeToResume = !fullscreen.isFullscreenSupported && !fullscreen.isLandscape;
-  const controlDisabled = !caps.canDrive && !isManeuverActive;
-  const speedPct =
-    maxSpeedMps > 0 ? Math.round((speedMps / maxSpeedMps) * 100) : 0;
+  const controlDisabled = !caps.canDrive || isManeuverActive;
+  const speedPct = maxSpeedMps > 0 ? Math.round((speedMps / maxSpeedMps) * 100) : 0;
+  const targetSpeedPct = maxSpeedMps > 0 ? Math.round((targetSpeedMps / maxSpeedMps) * 100) : 0;
+  const targetGear = resolveGearForSpeedPct(targetSpeedPct);
+  const displayedGear = isManeuverActive || targetGear !== null ? targetGear : activeGear;
 
   return (
     <div
@@ -326,14 +361,15 @@ export function DriveStep({
             data-testid="cockpit-estop-btn"
             disabled={!caps.canEmergencyStop}
             onClick={handleManualEStop}
-            className="shrink-0 rounded-xl border-2 border-rose-400 bg-rose-600 px-2 py-2.5 text-xs font-black tracking-wide text-white shadow hover:bg-rose-500 disabled:opacity-40"
+            className="flex shrink-0 items-center justify-center gap-1.5 rounded-xl border-2 border-rose-300 bg-rose-700 px-2 py-2 text-xs font-black tracking-wide text-white shadow hover:bg-rose-600 disabled:opacity-40"
           >
-            🛑 E-STOP
+            <StopSignIcon />
+            <span>E-STOP</span>
           </button>
           <div className="flex min-h-0 flex-1 items-stretch justify-center">
             <BrakePedal
               compact
-              activeGear={activeGear}
+              activeGear={displayedGear}
               speedPct={speedPct}
               isBraking={isBraking}
               disabled={controlDisabled}
@@ -351,11 +387,11 @@ export function DriveStep({
             voltageMv={voltageMv}
             tempDeciC={tempDeciC}
             speedMps={speedMps}
+            targetSpeedMps={targetSpeedMps}
             maxSpeedMps={maxSpeedMps}
-            activeGear={activeGear}
+            activeGear={displayedGear}
             steerPct={tilt.steerPct}
             isCentered={tilt.isCentered}
-            isInverted={tilt.isInverted}
             isBraking={isBraking}
             isHeadingHoldActive={headingHoldStatus?.active ?? false}
             stallDirection={stallDirection}
@@ -377,7 +413,7 @@ export function DriveStep({
         <div className="flex w-[20%] max-w-[10.5rem] min-w-[6.25rem] items-stretch justify-center">
           <GearBox
             compact
-            activeGear={activeGear}
+            activeGear={displayedGear}
             disabled={controlDisabled}
             onSelectGear={handleSelectGear}
             onSelectNeutral={handleSelectNeutral}

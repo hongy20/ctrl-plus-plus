@@ -8,11 +8,11 @@ export interface InstrumentClusterProps {
   voltageMv: number | null;
   tempDeciC: number | null;
   speedMps: number;
+  targetSpeedMps?: number;
   maxSpeedMps: number;
   activeGear: DriveGear | null;
   steerPct: number;
   isCentered: boolean;
-  isInverted: boolean;
   isBraking: boolean;
   isHeadingHoldActive: boolean;
   stallDirection: StallDirection | null;
@@ -59,7 +59,8 @@ function describeArc(
 
 /**
  * Pure read-only 3-pod sports car instrument cluster inside a curved binnacle hood.
- * Contains zero buttons, zero interactive controls, and no virtual VehicleStage.
+ * Shows blue-ish target speed highlight + red current-speed hand aligned at target.
+ * Contains zero buttons, zero interactive controls, zero flip lamp, and no virtual VehicleStage.
  */
 export function InstrumentCluster({
   connected,
@@ -68,11 +69,11 @@ export function InstrumentCluster({
   voltageMv,
   tempDeciC,
   speedMps,
+  targetSpeedMps = 0,
   maxSpeedMps,
   activeGear,
   steerPct,
   isCentered,
-  isInverted,
   isBraking,
   isHeadingHoldActive,
   stallDirection,
@@ -81,6 +82,7 @@ export function InstrumentCluster({
   const ledHex = LED_HEX[ledColor];
   const safeMax = maxSpeedMps > 0 ? maxSpeedMps : 1;
   const speedRatio = clamp(Math.abs(speedMps) / safeMax, 0, 1);
+  const targetRatio = clamp(Math.abs(targetSpeedMps) / safeMax, 0, 1);
   const signedPct = Math.round((speedMps / safeMax) * 100);
   const speedPctText = `${signedPct > 0 ? '+' : ''}${signedPct}%`;
   const speedSignStr = speedMps > 0.005 ? '+' : '';
@@ -91,19 +93,14 @@ export function InstrumentCluster({
   const tempText = tempC !== null ? `${tempC.toFixed(1)}°C` : '--';
   const tempRatio = tempC !== null ? clamp((tempC - 15) / 50, 0, 1) : 0;
 
-  const effectiveSteer = isInverted ? 0 : steerPct;
-  const steerCentered = isCentered || effectiveSteer === 0;
+  const steerCentered = isCentered || steerPct === 0;
   const steerColor = steerCentered ? '#34d399' : '#38bdf8';
-  const steerReadout = isInverted
-    ? '0° FLIP'
-    : steerCentered
-      ? '0° CTR'
-      : effectiveSteer < 0
-        ? `L ${Math.abs(effectiveSteer)}%`
-        : `R ${effectiveSteer}%`;
+  const steerReadout = steerCentered
+    ? '0° CTR'
+    : steerPct < 0
+      ? `L ${Math.abs(steerPct)}%`
+      : `R ${steerPct}%`;
 
-  const speedColor = isBraking ? '#fb7185' : speedMps < -0.005 ? '#fbbf24' : '#34d399';
-  const speedGradEnd = isBraking ? '#f43f5e' : speedMps < -0.005 ? '#f59e0b' : '#38bdf8';
   const gearLabel = activeGear ?? 'N';
   const gearColor = activeGear === 'R' ? '#fbbf24' : activeGear ? '#34d399' : '#cbd5e1';
   const gearBorder = activeGear === 'R' ? '#f59e0b' : activeGear ? '#10b981' : '#475569';
@@ -111,7 +108,7 @@ export function InstrumentCluster({
   const lamps = [
     {
       testId: 'telltale-hub',
-      x: 56,
+      x: 76,
       label: 'HUB',
       active: connected,
       color: ledHex,
@@ -119,15 +116,15 @@ export function InstrumentCluster({
     },
     {
       testId: 'telltale-hold',
-      x: 129,
+      x: 157,
       label: 'HOLD',
-      active: isHeadingHoldActive && !isInverted,
+      active: isHeadingHoldActive,
       color: '#34d399',
       hasDot: false,
     },
     {
       testId: 'telltale-brake',
-      x: 202,
+      x: 238,
       label: '(!)',
       active: isBraking,
       color: '#fb7185',
@@ -135,7 +132,7 @@ export function InstrumentCluster({
     },
     {
       testId: 'telltale-stall',
-      x: 274,
+      x: 319,
       label:
         stallDirection === 'forward'
           ? '⚠ FWD'
@@ -148,18 +145,10 @@ export function InstrumentCluster({
     },
     {
       testId: 'telltale-auto',
-      x: 347,
+      x: 400,
       label: '↻ AUTO',
       active: isManeuverActive,
       color: '#38bdf8',
-      hasDot: false,
-    },
-    {
-      testId: 'telltale-flip',
-      x: 420,
-      label: 'FLIP',
-      active: isInverted,
-      color: '#c084fc',
       hasDot: false,
     },
   ] as const;
@@ -179,17 +168,20 @@ export function InstrumentCluster({
   const ccx = 270;
   const ccy = 142;
   const cArcR = 76;
+  const targetDeg = 150 + targetRatio * 240;
   const needleDeg = 150 + speedRatio * 240;
-  const speedArcPath = speedRatio > 0.005 ? describeArc(ccx, ccy, cArcR, 150, needleDeg, 1) : '';
+  const targetArcPath =
+    targetRatio > 0.005 ? describeArc(ccx, ccy, cArcR, 150, targetDeg, 1) : '';
+  const targetActive = targetRatio > 0.005;
 
   const rcx = 432;
   const rcy = 148;
   const rArcR = 56;
-  const steerEndDeg = 270 + (effectiveSteer / 100) * 60;
+  const steerEndDeg = 270 + (steerPct / 100) * 60;
   const steerArcPath =
-    effectiveSteer === 0
+    steerPct === 0
       ? ''
-      : describeArc(rcx, rcy, rArcR, 270, steerEndDeg, effectiveSteer < 0 ? 0 : 1);
+      : describeArc(rcx, rcy, rArcR, 270, steerEndDeg, steerPct < 0 ? 0 : 1);
 
   const scaleMarks = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
     const ang = 150 + frac * 240;
@@ -210,7 +202,7 @@ export function InstrumentCluster({
         viewBox="0 0 540 246"
         className="h-full w-full"
         role="img"
-        aria-label={`Instrument cluster: Gear ${gearLabel}, speed ${speedSignStr}${speedMps.toFixed(2)} m/s, battery ${battText}, temperature ${tempText}, steering ${steerReadout}`}
+        aria-label={`Instrument cluster: Gear ${gearLabel}, speed ${speedSignStr}${speedMps.toFixed(2)} m/s, target ${targetSpeedMps.toFixed(2)} m/s, battery ${battText}, temperature ${tempText}, steering ${steerReadout}`}
       >
         <defs>
           <linearGradient id="binnacle-hood" x1="0" y1="0" x2="0" y2="1">
@@ -229,9 +221,9 @@ export function InstrumentCluster({
             <stop offset="65%" stopColor="#070c17" />
             <stop offset="100%" stopColor="#02050c" />
           </radialGradient>
-          <linearGradient id="speed-arc-grad" x1="0" y1="1" x2="1" y2="0">
-            <stop offset="0%" stopColor={speedColor} />
-            <stop offset="100%" stopColor={speedGradEnd} />
+          <linearGradient id="target-arc-grad" x1="0" y1="1" x2="1" y2="0">
+            <stop offset="0%" stopColor="#0ea5e9" />
+            <stop offset="100%" stopColor="#38bdf8" />
           </linearGradient>
           <linearGradient id="gear-win-grad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#020617" />
@@ -281,7 +273,7 @@ export function InstrumentCluster({
                 strokeWidth="1.2"
               />
               {lamp.hasDot && (
-                <circle cx={67} cy={29} r={3.5} fill={lamp.active ? lamp.color : '#64748b'} />
+                <circle cx={lamp.x + 11} cy={29} r={3.5} fill={lamp.active ? lamp.color : '#64748b'} />
               )}
               <text
                 x={lamp.hasDot ? cx + 5 : cx}
@@ -374,7 +366,7 @@ export function InstrumentCluster({
 
           <g
             data-testid="cluster-steering-wheel"
-            transform={`translate(${rcx} 146) rotate(${(effectiveSteer * 0.9).toFixed(1)})`}
+            transform={`translate(${rcx} 146) rotate(${(steerPct * 0.9).toFixed(1)})`}
           >
             <circle cx={0} cy={0} r={30} fill="none" stroke="#475569" strokeWidth="7" />
             <circle cx={0} cy={0} r={30} fill="none" stroke="#0f172a" strokeWidth="4" />
@@ -386,12 +378,12 @@ export function InstrumentCluster({
             <circle cx={0} cy={0} r={3.5} fill={steerColor} />
           </g>
 
-          <text data-testid="cluster-steer" x={rcx} y={204} textAnchor="middle" fontSize="12" fontWeight="800" fontFamily="ui-monospace, monospace" fill={isInverted ? '#c084fc' : steerColor}>
+          <text data-testid="cluster-steer" x={rcx} y={204} textAnchor="middle" fontSize="12" fontWeight="800" fontFamily="ui-monospace, monospace" fill={steerColor}>
             {steerReadout}
           </text>
         </g>
 
-        {/* Center primary pod: 240° radial speedometer and gear window */}
+        {/* Center primary pod: 240° radial speedometer with blue target highlight & red current hand */}
         <g data-testid="cluster-pod-center">
           <circle cx={ccx} cy={ccy} r={94} fill="#020617" opacity="0.7" />
           <circle cx={ccx} cy={ccy} r={92} fill="url(#bezel-ring)" />
@@ -399,15 +391,23 @@ export function InstrumentCluster({
           <circle cx={ccx} cy={ccy} r={81} fill="none" stroke="#1e293b" strokeWidth="1" />
 
           <path d={describeArc(ccx, ccy, cArcR, 150, 390, 1)} fill="none" stroke="#1e293b" strokeWidth="8" strokeLinecap="round" />
-          {speedArcPath && (
-            <path d={speedArcPath} fill="none" stroke="url(#speed-arc-grad)" strokeWidth="8" strokeLinecap="round" />
+          {targetArcPath && (
+            <path
+              data-testid="cluster-target-highlight"
+              d={targetArcPath}
+              fill="none"
+              stroke="url(#target-arc-grad)"
+              strokeWidth="9"
+              strokeLinecap="round"
+              style={{ filter: 'drop-shadow(0 0 6px rgba(56, 189, 248, 0.7))' }}
+            />
           )}
           {Array.from({ length: 17 }, (_, i) => {
             const ang = 150 + (i / 16) * 240;
             const isMaj = i % 4 === 0;
             const p1 = polarToCartesian(ccx, ccy, isMaj ? 67 : 71, ang);
             const p2 = polarToCartesian(ccx, ccy, 80, ang);
-            const passed = ang <= needleDeg + 0.5 && speedRatio > 0.005;
+            const inTarget = ang <= targetDeg + 0.5 && targetActive;
             return (
               <line
                 key={i}
@@ -415,7 +415,7 @@ export function InstrumentCluster({
                 y1={p1.y}
                 x2={p2.x}
                 y2={p2.y}
-                stroke={passed ? speedGradEnd : isMaj ? '#cbd5e1' : '#475569'}
+                stroke={inTarget ? '#7dd3fc' : isMaj ? '#cbd5e1' : '#475569'}
                 strokeWidth={isMaj ? 2.4 : 1.3}
                 strokeLinecap="round"
               />
@@ -427,14 +427,26 @@ export function InstrumentCluster({
             </text>
           ))}
 
+          {/* Blue-ish target speed rim marker */}
+          {targetActive && (
+            <g
+              data-testid="cluster-target-marker"
+              transform={`translate(${ccx} ${ccy}) rotate(${targetDeg.toFixed(1)})`}
+              style={{ transition: 'transform 90ms linear' }}
+            >
+              <polygon points="62,-4.5 82,0 62,4.5" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1" />
+            </g>
+          )}
+
+          {/* Red current speed hand aligning with target highlight once wheel speed reaches target */}
           <g
             data-testid="cluster-speed-needle"
             transform={`translate(${ccx} ${ccy}) rotate(${needleDeg.toFixed(1)})`}
             style={{ transition: 'transform 90ms linear' }}
           >
-            <polygon points="-14,-3 72,-1.2 76,0 72,1.2 -14,3" fill="#fb7185" opacity="0.92" />
+            <polygon points="-14,-3 72,-1.3 78,0 72,1.3 -14,3" fill="#ef4444" opacity="0.96" />
             <circle cx={0} cy={0} r={8} fill="#1e293b" stroke="#94a3b8" strokeWidth="2" />
-            <circle cx={0} cy={0} r={3} fill="#fb7185" />
+            <circle cx={0} cy={0} r={3.2} fill="#ef4444" />
           </g>
 
           <rect x={226} y={100} width={88} height={36} rx={7} fill="rgba(2,6,23,0.88)" stroke="#334155" strokeWidth="1" />

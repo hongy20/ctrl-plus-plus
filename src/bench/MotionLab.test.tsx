@@ -67,41 +67,40 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
     expect(grid.children[1].querySelector('[data-testid="gear-box"]')).not.toBeNull();
   });
 
-  it('automatically listens to deviceorientation on mount, handles deadzone and screen-down safety, and detaches on unmount', async () => {
+  it('automatically listens to deviceorientation on mount, handles flat deadzone and ease-in without flip lock, and detaches on unmount', async () => {
     const removeSpy = vi.spyOn(window, 'removeEventListener');
 
     await act(async () => {
       root.render(<MotionLab />);
     });
 
-    // Small tilt inside deadzone -> 0%
+    // Small tilt inside flat ±7° deadzone -> 0%
     await act(async () => {
-      dispatchOrientation(0, 4);
+      dispatchOrientation(0, 6);
       vi.advanceTimersByTime(60);
     });
     expect(byTestId('steer-center-indicator').textContent).toBe('CENTERED · 0%');
 
-    // Halfway right tilt -> eased 75%
+    // Halfway right tilt (19.5°) -> quadratic ease-in 25%
     await act(async () => {
-      dispatchOrientation(0, 18);
+      dispatchOrientation(0, 19.5);
       vi.advanceTimersByTime(60);
     });
-    expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 75%');
+    expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 25%');
 
     // Null angles ignored
     await act(async () => {
       dispatchOrientation(null, null);
       vi.advanceTimersByTime(60);
     });
-    expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 75%');
+    expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 25%');
 
-    // Screen-down zeroes steering safely
+    // Tilting past vertical does not render screen-down badge or force 0% flip lock
     await act(async () => {
-      dispatchOrientation(120, 18);
+      dispatchOrientation(120, 19.5);
       vi.advanceTimersByTime(60);
     });
-    expect(byTestId('steer-center-indicator').textContent).toBe('CENTERED · 0%');
-    expect(container.querySelector('[data-testid="vehicle-inverted-badge"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vehicle-inverted-badge"]')).toBeNull();
 
     // Unmount detaches listener
     await act(async () => {

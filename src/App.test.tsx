@@ -122,10 +122,15 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     });
 
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="app-top-header"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="app-header-brand"]')?.textContent).toBe('Ctrl++');
+    expect(container.querySelector('[data-testid="wizard-stepper"]')?.getAttribute('data-step')).toBe('1');
+    expect(container.querySelector('[data-testid="wizard-stepper"]')?.textContent).toContain('Connect');
     expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
     expect(session.debugLog.isEnabled()).toBe(false);
+    expect(document.documentElement.getAttribute('data-led-theme')).toBe('cyan');
 
-    // Connect on #/
+    // Connect on #/ and switch Hub LED color to green -> whole app switches theme
     await act(async () => {
       (container.querySelector('[data-testid="step1-connect-btn"]') as HTMLButtonElement).click();
       await flushMicrotasks();
@@ -133,17 +138,25 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
       await flushMicrotasks();
     });
     expect(adapter.isConnected()).toBe(true);
+    await act(async () => {
+      (container.querySelector('[data-testid="step1-led-green"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    expect(document.documentElement.getAttribute('data-led-theme')).toBe('green');
+    expect(document.documentElement.style.getPropertyValue('--theme-accent')).toBe('#22c55e');
 
-    // Switch #/ -> #/bench: disconnects BLE and enables debugLog; no internal workspace-tab
+    // Switch #/ -> #/bench: disconnects BLE and enables debugLog; header stays without stepper
     await openMenuAndClick('bench');
     expect(window.location.hash).toBe('#/bench');
     expect(adapter.isConnected()).toBe(false);
     expect(session.getState()).toBe('DISCONNECTED');
     expect(session.debugLog.isEnabled()).toBe(true);
+    expect(container.querySelector('[data-testid="app-header-brand"]')?.textContent).toBe('Ctrl++');
+    expect(container.querySelector('[data-testid="wizard-stepper"]')).toBeNull();
     expect(container.textContent).toContain('Ctrl++ Hardware Bench');
     expect(container.querySelector('[data-testid="workspace-tab-motion"]')).toBeNull();
 
-    // Connect again on #/bench, then switch #/bench -> #/motion: disconnects BLE and disables debugLog
+    // Connect again on #/bench, then switch #/bench -> #/motion: disconnects BLE, disables debugLog, keeps theme
     const connectBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Connect',
     ) as HTMLButtonElement;
@@ -160,16 +173,20 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     expect(adapter.isConnected()).toBe(false);
     expect(session.getState()).toBe('DISCONNECTED');
     expect(session.debugLog.isEnabled()).toBe(false);
+    expect(container.querySelector('[data-testid="app-header-brand"]')?.textContent).toBe('Ctrl++');
+    expect(container.querySelector('[data-testid="wizard-stepper"]')).toBeNull();
+    expect(document.documentElement.getAttribute('data-led-theme')).toBe('green');
     expect(container.querySelector('[data-testid="motion-lab"]')).not.toBeNull();
 
     // Return to #/: resets cleanly to Step 1 with debugLog OFF
     await openMenuAndClick('control');
     expect(window.location.hash).toBe('#/');
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="wizard-stepper"]')?.getAttribute('data-step')).toBe('1');
     expect(session.debugLog.isEnabled()).toBe(false);
   });
 
-  it('hides sandwich menu during Step 3 driving & E-STOP overlay, and overrides with Restart fault overlay on disconnect/low-battery', async () => {
+  it('hides header, stepper, and sandwich menu during Step 3 driving & E-STOP overlay, and overrides with Restart fault overlay on disconnect/low-battery', async () => {
     const adapter = new MockHubAdapter('hub-fault', 'Buggy');
     const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
 
@@ -188,9 +205,11 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
       (container.querySelector('[data-testid="step1-next-btn"]') as HTMLButtonElement).click();
     });
     expect(container.querySelector('[data-testid="wizard-step-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="wizard-stepper"]')?.getAttribute('data-step')).toBe('2');
+    expect(container.querySelector('[data-testid="wizard-stepper"]')?.textContent).toContain('Calibrate');
     expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
 
-    // Calibrate steering -> Step 3 standby (menu still visible)
+    // Calibrate steering -> Step 3 standby (header, stepper, and menu still visible)
     await act(async () => {
       (
         container.querySelector('[data-testid="step2-calibrate-steering-btn"]') as HTMLButtonElement
@@ -202,23 +221,27 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
       (container.querySelector('[data-testid="step2-next-btn"]') as HTMLButtonElement).click();
     });
     expect(container.querySelector('[data-testid="wizard-step-3-standby"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="wizard-stepper"]')?.getAttribute('data-step')).toBe('3');
+    expect(container.querySelector('[data-testid="wizard-stepper"]')?.textContent).toContain('Drive');
     expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
 
-    // Start session -> menu hidden
+    // Start session -> entire top header bar & menu hidden
     await act(async () => {
       (container.querySelector('[data-testid="start-driving-btn"]') as HTMLButtonElement).click();
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="wizard-step-3-cockpit"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="app-top-header"]')).toBeNull();
     expect(container.querySelector('[data-testid="nav-menu-button"]')).toBeNull();
 
-    // Manual E-STOP -> Resume & Exit overlay shown, menu still hidden
+    // Manual E-STOP -> Resume & Exit overlay shown, header & menu still hidden
     await act(async () => {
       (container.querySelector('[data-testid="cockpit-estop-btn"]') as HTMLButtonElement).click();
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="estop-resume-overlay"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="estop-exit-btn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="app-top-header"]')).toBeNull();
     expect(container.querySelector('[data-testid="nav-menu-button"]')).toBeNull();
 
     // Unexpected BLE disconnect overrides Resume overlay with Restart fault overlay
@@ -236,6 +259,7 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
       (container.querySelector('[data-testid="fault-restart-btn"]') as HTMLButtonElement).click();
     });
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="app-top-header"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
   });
 

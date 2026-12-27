@@ -66,7 +66,6 @@ export function MotionLab() {
         next.speedPct !== prev.speedPct ||
         next.steerPct !== prev.steerPct ||
         next.isCentered !== prev.isCentered ||
-        next.isInverted !== prev.isInverted ||
         next.activeGear !== prev.activeGear ||
         next.floorX !== prev.floorX ||
         next.floorY !== prev.floorY ||
@@ -114,7 +113,6 @@ export function MotionLab() {
         speedPct={driveState.speedPct}
         steerPct={driveState.steerPct}
         isCentered={driveState.isCentered}
-        isInverted={driveState.isInverted}
         isBraking={driveState.brakeRamp !== null}
         floorX={driveState.floorX}
         floorY={driveState.floorY}

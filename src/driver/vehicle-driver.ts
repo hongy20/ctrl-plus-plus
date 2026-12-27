@@ -400,7 +400,12 @@ export class VehicleDriver {
       sendDriveSpeed: async (mps) => {
         if (!owns()) return;
         const speedPct = this.mapMpsToSpeedPct(mps);
-        this.commandedSpeedMps = speedPct === 0 ? 0 : mps;
+        const nextCommanded = speedPct === 0 ? 0 : mps;
+        const changed = nextCommanded !== this.commandedSpeedMps;
+        this.commandedSpeedMps = nextCommanded;
+        if (changed) {
+          this.notify();
+        }
         await this.sendOrdinary(encodeStartSpeed(drivePort, speedPct, 100, 0));
       },
       sendSteer: async (norm) => {
@@ -424,7 +429,11 @@ export class VehicleDriver {
       },
       sendBrakeHold: async () => {
         if (!owns()) return;
+        const changed = this.commandedSpeedMps !== 0;
         this.commandedSpeedMps = 0;
+        if (changed) {
+          this.notify();
+        }
         await this.sendOrdinary(encodeStartPower(drivePort, 127));
       },
       subscribeDriveTelemetry: (listener) =>
@@ -589,6 +598,10 @@ export class VehicleDriver {
       kCal,
     );
     return Math.abs(speedMps) < SPEED_ZERO_DEADBAND_MPS ? 0 : speedMps;
+  }
+
+  getTargetSpeedMps(): number {
+    return Math.abs(this.commandedSpeedMps) < SPEED_ZERO_DEADBAND_MPS ? 0 : this.commandedSpeedMps;
   }
 
   getHubProperties(): Record<number, string | number | Uint8Array> {
@@ -863,7 +876,8 @@ export class VehicleDriver {
       this.blockedDirection = null;
     this.brakeController.cancel();
     const epoch = ++this.commandEpoch;
-    const prevDir = this.commandedSpeedMps === 0 ? 0 : Math.sign(this.commandedSpeedMps);
+    const prevCommanded = this.commandedSpeedMps;
+    const prevDir = prevCommanded === 0 ? 0 : Math.sign(prevCommanded);
     const speedPct = this.mapMpsToSpeedPct(targetMps);
     const effectiveCommanded = speedPct === 0 ? 0 : targetMps;
     const nextDir = effectiveCommanded === 0 ? 0 : Math.sign(effectiveCommanded);
@@ -877,7 +891,7 @@ export class VehicleDriver {
         this.disengageHeadingHold('stopped', false);
       }
     }
-    if (wasBlocked) {
+    if (wasBlocked || prevCommanded !== effectiveCommanded) {
       this.notify();
     }
 
@@ -1017,6 +1031,7 @@ export class VehicleDriver {
         }
         const speedPct = this.mapMpsToSpeedPct(mps);
         const effectiveCommanded = speedPct === 0 ? 0 : mps;
+        const targetChanged = effectiveCommanded !== this.commandedSpeedMps;
         this.commandedSpeedMps = effectiveCommanded;
         this.driveStall.onCommandedSpeed(effectiveCommanded, Date.now());
         if (speedPct !== lastSentSpeedPct) {
@@ -1032,6 +1047,11 @@ export class VehicleDriver {
           this.notify();
         } else if (this.commandEpoch === brakeEpoch && this.state === 'DRIVING' && speedPct !== 0) {
           this.enableAccelNotifications();
+          if (targetChanged) {
+            this.notify();
+          }
+        } else if (this.commandEpoch === brakeEpoch && targetChanged) {
+          this.notify();
         }
       },
       sendBrakeHold: async () => {

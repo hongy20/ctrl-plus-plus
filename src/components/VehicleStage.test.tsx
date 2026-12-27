@@ -30,7 +30,6 @@ describe('VehicleStage (src/components/VehicleStage.tsx)', () => {
           speedPct={0}
           steerPct={0}
           isCentered
-          isInverted={false}
           isBraking={false}
           floorX={0}
           floorY={0}
@@ -64,7 +63,6 @@ describe('VehicleStage (src/components/VehicleStage.tsx)', () => {
           speedPct={65}
           steerPct={100}
           isCentered={false}
-          isInverted
           isBraking
           floorX={12.5}
           floorY={24.5}
@@ -75,7 +73,7 @@ describe('VehicleStage (src/components/VehicleStage.tsx)', () => {
     });
 
     expect(container.querySelector('[data-testid="vehicle-stop-badge"]')).toBeNull();
-    expect(container.querySelector('[data-testid="vehicle-inverted-badge"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vehicle-inverted-badge"]')).toBeNull();
     expect(container.querySelector('[data-testid="steer-trajectory-arc"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vehicle-floor-pattern"]')?.getAttribute('patternTransform')).toBe(
       'translate(120 150) rotate(-18.25) translate(-12.50 -24.50)',
@@ -97,7 +95,6 @@ describe('VehicleStage (src/components/VehicleStage.tsx)', () => {
           speedPct={-50}
           steerPct={-50}
           isCentered={false}
-          isInverted={false}
           isBraking={false}
           floorX={0}
           floorY={0}

@@ -49,7 +49,7 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     vi.restoreAllMocks();
   });
 
-  it('requests iOS orientation permission once, maps landscape roll with 2% quantization, coalesces writes, and zeroes on screen-down', async () => {
+  it('requests iOS orientation permission once, maps landscape roll with 2% quantization and ease-in, coalesces writes, and removes flip clamp', async () => {
     const reqPerm = vi.fn(async () => 'granted');
     vi.stubGlobal('DeviceOrientationEvent', { requestPermission: reqPerm });
     Object.defineProperty(screen, 'orientation', { configurable: true, value: { angle: 90 } });
@@ -75,18 +75,19 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     });
     expect(setSteering).not.toHaveBeenCalled();
 
-    // First right tilt in landscape (angle=90 -> +beta steers right, quantized to 2% -> 76%)
+    // First right tilt in landscape (angle=90 -> +beta=19.5 -> ease-in 25%, quantized to 26%)
     await act(async () => {
-      dispatchOrientation(17.5, 0);
+      dispatchOrientation(19.5, 0);
     });
-    expect(api.steerPct).toBe(76);
+    expect(api.steerPct).toBe(26);
     expect(api.isCentered).toBe(false);
+    expect('isInverted' in api).toBe(false);
     expect(setSteering).toHaveBeenCalledTimes(1);
-    expect(setSteering).toHaveBeenLastCalledWith(0.76);
+    expect(setSteering).toHaveBeenLastCalledWith(0.26);
 
     // Rapid follow-up within coalesce window defers until interval expires
     await act(async () => {
-      dispatchOrientation(30, 0);
+      dispatchOrientation(32, 0);
     });
     expect(setSteering).toHaveBeenCalledTimes(1);
     await act(async () => {
@@ -95,13 +96,13 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     expect(setSteering).toHaveBeenCalledTimes(2);
     expect(setSteering).toHaveBeenLastCalledWith(1);
 
-    // Screen-down immediately forces 0%
+    // Tilt past vertical does NOT force a screen-down 0% flip clamp
     await act(async () => {
       dispatchOrientation(120, 0);
+      await vi.advanceTimersByTimeAsync(STEER_COALESCE_INTERVAL_MS);
     });
-    expect(api.isInverted).toBe(true);
-    expect(api.steerPct).toBe(0);
-    expect(setSteering).toHaveBeenLastCalledWith(0);
+    expect(api.steerPct).not.toBe(0);
+    expect(setSteering).toHaveBeenLastCalledWith(1);
   });
 
   it('drops intermediate angles while a BLE steering write is in flight and sends only the latest target', async () => {
@@ -124,14 +125,14 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
 
     // Initial write starts in flight (+100%)
     await act(async () => {
-      dispatchOrientation(30, 0);
+      dispatchOrientation(32, 0);
     });
     expect(setSteering).toHaveBeenCalledTimes(1);
     expect(setSteering).toHaveBeenLastCalledWith(1);
 
     // Sweep through 10 intermediate tilts ending at -100% while first write is still pending
     await act(async () => {
-      for (const beta of [24, 18, 12, 6, 0, -6, -12, -18, -24, -30]) {
+      for (const beta of [24, 18, 12, 6, 0, -6, -12, -18, -24, -32]) {
         dispatchOrientation(beta, 0);
         await vi.advanceTimersByTimeAsync(STEER_COALESCE_INTERVAL_MS);
       }
@@ -169,7 +170,7 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     });
 
     await act(async () => {
-      dispatchOrientation(-30, 0);
+      dispatchOrientation(-32, 0);
     });
     // -90 deg (270 deg) maps negative beta to right turn (+100%)
     expect(api.steerPct).toBe(100);
@@ -200,7 +201,7 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     // Maneuver ends -> outbound steering resumes on next tilt update
     maneuverActive = false;
     await act(async () => {
-      dispatchOrientation(-30, 0); // angle=270, negative beta -> right full steer
+      dispatchOrientation(-32, 0); // angle=270, negative beta -> right full steer
     });
     expect(api.steerPct).toBe(100);
     expect(setSteering).toHaveBeenCalledTimes(1);
@@ -214,7 +215,7 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     expect(api.isCentered).toBe(true);
     setSteering.mockClear();
     await act(async () => {
-      dispatchOrientation(30, 0);
+      dispatchOrientation(32, 0);
     });
     expect(setSteering).not.toHaveBeenCalled();
   });

@@ -15,7 +15,6 @@ export interface UseCockpitTiltOptions {
 export interface CockpitTiltState {
   steerPct: number;
   isCentered: boolean;
-  isInverted: boolean;
   requestPermissionOnGesture: () => void;
 }
 
@@ -53,7 +52,6 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
   const [steerState, setSteerState] = useState({
     steerPct: 0,
     isCentered: true,
-    isInverted: false,
   });
 
   const permissionRequestedRef = useRef(false);
@@ -93,7 +91,7 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
       clearCoalesceTimer();
       desiredNormRef.current = null;
       lastSentNormRef.current = null;
-      setSteerState({ steerPct: 0, isCentered: true, isInverted: false });
+      setSteerState({ steerPct: 0, isCentered: true });
       return undefined;
     }
 
@@ -157,26 +155,15 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
         return;
       }
 
-      if (sample.isInverted) {
-        setSteerState((prev) =>
-          prev.steerPct === 0 && prev.isCentered && prev.isInverted
-            ? prev
-            : { steerPct: 0, isCentered: true, isInverted: true },
-        );
-        desiredNormRef.current = 0;
-        flushLatest(true);
-        return;
-      }
-
       const output = computeEasedSteering(sample.rollRightDeg, TILT_DEADZONE_DEG, TILT_MAX_DEG);
       const quantizedPct = quantizeSteerPct(output.steerPct, output.isCentered);
       const quantizedNorm = quantizedPct === 0 ? 0 : quantizedPct / 100;
       const isCentered = quantizedPct === 0;
 
       setSteerState((prev) =>
-        prev.steerPct === quantizedPct && prev.isCentered === isCentered && !prev.isInverted
+        prev.steerPct === quantizedPct && prev.isCentered === isCentered
           ? prev
-          : { steerPct: quantizedPct, isCentered, isInverted: false },
+          : { steerPct: quantizedPct, isCentered },
       );
       desiredNormRef.current = quantizedNorm;
       flushLatest(isCentered);
@@ -192,7 +179,6 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
   return {
     steerPct: steerState.steerPct,
     isCentered: steerState.isCentered,
-    isInverted: steerState.isInverted,
     requestPermissionOnGesture,
   };
 }
