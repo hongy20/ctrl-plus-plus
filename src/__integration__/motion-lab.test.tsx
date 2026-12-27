@@ -3,8 +3,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MockHubAdapter } from '../__testing__/mock-hub-adapter.ts';
-import { BenchApp } from '../bench/BenchApp.tsx';
+import { App } from '../App.tsx';
 import { BRAKE_TAP_MAX_MS } from '../core/constants.ts';
+import { DebugLogger } from '../core/debug-logger.ts';
 import { VehicleSession } from '../session/vehicle-session.ts';
 
 function dispatchOrientation(beta: number, gamma: number): void {
@@ -59,6 +60,7 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     vi.useFakeTimers();
     vi.setSystemTime(20000);
     vi.stubGlobal('localStorage', createMemoryStorage());
+    window.location.hash = '#/bench';
 
     class MockDeviceOrientationEvent extends Event {}
     vi.stubGlobal('DeviceOrientationEvent', MockDeviceOrientationEvent);
@@ -78,13 +80,15 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     vi.restoreAllMocks();
   });
 
-  it('preserves an active hub session and sends zero hub motor commands during tilt, T-bar gear, and rubber brake interactions', async () => {
+  it('disconnects active BLE session on route switch to #/motion and sends zero hub motor commands during tilt, T-bar gear, and brake interactions', async () => {
     const adapter = new MockHubAdapter('hub-motion-iso', 'Buggy');
-    const session = new VehicleSession(adapter);
+    const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
 
     await act(async () => {
-      root.render(<BenchApp session={session} />);
+      root.render(<App session={session} />);
     });
+
+    expect(session.debugLog.isEnabled()).toBe(true);
 
     const connectBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Connect',
@@ -98,18 +102,21 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
 
     expect(adapter.isConnected()).toBe(true);
     expect(session.getState()).toBe('READY');
-    const txCountBeforeMotionLab = adapter.sentPackets.length;
 
-    const motionTab = container.querySelector(
-      '[data-testid="workspace-tab-motion"]',
-    ) as HTMLButtonElement;
-    const benchTab = container.querySelector(
-      '[data-testid="workspace-tab-bench"]',
-    ) as HTMLButtonElement;
-
+    // Open sandwich menu and switch to #/motion
     await act(async () => {
-      motionTab.click();
+      (container.querySelector('[data-testid="nav-menu-button"]') as HTMLButtonElement).click();
     });
+    await act(async () => {
+      (container.querySelector('[data-testid="nav-link-motion"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+
+    expect(window.location.hash).toBe('#/motion');
+    expect(adapter.isConnected()).toBe(false);
+    expect(session.getState()).toBe('DISCONNECTED');
+    expect(session.debugLog.isEnabled()).toBe(false);
+    const txCountInMotionLab = adapter.sentPackets.length;
 
     const brakePedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
     const tbarTrack = container.querySelector('[data-testid="tbar-track"]') as HTMLElement;
@@ -143,7 +150,7 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     // Drag T-bar to 5th (+100%)
     await act(async () => {
       pointerAtY('pointerdown', 103); // '2'
-      pointerAtY('pointermove', 22);  // '5' (+100%)
+      pointerAtY('pointermove', 22); // '5' (+100%)
       pointerAtY('pointerup', 22);
     });
     expect(container.querySelector('[data-testid="dashboard-gear"]')?.textContent).toBe('5');
@@ -188,17 +195,22 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     });
 
     expect(container.querySelector('[data-testid="dashboard-speed"]')?.textContent).toBe('0%');
-    expect(adapter.isConnected()).toBe(true);
-    expect(session.getState()).toBe('READY');
-    expect(adapter.sentPackets.length).toBe(txCountBeforeMotionLab);
+    expect(adapter.isConnected()).toBe(false);
+    expect(session.getState()).toBe('DISCONNECTED');
+    expect(adapter.sentPackets.length).toBe(txCountInMotionLab);
 
+    // Navigate back to #/bench via sandwich menu
     await act(async () => {
-      benchTab.click();
+      (container.querySelector('[data-testid="nav-menu-button"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="nav-link-bench"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
     });
 
+    expect(window.location.hash).toBe('#/bench');
     expect(container.querySelector('[data-testid="motion-lab"]')).toBeNull();
-    expect(adapter.isConnected()).toBe(true);
-    expect(session.getState()).toBe('READY');
-    expect(adapter.sentPackets.length).toBe(txCountBeforeMotionLab);
+    expect(session.debugLog.isEnabled()).toBe(true);
+    expect(adapter.sentPackets.length).toBe(txCountInMotionLab);
   });
 });

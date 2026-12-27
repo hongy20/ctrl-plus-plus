@@ -117,9 +117,12 @@ export const HEADING_HOLD_MAX_HZ = 10;
 export const HEADING_HOLD_LAG_GUARD_DEG = 4;
 export const HEADING_HOLD_PREEMPT_BACKOFF_DEG = 6;
 
-// Autonomous U-Turn Constants
+// Autonomous U-Turn & Recovery Maneuver Constants
 export const UTURN_TARGET_YAW_DEG = 180;
 export const UTURN_YAW_TOLERANCE_DEG = 8;
+export const TURN_90_TARGET_YAW_DEG = 90;
+export const TURN_90_YAW_TOLERANCE_DEG = 6;
+export const RECOVERY_REVERSE_CLEARANCE_METERS = 0.25;
 export const UTURN_SPEED_MPS = 0.25;
 export const UTURN_MAX_LEG_METERS = 0.6;
 export const UTURN_MAX_LEGS = 7;
@@ -139,6 +142,7 @@ export const BRAKE_TAP_MAX_MS = 250;
 export const BRAKE_TAP_STEP_RATIO = 0.2;
 export const TILT_DEADZONE_DEG = 5;
 export const TILT_MAX_DEG = 30;
+export const STEER_COALESCE_INTERVAL_MS = 50;
 
 // Motion Lab Debug Gesture Constants
 export const MOTION_STEER_DEADZONE_DEG = 6;

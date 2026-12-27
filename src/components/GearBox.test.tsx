@@ -177,4 +177,14 @@ describe('GearBox (src/components/GearBox.tsx)', () => {
     });
     expect(onSelectGear).not.toHaveBeenCalled();
   });
+
+  it('renders compact sizing classes for short landscape cockpit columns', async () => {
+    await act(async () => {
+      root.render(<GearBox activeGear="3" onSelectGear={() => undefined} compact />);
+    });
+    const box = container.querySelector('[data-testid="gear-box"]') as HTMLDivElement;
+    expect(box.className).toContain('min-h-0');
+    expect(box.className).not.toContain('min-h-52');
+    expect(box.textContent).toContain('Gearbox');
+  });
 });

@@ -677,5 +677,77 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     adapter.emitMessage(encodeBatteryPacket(5));
     await flushMicrotasks();
     expect(session.getCapabilities().canRunUTurn).toBe(false);
+    expect(session.getCapabilities().canRunRecoveryManeuver).toBe(false);
+  });
+
+  it('exposes getBlockedDirection, canRunRecoveryManeuver, and runRecoveryManeuver with diagnostic logging', async () => {
+    const adapter = new MockHubAdapter('hub-recovery-sess', 'Buggy');
+    const logger = new DebugLogger({ enabled: true });
+    const session = new VehicleSession(adapter, logger);
+    expect(session.drive.getBlockedDirection()).toBeNull();
+    expect(session.getCapabilities().canRunRecoveryManeuver).toBe(false);
+
+    await connectSession(session, adapter, 85);
+    const calPromise = session.calibration.runSteering();
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, -100));
+    adapter.emitMessage(encodePosPacket(0x01, -90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, -100));
+    adapter.emitMessage(encodePosPacket(0x01, 90));
+    await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x00, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await flushMicrotasks();
+    adapter.emitMessage(encodePosPacket(0x01, 0));
+    await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+    await calPromise;
+
+    expect(session.getCapabilities().canRunRecoveryManeuver).toBe(true);
+    const recPromise = session.drive.runRecoveryManeuver('forward_right_90');
+    await flushMicrotasks();
+    expect(session.drive.isManeuverActive()).toBe(true);
+    expect(session.getCapabilities().canRunRecoveryManeuver).toBe(false);
+    adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+
+    let raw = 0;
+    let angle = 0;
+    for (let i = 0; i < 60; i += 1) {
+      raw = Math.max(-90, raw - 3);
+      angle -= 4;
+      adapter.emitMessage(encodePosPacket(0x00, angle));
+      adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, raw, 0, 0));
+      await vi.advanceTimersByTimeAsync(25);
+    }
+    const result = await recPromise;
+    expect(result).toMatchObject({
+      completed: true,
+      reason: 'target_reached',
+      kind: 'forward_right_90',
+      legsUsed: 1,
+    });
+    expect(session.drive.isManeuverActive()).toBe(false);
+    expect(session.getCapabilities().canRunRecoveryManeuver).toBe(true);
+    expect(
+      logger
+        .getEntries()
+        .some(
+          (e) =>
+            e.dir === 'cmd' &&
+            e.tag === 'drive.runRecoveryManeuver' &&
+            e.detail === 'forward_right_90',
+        ),
+    ).toBe(true);
   });
 });

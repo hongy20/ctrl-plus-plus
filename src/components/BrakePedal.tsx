@@ -9,6 +9,7 @@ export interface BrakePedalProps {
   activeGear?: DriveGear | null;
   disabled?: boolean;
   isBraking?: boolean;
+  compact?: boolean;
 }
 
 const ARC_SEGMENTS = [
@@ -57,6 +58,7 @@ export function BrakePedal({
   activeGear = null,
   disabled = false,
   isBraking = false,
+  compact = false,
 }: BrakePedalProps) {
   const [pressing, setPressing] = useState(false);
   const [holdTriggered, setHoldTriggered] = useState(false);
@@ -162,7 +164,7 @@ export function BrakePedal({
         e.preventDefault();
         endPress();
       }}
-      className={`flex h-full min-h-52 w-full touch-none flex-col items-center justify-between rounded-xl border p-2 select-none transition-colors disabled:opacity-40 ${
+      className={`flex ${compact ? 'min-h-0 flex-1 p-1.5' : 'min-h-52 p-2'} h-full w-full touch-none flex-col items-center justify-between rounded-xl border select-none transition-colors disabled:opacity-40 ${
         holdTriggered
           ? 'border-rose-400 bg-rose-950/70'
           : pressing || isBraking
@@ -170,11 +172,15 @@ export function BrakePedal({
             : 'border-slate-700 bg-slate-950/80'
       }`}
     >
-      <div className="text-[10px] font-semibold tracking-wider text-slate-300 uppercase">
-        Tap -{MOTION_BRAKE_STEP_PCT}% · Hold Stop
+      <div className={`${compact ? 'text-xs' : 'text-[10px]'} font-semibold tracking-wider text-slate-300 uppercase whitespace-nowrap`}>
+        Tap -{MOTION_BRAKE_STEP_PCT}% · Hold{compact ? '' : ' Stop'}
       </div>
 
-      <svg viewBox="0 0 156 176" className="h-44 w-full" aria-hidden="true">
+      <svg
+        viewBox="0 0 156 176"
+        className={compact ? 'min-h-0 flex-1 w-full' : 'h-44 w-full'}
+        aria-hidden="true"
+      >
         {/* 5-segment radial brake force arc */}
         {ARC_SEGMENTS.map((seg, idx) => {
           const lit = idx < activeSegments;

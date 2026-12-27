@@ -1,0 +1,279 @@
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { MockHubAdapter } from './__testing__/mock-hub-adapter.ts';
+import { STALL_HOLD_MS, STEER_CAL_SETTLE_MS } from './core/constants.ts';
+import { DebugLogger } from './core/debug-logger.ts';
+import { VehicleSession } from './session/vehicle-session.ts';
+import { App } from './App.tsx';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, value);
+    },
+  };
+}
+
+function encodeBatteryPacket(pct: number): Uint8Array {
+  return new Uint8Array([0x06, 0x00, 0x01, 0x06, 0x06, pct]);
+}
+
+function encodePosPacket(port: number, angleDeg: number): Uint8Array {
+  const buf = new Uint8Array(8);
+  buf[0] = 0x08;
+  buf[1] = 0x00;
+  buf[2] = 0x45;
+  buf[3] = port;
+  new DataView(buf.buffer).setInt32(4, angleDeg, true);
+  return buf;
+}
+
+async function flushMicrotasks(ticks = 50): Promise<void> {
+  for (let i = 0; i < ticks; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+async function calibrateSteering(adapter: MockHubAdapter) {
+  adapter.emitMessage(encodePosPacket(0x00, -100));
+  adapter.emitMessage(encodePosPacket(0x01, -90));
+  await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+  await flushMicrotasks();
+  await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+  await flushMicrotasks();
+  adapter.emitMessage(encodePosPacket(0x00, 0));
+  await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+  await flushMicrotasks();
+  adapter.emitMessage(encodePosPacket(0x00, -100));
+  adapter.emitMessage(encodePosPacket(0x01, 90));
+  await vi.advanceTimersByTimeAsync(STALL_HOLD_MS);
+  await flushMicrotasks();
+  await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+  await flushMicrotasks();
+  adapter.emitMessage(encodePosPacket(0x00, 0));
+  await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+  await flushMicrotasks();
+  adapter.emitMessage(encodePosPacket(0x01, 0));
+  await vi.advanceTimersByTimeAsync(STEER_CAL_SETTLE_MS);
+  await flushMicrotasks();
+}
+
+describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+    vi.setSystemTime(10000);
+    vi.stubGlobal('localStorage', createMemoryStorage());
+    window.location.hash = '#/';
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const openMenuAndClick = async (route: 'control' | 'bench' | 'motion') => {
+    const menuBtn = container.querySelector('[data-testid="nav-menu-button"]') as HTMLButtonElement;
+    await act(async () => {
+      menuBtn.click();
+    });
+    const link = container.querySelector(`[data-testid="nav-link-${route}"]`) as HTMLButtonElement;
+    await act(async () => {
+      link.click();
+      await flushMicrotasks();
+    });
+  };
+
+  it('defaults to Step 1 with debugLog OFF, auto-enables debugLog on #/bench, keeps OFF on #/motion, and disconnects on every route switch', async () => {
+    const adapter = new MockHubAdapter('hub-app', 'Buggy');
+    const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
+
+    await act(async () => {
+      root.render(<App session={session} />);
+    });
+
+    expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
+    expect(session.debugLog.isEnabled()).toBe(false);
+
+    // Connect on #/
+    await act(async () => {
+      (container.querySelector('[data-testid="step1-connect-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(88));
+      await flushMicrotasks();
+    });
+    expect(adapter.isConnected()).toBe(true);
+
+    // Switch #/ -> #/bench: disconnects BLE and enables debugLog; no internal workspace-tab
+    await openMenuAndClick('bench');
+    expect(window.location.hash).toBe('#/bench');
+    expect(adapter.isConnected()).toBe(false);
+    expect(session.getState()).toBe('DISCONNECTED');
+    expect(session.debugLog.isEnabled()).toBe(true);
+    expect(container.textContent).toContain('Ctrl++ Hardware Bench');
+    expect(container.querySelector('[data-testid="workspace-tab-motion"]')).toBeNull();
+
+    // Connect again on #/bench, then switch #/bench -> #/motion: disconnects BLE and disables debugLog
+    const connectBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Connect',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      connectBtn.click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(88));
+      await flushMicrotasks();
+    });
+    expect(adapter.isConnected()).toBe(true);
+
+    await openMenuAndClick('motion');
+    expect(window.location.hash).toBe('#/motion');
+    expect(adapter.isConnected()).toBe(false);
+    expect(session.debugLog.isEnabled()).toBe(false);
+    expect(container.querySelector('[data-testid="motion-lab"]')).not.toBeNull();
+
+    // Return to #/: resets cleanly to Step 1
+    await openMenuAndClick('control');
+    expect(window.location.hash).toBe('#/');
+    expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
+    expect(session.debugLog.isEnabled()).toBe(false);
+  });
+
+  it('hides sandwich menu during Step 3 driving & E-STOP overlay, and overrides with Restart fault overlay on disconnect/low-battery', async () => {
+    const adapter = new MockHubAdapter('hub-fault', 'Buggy');
+    const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
+
+    await act(async () => {
+      root.render(<App session={session} />);
+    });
+
+    // Step 1 -> Step 2
+    await act(async () => {
+      (container.querySelector('[data-testid="step1-connect-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(85));
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="step1-next-btn"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="wizard-step-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
+
+    // Calibrate steering -> Step 3 standby (menu still visible)
+    await act(async () => {
+      (
+        container.querySelector('[data-testid="step2-calibrate-steering-btn"]') as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await calibrateSteering(adapter);
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="step2-next-btn"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="wizard-step-3-standby"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
+
+    // Start session -> menu hidden
+    await act(async () => {
+      (container.querySelector('[data-testid="start-driving-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="wizard-step-3-cockpit"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="nav-menu-button"]')).toBeNull();
+
+    // Manual E-STOP -> Resume overlay shown, menu still hidden
+    await act(async () => {
+      (container.querySelector('[data-testid="cockpit-estop-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="estop-resume-overlay"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="nav-menu-button"]')).toBeNull();
+
+    // Unexpected BLE disconnect overrides Resume overlay with Restart fault overlay
+    await act(async () => {
+      adapter.simulateUnexpectedDisconnect();
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="estop-resume-overlay"]')).toBeNull();
+    expect(container.querySelector('[data-testid="fault-overlay"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="fault-overlay"]')?.textContent).toContain(
+      'Connection Lost',
+    );
+
+    await act(async () => {
+      (container.querySelector('[data-testid="fault-restart-btn"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
+  });
+
+  it('triggers Restart fault overlay on low battery cutoff (< 10%) during Step 2', async () => {
+    const adapter = new MockHubAdapter('hub-low2', 'Buggy');
+    const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
+
+    await act(async () => {
+      root.render(<App session={session} />);
+    });
+
+    await act(async () => {
+      (container.querySelector('[data-testid="step1-connect-btn"]') as HTMLButtonElement).click();
+      await flushMicrotasks();
+      adapter.emitMessage(encodeBatteryPacket(85));
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="step1-next-btn"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="wizard-step-2"]')).not.toBeNull();
+
+    await act(async () => {
+      adapter.emitMessage(encodeBatteryPacket(5));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="fault-overlay"]')?.textContent).toContain(
+      'Low Battery Cutoff',
+    );
+
+    await act(async () => {
+      (container.querySelector('[data-testid="fault-restart-btn"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="step1-low-battery-warning"]')).not.toBeNull();
+    expect(
+      (container.querySelector('[data-testid="step1-next-btn"]') as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (container.querySelector('[data-testid="step1-battery-nimh"]') as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+});

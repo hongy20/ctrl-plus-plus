@@ -89,24 +89,29 @@ function wrapModulo(value: number, period: number): number {
 }
 
 /**
- * Extracts horizon-referenced sideways roll from W3C DeviceOrientationEvent (beta, gamma).
- * Returns null when angles are non-finite.
+ * Extracts horizon-referenced sideways roll from W3C DeviceOrientationEvent (beta, gamma),
+ * rotated by the active screen orientation angle (0, 90, 180, 270 / -90 deg).
+ * Returns null when any angle is non-finite.
  */
 export function extractRollFromOrientation(
   betaDeg: number,
   gammaDeg: number,
+  screenAngleDeg = 0,
 ): RollSample | null {
-  if (!Number.isFinite(betaDeg) || !Number.isFinite(gammaDeg)) {
+  if (!Number.isFinite(betaDeg) || !Number.isFinite(gammaDeg) || !Number.isFinite(screenAngleDeg)) {
     return null;
   }
   const beta = betaDeg * DEG_TO_RAD;
   const gamma = gammaDeg * DEG_TO_RAD;
+  const theta = (((screenAngleDeg % 360) + 360) % 360) * DEG_TO_RAD;
   const cosB = Math.cos(beta);
-  const ux = -cosB * Math.sin(gamma);
+  const uxDev = -cosB * Math.sin(gamma);
+  const uyDev = Math.sin(beta);
   const uz = cosB * Math.cos(gamma);
+  const uxScreen = uxDev * Math.cos(theta) - uyDev * Math.sin(theta);
 
   return {
-    rollRightDeg: -Math.asin(clamp(ux, -1, 1)) * RAD_TO_DEG || 0,
+    rollRightDeg: -Math.asin(clamp(uxScreen, -1, 1)) * RAD_TO_DEG || 0,
     isInverted: uz < INVERTED_Z_THRESHOLD,
   };
 }

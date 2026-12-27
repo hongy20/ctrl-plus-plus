@@ -121,4 +121,16 @@ describe('BrakePedal (src/components/BrakePedal.tsx)', () => {
     expect(onBrakeStop).toHaveBeenCalledTimes(1);
     expect(onBrakeStep).toHaveBeenCalledTimes(1);
   });
+
+  it('renders compact sizing classes for short landscape cockpit columns', async () => {
+    await act(async () => {
+      root.render(
+        <BrakePedal onBrakeStep={() => undefined} onBrakeStop={() => undefined} compact />,
+      );
+    });
+    const pedal = container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement;
+    expect(pedal.className).toContain('min-h-0');
+    expect(pedal.className).not.toContain('min-h-52');
+    expect(pedal.querySelector('svg')?.getAttribute('class')).toContain('flex-1');
+  });
 });

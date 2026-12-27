@@ -12,6 +12,9 @@ import {
   type HubSendOptions,
   type ImuOrientationTelemetry,
   type MotorTelemetry,
+  type RecoveryManeuverKind,
+  type RecoveryManeuverResult,
+  type StallDirection,
   type SteeringCalibrationResult,
   type UTurnDirection,
   type UTurnResult,
@@ -47,6 +50,7 @@ export interface SessionCapabilities {
   canEmergencyStop: boolean;
   canResume: boolean;
   canRunUTurn: boolean;
+  canRunRecoveryManeuver: boolean;
 }
 
 class LoggingHubAdapter implements HubAdapter {
@@ -179,12 +183,14 @@ export class VehicleSession {
     getHeadingHoldStatus: () => HeadingHoldStatus | null;
     isSteeringReady: () => boolean;
     isBlocked: () => boolean;
+    getBlockedDirection: () => StallDirection | null;
     isLowBatteryCutoff: () => boolean;
     getDriveTelemetry: () => MotorTelemetry | null;
     getSteerTelemetry: () => MotorTelemetry | null;
     getCurrentSpeedMps: () => number;
     getMaxSpeedMps: () => number;
     runUTurn: (direction?: UTurnDirection) => Promise<UTurnResult>;
+    runRecoveryManeuver: (kind: RecoveryManeuverKind) => Promise<RecoveryManeuverResult>;
     isManeuverActive: () => boolean;
   };
 
@@ -290,6 +296,7 @@ export class VehicleSession {
       getHeadingHoldStatus: () => this.driver.getHeadingHoldStatus(),
       isSteeringReady: () => this.driver.isSteeringReady(),
       isBlocked: () => this.driver.isBlocked(),
+      getBlockedDirection: () => this.driver.getBlockedDirection(),
       isLowBatteryCutoff: () => this.driver.isLowBatteryCutoff(),
       getDriveTelemetry: () => this.driver.getDriveTelemetry(),
       getSteerTelemetry: () => this.driver.getSteerTelemetry(),
@@ -297,6 +304,12 @@ export class VehicleSession {
       getMaxSpeedMps: () => this.driver.getMaxSpeedMps(),
       runUTurn: (direction = 'left') =>
         this.runLogged('drive.runUTurn', () => this.driver.runUTurn(direction), direction),
+      runRecoveryManeuver: (kind) =>
+        this.runLogged(
+          'drive.runRecoveryManeuver',
+          () => this.driver.runRecoveryManeuver(kind),
+          kind,
+        ),
       isManeuverActive: () => this.driver.isManeuverActive(),
     };
 
@@ -331,6 +344,12 @@ export class VehicleSession {
     const lowBatteryCutoff = this.driver.isLowBatteryCutoff();
     const batteryPct = this.driver.getBatteryPct();
     const batteryOk = !lowBatteryCutoff && (batteryPct === null || batteryPct >= LOW_BATTERY_CUTOFF_PCT);
+    const canRunManeuver =
+      state === 'READY' &&
+      connected &&
+      batteryOk &&
+      this.driver.isSteeringReady() &&
+      !this.driver.isManeuverActive();
 
     return {
       canConnect: canPerformAction(state, 'connect'),
@@ -355,13 +374,9 @@ export class VehicleSession {
       canBrake: canPerformAction(state, 'brake') && connected && batteryOk,
       canEmergencyStop: canPerformAction(state, 'emergencyStop') && connected,
       canResume: canPerformAction(state, 'resetEmergencyStop') && connected && batteryOk,
-      // Live heading is subscribed on demand: runUTurn waits for a fresh heading before moving.
-      canRunUTurn:
-        state === 'READY' &&
-        connected &&
-        batteryOk &&
-        this.driver.isSteeringReady() &&
-        !this.driver.isManeuverActive(),
+      // Live heading is subscribed on demand: maneuvers wait for a fresh heading before moving.
+      canRunUTurn: canRunManeuver,
+      canRunRecoveryManeuver: canRunManeuver,
     };
   }
 

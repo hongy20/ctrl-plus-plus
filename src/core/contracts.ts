@@ -153,10 +153,33 @@ export const UTURN_EXIT_REASONS = ['target_reached', 'trapped', 'max_legs', 'abo
 
 export type UTurnExitReason = (typeof UTURN_EXIT_REASONS)[number];
 
+export const STALL_DIRECTIONS = ['forward', 'reverse'] as const;
+
+export type StallDirection = (typeof STALL_DIRECTIONS)[number];
+
+export const RECOVERY_MANEUVER_KINDS = [
+  'reverse_left_90',
+  'reverse_right_90',
+  'reverse_uturn_180',
+  'forward_left_90',
+  'forward_right_90',
+] as const;
+
+export type RecoveryManeuverKind = (typeof RECOVERY_MANEUVER_KINDS)[number];
+
 export interface UTurnResult {
   completed: boolean;
   reason: UTurnExitReason;
   direction: UTurnDirection;
+  legsUsed: number;
+  turnedDeg: number;
+  durationMs: number;
+}
+
+export interface RecoveryManeuverResult {
+  completed: boolean;
+  reason: UTurnExitReason;
+  kind: RecoveryManeuverKind;
   legsUsed: number;
   turnedDeg: number;
   durationMs: number;

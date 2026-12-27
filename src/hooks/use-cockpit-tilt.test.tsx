@@ -1,0 +1,149 @@
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { STEER_COALESCE_INTERVAL_MS } from '../core/constants.ts';
+import type { VehicleSession } from '../session/vehicle-session.ts';
+import { useCockpitTilt, type CockpitTiltState } from './use-cockpit-tilt.ts';
+
+function dispatchOrientation(beta: number | null, gamma: number | null): void {
+  const event = new Event('deviceorientation') as DeviceOrientationEvent;
+  Object.defineProperty(event, 'beta', { value: beta });
+  Object.defineProperty(event, 'gamma', { value: gamma });
+  window.dispatchEvent(event);
+}
+
+function Harness({
+  session,
+  enabled,
+  onState,
+}: {
+  session: VehicleSession;
+  enabled: boolean;
+  onState: (state: CockpitTiltState) => void;
+}) {
+  onState(useCockpitTilt({ session, enabled }));
+  return null;
+}
+
+describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+    vi.setSystemTime(10000);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('requests iOS orientation permission once, maps landscape roll, coalesces writes, and zeroes on screen-down', async () => {
+    const reqPerm = vi.fn(async () => 'granted');
+    vi.stubGlobal('DeviceOrientationEvent', { requestPermission: reqPerm });
+    Object.defineProperty(screen, 'orientation', { configurable: true, value: { angle: 90 } });
+
+    const setSteering = vi.fn(async () => undefined);
+    const session = {
+      getCapabilities: () => ({ canSteer: true }),
+      drive: { setSteering, isManeuverActive: () => false },
+    } as unknown as VehicleSession;
+
+    let api!: CockpitTiltState;
+    await act(async () => {
+      root.render(<Harness session={session} enabled={true} onState={(s) => (api = s)} />);
+    });
+
+    api.requestPermissionOnGesture();
+    api.requestPermissionOnGesture();
+    expect(reqPerm).toHaveBeenCalledTimes(1);
+
+    // Null angles ignored
+    await act(async () => {
+      dispatchOrientation(null, 20);
+    });
+    expect(setSteering).not.toHaveBeenCalled();
+
+    // First right tilt in landscape (angle=90 -> +beta steers right) sends immediately
+    await act(async () => {
+      dispatchOrientation(17.5, 0);
+    });
+    expect(api.steerPct).toBe(75);
+    expect(api.isCentered).toBe(false);
+    expect(setSteering).toHaveBeenCalledTimes(1);
+    expect(setSteering).toHaveBeenLastCalledWith(0.75);
+
+    // Rapid follow-up within coalesce window defers until interval expires
+    await act(async () => {
+      dispatchOrientation(30, 0);
+    });
+    expect(setSteering).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STEER_COALESCE_INTERVAL_MS);
+    });
+    expect(setSteering).toHaveBeenCalledTimes(2);
+    expect(setSteering).toHaveBeenLastCalledWith(1);
+
+    // Screen-down immediately forces 0%
+    await act(async () => {
+      dispatchOrientation(120, 0);
+    });
+    expect(api.isInverted).toBe(true);
+    expect(api.steerPct).toBe(0);
+    expect(setSteering).toHaveBeenLastCalledWith(0);
+
+    vi.unstubAllGlobals();
+  });
+
+  it('pauses outbound steering commands while an autonomous maneuver is active or when disabled', async () => {
+    Object.defineProperty(screen, 'orientation', { configurable: true, value: { angle: 270 } });
+    const setSteering = vi.fn(async () => undefined);
+    let maneuverActive = true;
+    const session = {
+      getCapabilities: () => ({ canSteer: true }),
+      drive: { setSteering, isManeuverActive: () => maneuverActive },
+    } as unknown as VehicleSession;
+
+    let api!: CockpitTiltState;
+    await act(async () => {
+      root.render(<Harness session={session} enabled={true} onState={(s) => (api = s)} />);
+    });
+
+    await act(async () => {
+      dispatchOrientation(-25, 0);
+      await vi.advanceTimersByTimeAsync(STEER_COALESCE_INTERVAL_MS * 2);
+    });
+    expect(setSteering).not.toHaveBeenCalled();
+
+    // Maneuver ends -> outbound steering resumes on next tilt update
+    maneuverActive = false;
+    await act(async () => {
+      dispatchOrientation(-30, 0); // angle=270, negative beta -> right full steer
+    });
+    expect(api.steerPct).toBe(100);
+    expect(setSteering).toHaveBeenCalledTimes(1);
+    expect(setSteering).toHaveBeenLastCalledWith(1);
+
+    // Disabling hook detaches listener and resets display state
+    await act(async () => {
+      root.render(<Harness session={session} enabled={false} onState={(s) => (api = s)} />);
+    });
+    expect(api.steerPct).toBe(0);
+    expect(api.isCentered).toBe(true);
+    setSteering.mockClear();
+    await act(async () => {
+      dispatchOrientation(30, 0);
+    });
+    expect(setSteering).not.toHaveBeenCalled();
+  });
+});
