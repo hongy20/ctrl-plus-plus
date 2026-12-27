@@ -18,6 +18,10 @@ import type { UTurnDirection, UTurnExitReason, UTurnResult } from '../core/contr
 
 export interface UTurnContext {
   direction: UTurnDirection;
+  /** Target cumulative signed turn in degrees (defaults to 172° for a 180° U-turn). */
+  targetSignedYawDeg?: number;
+  /** Optional straight reverse clearance distance in meters before starting turn leg 1. */
+  reverseClearanceMeters?: number;
   /** Continuous unwrapped heading (clockwise-positive), or null when unavailable. */
   getHeadingDeg: () => number | null;
   /** Drive encoder degrees signed so that positive means the vehicle rolls forward. */
@@ -35,16 +39,19 @@ export interface UTurnContext {
 
 type LegExit = 'target' | 'stall' | 'distance' | 'timeout' | 'aborted';
 
-const TARGET_SIGNED_YAW_DEG = UTURN_TARGET_YAW_DEG - UTURN_YAW_TOLERANCE_DEG;
+const DEFAULT_TARGET_SIGNED_YAW_DEG = UTURN_TARGET_YAW_DEG - UTURN_YAW_TOLERANCE_DEG;
 
 /**
- * Closed-loop multi-point U-turn: alternates forward full-lock and reverse opposite-lock
- * legs until cumulative signed yaw reaches the target, with wall-stall reversal,
- * trapped-corridor guard, per-leg travel/time caps, and synchronous abort.
+ * Closed-loop multi-point maneuver controller: optionally reverses straight for clearance,
+ * then alternates forward full-lock and reverse opposite-lock legs until cumulative signed yaw
+ * reaches the target, with wall-stall reversal, trapped-corridor guard, per-leg travel/time
+ * caps, and synchronous abort.
  */
 export class UTurnController {
   private readonly ctx: UTurnContext;
   private readonly yawSign: 1 | -1;
+  private readonly targetSignedYawDeg: number;
+  private readonly reverseClearanceMeters: number;
   private active = false;
   private startHeadingDeg = 0;
   private lastSignedYawDeg = 0;
@@ -56,6 +63,8 @@ export class UTurnController {
   constructor(ctx: UTurnContext) {
     this.ctx = ctx;
     this.yawSign = ctx.direction === 'left' ? -1 : 1;
+    this.targetSignedYawDeg = ctx.targetSignedYawDeg ?? DEFAULT_TARGET_SIGNED_YAW_DEG;
+    this.reverseClearanceMeters = Math.max(0, ctx.reverseClearanceMeters ?? 0);
   }
 
   isActive(): boolean {
@@ -126,6 +135,48 @@ export class UTurnController {
   private async execute(): Promise<void> {
     let trappedCount = 0;
 
+    if (this.reverseClearanceMeters > 0) {
+      await this.ctx.sendSteer(0);
+      if (!this.active) return;
+      if (!(await this.sleep(UTURN_STEER_SETTLE_MS))) return;
+
+      if (this.signedYawDeg() >= this.targetSignedYawDeg) {
+        await this.finish('target_reached', true);
+        return;
+      }
+
+      const clearanceStartYaw = this.signedYawDeg();
+      const clearanceStartTravel = this.ctx.getDriveTravelDeg();
+      await this.ctx.sendDriveSpeed(-UTURN_SPEED_MPS);
+      if (!this.active) return;
+
+      const { exit: cExit, travelDeg: cTravelDeg } = await this.monitorLeg(
+        -1,
+        clearanceStartTravel,
+        this.reverseClearanceMeters,
+      );
+      if (cExit === 'aborted' || !this.active) return;
+
+      await this.ctx.sendBrakeHold();
+      if (!this.active) return;
+
+      if (cExit === 'target') {
+        await this.finish('target_reached', false);
+        return;
+      }
+
+      const cYawGain = Math.abs(this.signedYawDeg() - clearanceStartYaw);
+      const cMeters = this.ctx.driveDegToMeters(Math.abs(cTravelDeg));
+      // A rear obstacle during initial clearance counts as stall 1, never aborting before turn leg 1.
+      if (
+        cExit === 'stall' &&
+        cYawGain < UTURN_TRAPPED_MIN_YAW_DEG &&
+        cMeters < UTURN_TRAPPED_MIN_METERS
+      ) {
+        trappedCount = 1;
+      }
+    }
+
     for (let leg = 1; leg <= UTURN_MAX_LEGS; leg += 1) {
       const forward = leg % 2 === 1;
       const driveSign = forward ? 1 : -1;
@@ -135,7 +186,7 @@ export class UTurnController {
       if (!this.active) return;
       if (!(await this.sleep(UTURN_STEER_SETTLE_MS))) return;
 
-      if (this.signedYawDeg() >= TARGET_SIGNED_YAW_DEG) {
+      if (this.signedYawDeg() >= this.targetSignedYawDeg) {
         await this.finish('target_reached', true);
         return;
       }
@@ -157,7 +208,7 @@ export class UTurnController {
       }
 
       const legYawGain = this.signedYawDeg() - legStartYaw;
-      const legMeters = this.ctx.driveDegToMeters(travelDeg);
+      const legMeters = this.ctx.driveDegToMeters(Math.abs(travelDeg));
       if (
         exit === 'stall' &&
         legYawGain < UTURN_TRAPPED_MIN_YAW_DEG &&
@@ -173,7 +224,7 @@ export class UTurnController {
       }
     }
 
-    if (this.signedYawDeg() >= TARGET_SIGNED_YAW_DEG) {
+    if (this.signedYawDeg() >= this.targetSignedYawDeg) {
       await this.finish('target_reached', false);
       return;
     }
@@ -208,6 +259,7 @@ export class UTurnController {
   private monitorLeg(
     driveSign: 1 | -1,
     initialTravel: number | null,
+    maxLegMeters = UTURN_MAX_LEG_METERS,
   ): Promise<{ exit: LegExit; travelDeg: number }> {
     return new Promise((resolve) => {
       const driveStartAt = Date.now();
@@ -242,7 +294,7 @@ export class UTurnController {
           return;
         }
         const now = Date.now();
-        if (this.signedYawDeg() >= TARGET_SIGNED_YAW_DEG) {
+        if (this.signedYawDeg() >= this.targetSignedYawDeg) {
           end('target');
           return;
         }
@@ -259,7 +311,8 @@ export class UTurnController {
             anchorTravel = travel;
             lastProgressAt = now;
           }
-          if (this.ctx.driveDegToMeters(travel - legStartTravel) >= UTURN_MAX_LEG_METERS) {
+          const legSignedDeg = Math.max(0, (travel - legStartTravel) * driveSign);
+          if (this.ctx.driveDegToMeters(legSignedDeg) >= maxLegMeters) {
             end('distance');
             return;
           }

@@ -146,6 +146,20 @@ export class BrakeController {
             stepping = false;
           })
           .catch(() => {
+            if (targetMag === 0 && token === this.activeToken) {
+              void ctx
+                .sendBrakeHold()
+                .then(() => {
+                  if (token === this.activeToken) {
+                    ctx.onStopped();
+                  }
+                  finish(false);
+                })
+                .catch(() => {
+                  finish(false);
+                });
+              return;
+            }
             finish(false);
           });
       }, tickMs);

@@ -25,6 +25,7 @@ import {
   LOW_BATTERY_CUTOFF_PCT,
   LWP_USE_PROFILE_BOTH,
   SPEED_ZERO_DEADBAND_MPS,
+  RECOVERY_REVERSE_CLEARANCE_METERS,
   STEER_CORRECTION_MIN_INTERVAL_MS,
   STEER_END_STATE,
   STEER_MAX_POWER,
@@ -32,12 +33,17 @@ import {
   STEER_SPEED,
   STEER_STALL_MOTION_MIN_DEG,
   STEER_TARGET_TOLERANCE_DEG,
+  TURN_90_TARGET_YAW_DEG,
+  TURN_90_YAW_TOLERANCE_DEG,
   UTURN_IMU_WAIT_MS,
+  UTURN_TARGET_YAW_DEG,
+  UTURN_YAW_TOLERANCE_DEG,
   WATCHDOG_POLL_HZ,
   WATCHDOG_TIMEOUT_MS,
 } from '../core/constants.ts';
 import { DebugLogger } from '../core/debug-logger.ts';
 import {
+  RECOVERY_MANEUVER_KINDS,
   type BrakeMode,
   type BrakeResult,
   type DriverState,
@@ -48,6 +54,9 @@ import {
   type ImuAccelTelemetry,
   type ImuOrientationTelemetry,
   type MotorTelemetry,
+  type RecoveryManeuverKind,
+  type RecoveryManeuverResult,
+  type StallDirection,
   type SteeringCalibrationLimits,
   type SteeringCalibrationResult,
   type UTurnDirection,
@@ -130,6 +139,8 @@ export class VehicleDriver {
   private lastSteerProgressAt = 0;
   private steerCommandEpoch = 0;
   private steerReleaseEpoch = 0;
+  private manualSteerInFlightCount = 0;
+  private steerCorrectionInFlight = false;
   private headingHoldEnabled = true;
   private headingHoldMode: 'none' | 'driving' | 'distance-cal' = 'none';
   private headingHoldLastSentPos: number | null = null;
@@ -157,6 +168,7 @@ export class VehicleDriver {
   /** EMA-smoothed pack voltage sampled only while no motor is running; null until the first idle sample. */
   private restVoltageMv: number | null = null;
   private blocked = false;
+  private blockedDirection: StallDirection | null = null;
   private emergencyStopPending = false;
   private disconnecting = false;
   private commandEpoch = 0;
@@ -237,7 +249,83 @@ export class VehicleDriver {
     if (direction !== 'left' && direction !== 'right') {
       throw new Error(`Invalid U-turn direction: ${String(direction)}.`);
     }
-    this.assertCanStartUTurn();
+    return this.executeClosedLoopManeuver({
+      opName: 'runUTurn',
+      logTag: 'UTurn',
+      logDetail: `dir=${direction}`,
+      direction,
+      targetSignedYawDeg: UTURN_TARGET_YAW_DEG - UTURN_YAW_TOLERANCE_DEG,
+      reverseClearanceMeters: 0,
+    });
+  }
+
+  /**
+   * Closed-loop stall recovery maneuver from Ready. Forward-stall escapes reverse straight
+   * up to RECOVERY_REVERSE_CLEARANCE_METERS before turning; reverse-stall pull-outs start forward.
+   */
+  async runRecoveryManeuver(kind: RecoveryManeuverKind): Promise<RecoveryManeuverResult> {
+    if (!(RECOVERY_MANEUVER_KINDS as readonly string[]).includes(kind)) {
+      throw new Error(`Invalid recovery maneuver kind: ${String(kind)}.`);
+    }
+    const config = {
+      reverse_left_90: {
+        direction: 'left',
+        targetSignedYawDeg: TURN_90_TARGET_YAW_DEG - TURN_90_YAW_TOLERANCE_DEG,
+        reverseClearanceMeters: RECOVERY_REVERSE_CLEARANCE_METERS,
+      },
+      reverse_right_90: {
+        direction: 'right',
+        targetSignedYawDeg: TURN_90_TARGET_YAW_DEG - TURN_90_YAW_TOLERANCE_DEG,
+        reverseClearanceMeters: RECOVERY_REVERSE_CLEARANCE_METERS,
+      },
+      reverse_uturn_180: {
+        direction: 'left',
+        targetSignedYawDeg: UTURN_TARGET_YAW_DEG - UTURN_YAW_TOLERANCE_DEG,
+        reverseClearanceMeters: RECOVERY_REVERSE_CLEARANCE_METERS,
+      },
+      forward_left_90: {
+        direction: 'left',
+        targetSignedYawDeg: TURN_90_TARGET_YAW_DEG - TURN_90_YAW_TOLERANCE_DEG,
+        reverseClearanceMeters: 0,
+      },
+      forward_right_90: {
+        direction: 'right',
+        targetSignedYawDeg: TURN_90_TARGET_YAW_DEG - TURN_90_YAW_TOLERANCE_DEG,
+        reverseClearanceMeters: 0,
+      },
+    } as const satisfies Record<
+      RecoveryManeuverKind,
+      { direction: UTurnDirection; targetSignedYawDeg: number; reverseClearanceMeters: number }
+    >;
+
+    const spec = config[kind];
+    const result = await this.executeClosedLoopManeuver({
+      opName: 'runRecoveryManeuver',
+      logTag: 'RecoveryManeuver',
+      logDetail: `kind=${kind}`,
+      direction: spec.direction,
+      targetSignedYawDeg: spec.targetSignedYawDeg,
+      reverseClearanceMeters: spec.reverseClearanceMeters,
+    });
+    return {
+      completed: result.completed,
+      reason: result.reason,
+      kind,
+      legsUsed: result.legsUsed,
+      turnedDeg: result.turnedDeg,
+      durationMs: result.durationMs,
+    };
+  }
+
+  private async executeClosedLoopManeuver(params: {
+    opName: 'runUTurn' | 'runRecoveryManeuver';
+    logTag: string;
+    logDetail: string;
+    direction: UTurnDirection;
+    targetSignedYawDeg: number;
+    reverseClearanceMeters: number;
+  }): Promise<UTurnResult> {
+    this.assertCanStartUTurn(params.opName);
 
     const startToken = ++this.uTurnStartToken;
     this.uTurnStarting = true;
@@ -258,13 +346,13 @@ export class VehicleDriver {
         this.disableImuNotifications();
       }
       this.notify();
-      throw new Error('U-turn start was preempted.');
+      throw new Error(`${params.opName} start was preempted.`);
     }
     try {
       if (!hasHeading || this.telemetry.getHeadingDeg() === null) {
-        throw new Error('Cannot start U-turn without live heading.');
+        throw new Error(`Cannot start ${params.opName} without live heading.`);
       }
-      this.assertCanStartUTurn();
+      this.assertCanStartUTurn(params.opName);
     } catch (error) {
       if (this.state === 'READY' && !this.disconnecting) {
         this.disableImuNotifications();
@@ -285,6 +373,7 @@ export class VehicleDriver {
     this.headingHoldDivergedLatch = false;
     this.disengageHeadingHold('user_steer', false);
     this.blocked = false;
+    this.blockedDirection = null;
     this.driveStall.reset();
     const epoch = ++this.commandEpoch;
 
@@ -297,7 +386,9 @@ export class VehicleDriver {
       this.adapter.isConnected();
 
     const controller: UTurnController = new UTurnController({
-      direction,
+      direction: params.direction,
+      targetSignedYawDeg: params.targetSignedYawDeg,
+      reverseClearanceMeters: params.reverseClearanceMeters,
       getHeadingDeg: () => this.telemetry.getHeadingDeg(),
       getDriveTravelDeg: () => {
         const tel = this.telemetry.getPortTelemetry(drivePort);
@@ -347,7 +438,7 @@ export class VehicleDriver {
     this.disableAccelNotifications();
     this.transitionState('DRIVING');
     this.startWatchdog(drivePort);
-    this.logger?.record({ dir: 'state', tag: 'UTurn', detail: `start dir=${direction}` });
+    this.logger?.record({ dir: 'state', tag: params.logTag, detail: `start ${params.logDetail}` });
     this.notify();
 
     const result = await controller.run();
@@ -368,7 +459,7 @@ export class VehicleDriver {
     }
     this.logger?.record({
       dir: 'state',
-      tag: 'UTurn',
+      tag: params.logTag,
       detail: `end reason=${result.reason} legs=${result.legsUsed} turned=${result.turnedDeg.toFixed(1)}° ms=${result.durationMs}`,
     });
     this.notify();
@@ -381,6 +472,10 @@ export class VehicleDriver {
 
   isBlocked(): boolean {
     return this.blocked;
+  }
+
+  getBlockedDirection(): StallDirection | null {
+    return this.blockedDirection;
   }
 
   getDistanceCalibrationTheoreticalMeters(): number {
@@ -558,12 +653,15 @@ export class VehicleDriver {
     this.transitionState('CONNECTING');
     this.activeCalibrationRunId += 1;
     this.steerCommandEpoch += 1;
+    this.manualSteerInFlightCount = 0;
+    this.steerCorrectionInFlight = false;
     this.cancelSteerSettleRelease();
     this.headingHoldDivergedLatch = false;
     this.disengageHeadingHold('disconnect', false);
     this.unexpectedDisconnect = false;
     this.lowBatteryCutoff = false;
     this.blocked = false;
+    this.blockedDirection = null;
     this.sessionSteering = null;
     this.lastSteeringCalResult = null;
     this.userSteerNorm = null;
@@ -667,6 +765,7 @@ export class VehicleDriver {
       this.distanceCalTrimFallbackWarning = null;
       this.lowBatteryCutoff = false;
       this.blocked = false;
+      this.blockedDirection = null;
       await this.adapter.disconnect().catch(() => undefined);
       this.transitionState('DISCONNECTED');
       this.notify();
@@ -683,6 +782,8 @@ export class VehicleDriver {
     this.disconnecting = true;
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
+    this.manualSteerInFlightCount = 0;
+    this.steerCorrectionInFlight = false;
     this.cancelSteerSettleRelease();
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
@@ -697,6 +798,7 @@ export class VehicleDriver {
     this.stopWatchdog();
     this.commandedSpeedMps = 0;
     this.blocked = false;
+      this.blockedDirection = null;
     this.driveStall.reset();
     this.rejectBatteryWaiter(new Error('Disconnected during handshake.'));
     this.notify();
@@ -740,6 +842,7 @@ export class VehicleDriver {
       this.distanceCalTrimFallbackWarning = null;
       this.lowBatteryCutoff = false;
       this.blocked = false;
+      this.blockedDirection = null;
       this.emergencyStopPending = false;
       this.unexpectedDisconnect = false;
       this.disconnecting = false;
@@ -757,6 +860,7 @@ export class VehicleDriver {
     this.abortUTurn();
     const wasBlocked = this.blocked;
     this.blocked = false;
+      this.blockedDirection = null;
     this.brakeController.cancel();
     const epoch = ++this.commandEpoch;
     const prevDir = this.commandedSpeedMps === 0 ? 0 : Math.sign(this.commandedSpeedMps);
@@ -865,16 +969,21 @@ export class VehicleDriver {
     }
 
     this.rememberSteerTarget(targetPos);
-    await this.sendOrdinary(
-      encodeGoToAbsolutePosition(
-        this.vehicleProfile.steerPort,
-        targetPos,
-        STEER_SPEED,
-        STEER_MAX_POWER,
-        STEER_END_STATE,
-        0,
-      ),
-    );
+    this.manualSteerInFlightCount += 1;
+    try {
+      await this.sendOrdinary(
+        encodeGoToAbsolutePosition(
+          this.vehicleProfile.steerPort,
+          targetPos,
+          STEER_SPEED,
+          STEER_MAX_POWER,
+          STEER_END_STATE,
+          0,
+        ),
+      );
+    } finally {
+      this.manualSteerInFlightCount = Math.max(0, this.manualSteerInFlightCount - 1);
+    }
     if (this.steerCommandEpoch === epoch && isStraight && this.headingHold.isEngaged()) {
       this.headingHoldLastSentPos = targetPos;
     }
@@ -888,6 +997,7 @@ export class VehicleDriver {
     if (mode === 'full' || mode === 'step') {
       this.abortUTurn();
     }
+    const brakeEpoch = ++this.commandEpoch;
     let lastSentSpeedPct: number | null = null;
 
     return this.brakeController.brake(mode, {
@@ -897,11 +1007,14 @@ export class VehicleDriver {
       onAccepted: () => {
         if (this.blocked) {
           this.blocked = false;
+          this.blockedDirection = null;
           this.notify();
         }
       },
       sendDriveSpeed: async (mps) => {
-        const epoch = this.commandEpoch;
+        if (this.commandEpoch !== brakeEpoch) {
+          return;
+        }
         const speedPct = this.mapMpsToSpeedPct(mps);
         const effectiveCommanded = speedPct === 0 ? 0 : mps;
         this.commandedSpeedMps = effectiveCommanded;
@@ -912,12 +1025,12 @@ export class VehicleDriver {
           );
           lastSentSpeedPct = speedPct;
         }
-        if (this.commandEpoch === epoch && this.state === 'READY' && speedPct !== 0) {
+        if (this.commandEpoch === brakeEpoch && this.state === 'READY' && speedPct !== 0) {
           this.transitionState('DRIVING');
           this.enableImuNotifications();
           this.enableAccelNotifications();
           this.notify();
-        } else if (this.commandEpoch === epoch && this.state === 'DRIVING' && speedPct !== 0) {
+        } else if (this.commandEpoch === brakeEpoch && this.state === 'DRIVING' && speedPct !== 0) {
           this.enableAccelNotifications();
         }
       },
@@ -1398,6 +1511,8 @@ export class VehicleDriver {
     this.abortUTurn();
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
+    this.manualSteerInFlightCount = 0;
+    this.steerCorrectionInFlight = false;
     this.cancelSteerSettleRelease();
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
@@ -1412,6 +1527,7 @@ export class VehicleDriver {
     this.stopWatchdog();
     this.commandedSpeedMps = 0;
     this.blocked = false;
+      this.blockedDirection = null;
 
     if (this.state === 'DISCONNECTED' || !this.adapter.isConnected()) {
       this.transitionState('DISCONNECTED');
@@ -1463,27 +1579,27 @@ export class VehicleDriver {
     this.notify();
   }
 
-  private assertCanStartUTurn(): void {
+  private assertCanStartUTurn(opName: 'runUTurn' | 'runRecoveryManeuver' = 'runUTurn'): void {
     if (this.disconnecting) {
-      throw new Error('Cannot call runUTurn while disconnecting.');
+      throw new Error(`Cannot call ${opName} while disconnecting.`);
     }
     if (this.lowBatteryCutoff) {
-      throw new Error('Cannot call runUTurn during low-battery cutoff.');
+      throw new Error(`Cannot call ${opName} during low-battery cutoff.`);
     }
     if (this.state !== 'READY') {
-      throw new Error(`Cannot call runUTurn while driver is in ${this.state} state.`);
+      throw new Error(`Cannot call ${opName} while driver is in ${this.state} state.`);
     }
     if (!this.adapter.isConnected() || !this.hubProfile) {
-      throw new Error('Cannot call runUTurn: hub is not connected.');
+      throw new Error(`Cannot call ${opName}: hub is not connected.`);
     }
     const batteryPct = this.getBatteryPct();
     if (batteryPct !== null && batteryPct < LOW_BATTERY_CUTOFF_PCT) {
-      throw new Error(`Cannot call runUTurn while battery is below ${LOW_BATTERY_CUTOFF_PCT}%.`);
+      throw new Error(`Cannot call ${opName} while battery is below ${LOW_BATTERY_CUTOFF_PCT}%.`);
     }
     if (!this.sessionSteering) {
       throw new Error('Steering is not calibrated and ready for this session.');
     }
-    if (this.activeUTurn !== null) {
+    if (this.activeUTurn !== null || this.uTurnStarting) {
       throw new Error('A maneuver is already active.');
     }
   }
@@ -1598,7 +1714,9 @@ export class VehicleDriver {
       this.disconnecting ||
       this.lowBatteryCutoff ||
       this.headingHold.isEngaged() ||
-      this.headingHoldWriteInFlight
+      this.headingHoldWriteInFlight ||
+      this.manualSteerInFlightCount > 0 ||
+      this.steerCorrectionInFlight
     ) {
       return;
     }
@@ -1635,6 +1753,7 @@ export class VehicleDriver {
     this.lastSteerCorrectionAt = now;
     this.lastSteerProgressAt = now;
     this.lastSteerObservedDeg = tel.angleDeg;
+    this.steerCorrectionInFlight = true;
     void this.sendOrdinary(
       encodeGoToAbsolutePosition(
         this.vehicleProfile.steerPort,
@@ -1644,7 +1763,11 @@ export class VehicleDriver {
         STEER_END_STATE,
         0,
       ),
-    ).catch(() => undefined);
+    )
+      .catch(() => undefined)
+      .finally(() => {
+        this.steerCorrectionInFlight = false;
+      });
     this.logger?.record({
       dir: 'state',
       tag: 'steer:correct',
@@ -2594,11 +2717,12 @@ export class VehicleDriver {
     this.disableAccelNotifications();
     this.commandedSpeedMps = 0;
     this.blocked = true;
+    this.blockedDirection = prevCommanded > 0 ? 'forward' : prevCommanded < 0 ? 'reverse' : null;
     this.stopWatchdog();
     this.logger?.record({
       dir: 'state',
       tag: 'drive:stall',
-      detail: `Blocked: drive stalled (reason=${reason}, cmd=${prevCommanded.toFixed(2)} m/s, measured=${measuredSpeedMps.toFixed(3)} m/s)`,
+      detail: `Blocked: drive stalled (reason=${reason}, dir=${this.blockedDirection ?? 'unknown'}, cmd=${prevCommanded.toFixed(2)} m/s, measured=${measuredSpeedMps.toFixed(3)} m/s)`,
     });
     this.transitionState('READY');
     if (this.adapter.isConnected() && !this.disconnecting) {
@@ -2616,6 +2740,8 @@ export class VehicleDriver {
     this.abortUTurn();
     this.commandEpoch += 1;
     this.steerCommandEpoch += 1;
+    this.manualSteerInFlightCount = 0;
+    this.steerCorrectionInFlight = false;
     this.cancelSteerSettleRelease();
     this.activeCalibrationRunId += 1;
     this.headingHoldDivergedLatch = false;
@@ -2646,6 +2772,7 @@ export class VehicleDriver {
     this.clearAccelKeepaliveTimer();
     this.lowBatteryCutoff = false;
     this.blocked = false;
+      this.blockedDirection = null;
     this.emergencyStopPending = false;
     this.commandedSpeedMps = 0;
     this.unexpectedDisconnect = wasActive;

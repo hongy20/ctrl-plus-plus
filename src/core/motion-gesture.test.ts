@@ -41,6 +41,7 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
     it('returns null for non-finite inputs', () => {
       expect(extractRollFromOrientation(Number.NaN, 0)).toBeNull();
       expect(extractRollFromOrientation(0, Number.POSITIVE_INFINITY)).toBeNull();
+      expect(extractRollFromOrientation(0, 0, Number.NaN)).toBeNull();
     });
 
     it('extracts level 0° roll when flat or tilted forward without sideways roll', () => {
@@ -53,10 +54,27 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
       expect(extractRollFromOrientation(0, -20)?.rollRightDeg).toBeCloseTo(-20, 4);
     });
 
-    it('flags screen-down inversion past vertical threshold', () => {
+    it('rotates sideways roll across portrait 180° and both landscape orientations (90°, 270°/-90°)', () => {
+      expect(extractRollFromOrientation(0, 20, 180)?.rollRightDeg).toBeCloseTo(-20, 4);
+      expect(extractRollFromOrientation(0, -20, 180)?.rollRightDeg).toBeCloseTo(20, 4);
+
+      expect(extractRollFromOrientation(20, 0, 90)?.rollRightDeg).toBeCloseTo(20, 4);
+      expect(extractRollFromOrientation(-20, 0, 90)?.rollRightDeg).toBeCloseTo(-20, 4);
+      expect(extractRollFromOrientation(20, -35, 90)?.rollRightDeg).toBeCloseTo(20, 4);
+
+      expect(extractRollFromOrientation(-20, 0, 270)?.rollRightDeg).toBeCloseTo(20, 4);
+      expect(extractRollFromOrientation(20, 0, 270)?.rollRightDeg).toBeCloseTo(-20, 4);
+      expect(extractRollFromOrientation(-20, 0, -90)?.rollRightDeg).toBeCloseTo(20, 4);
+      expect(extractRollFromOrientation(20, 0, -90)?.rollRightDeg).toBeCloseTo(-20, 4);
+    });
+
+    it('flags screen-down inversion past vertical threshold regardless of screen orientation', () => {
       expect(extractRollFromOrientation(110, 0)?.isInverted).toBe(true);
       expect(extractRollFromOrientation(0, 120)?.isInverted).toBe(true);
       expect(extractRollFromOrientation(30, 0)?.isInverted).toBe(false);
+      expect(extractRollFromOrientation(110, 0, 90)?.isInverted).toBe(true);
+      expect(extractRollFromOrientation(20, 0, 90)?.isInverted).toBe(false);
+      expect(extractRollFromOrientation(0, 120, 270)?.isInverted).toBe(true);
     });
   });
 

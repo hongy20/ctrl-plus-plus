@@ -12,20 +12,12 @@ import {
 import { installMobileLifecycleGuards } from '../lifecycle/mobile-guards.ts';
 import type { VehicleSession } from '../session/vehicle-session.ts';
 import { BatteryCurvePreview } from './BatteryCurvePreview.tsx';
-import { MotionLab } from './MotionLab.tsx';
 import { ToastStack, type ToastItem } from './ToastStack.tsx';
 
 export interface BenchAppProps {
   session: VehicleSession;
+  manageLifecycleGuards?: boolean;
 }
-
-const WORKSPACE_VIEWS = ['bench', 'motion'] as const;
-type WorkspaceView = (typeof WORKSPACE_VIEWS)[number];
-
-const WORKSPACE_VIEW_LABELS = {
-  bench: 'Hardware Bench',
-  motion: 'Motion Lab',
-} as const satisfies Record<WorkspaceView, string>;
 
 const LED_COLOR_META = {
   pink: { label: 'Pink', swatchClass: 'bg-pink-400' },
@@ -73,7 +65,7 @@ function formatUTurnResult(result: UTurnResult): string {
 }
 
 /** Minimal functional hardware bench test UI wired exclusively to VehicleSession. */
-export function BenchApp({ session }: BenchAppProps) {
+export function BenchApp({ session, manageLifecycleGuards = true }: BenchAppProps) {
   const [, setTick] = useState(0);
   const [measuredMeters, setMeasuredMeters] = useState<number>(DISTANCE_CAL_TARGET_METERS);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -81,19 +73,20 @@ export function BenchApp({ session }: BenchAppProps) {
   const [previewBatteryType, setPreviewBatteryType] = useState<BatteryType>('alkaline');
   const [uTurnRunning, setUTurnRunning] = useState<UTurnDirection | null>(null);
   const [uTurnResult, setUTurnResult] = useState<UTurnResult | null>(null);
-  const [activeView, setActiveView] = useState<WorkspaceView>('bench');
 
   useEffect(() => {
     const bump = () => setTick((n) => n + 1);
     const unsubSession = session.subscribe(bump);
     const unsubLog = session.debugLog.subscribe(bump);
-    const uninstallLifecycleGuards = installMobileLifecycleGuards(session);
+    const uninstallLifecycleGuards = manageLifecycleGuards
+      ? installMobileLifecycleGuards(session)
+      : undefined;
     return () => {
-      uninstallLifecycleGuards();
+      uninstallLifecycleGuards?.();
       unsubSession();
       unsubLog();
     };
-  }, [session]);
+  }, [session, manageLifecycleGuards]);
 
   useEffect(() => {
     if (!statusMessage) return undefined;
@@ -259,33 +252,8 @@ export function BenchApp({ session }: BenchAppProps) {
           </div>
           <div>kCal: {profile ? profile.calibration.kCal.toFixed(3) : '--'}</div>
         </div>
-        <nav aria-label="Workspace switcher" className="mt-3 flex gap-2">
-          {WORKSPACE_VIEWS.map((view) => {
-            const isActive = activeView === view;
-            return (
-              <button
-                key={view}
-                type="button"
-                data-testid={`workspace-tab-${view}`}
-                aria-pressed={isActive}
-                onClick={() => setActiveView(view)}
-                className={`rounded border px-3 py-1.5 text-xs font-semibold ${
-                  isActive
-                    ? 'border-sky-400 bg-sky-700 text-white'
-                    : 'border-slate-600 bg-slate-700/70 text-slate-200'
-                }`}
-              >
-                {WORKSPACE_VIEW_LABELS[view]}
-              </button>
-            );
-          })}
-        </nav>
       </header>
 
-      {activeView === 'motion' ? (
-        <MotionLab />
-      ) : (
-        <>
       <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
         <h2 className="text-sm font-semibold">1. Hub</h2>
         <div className="flex flex-wrap gap-2">
@@ -582,8 +550,6 @@ export function BenchApp({ session }: BenchAppProps) {
           />
         )}
       </section>
-        </>
-      )}
     </div>
   );
 }

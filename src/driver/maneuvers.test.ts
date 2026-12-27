@@ -16,13 +16,18 @@ type Op = { kind: 'steer'; norm: number } | { kind: 'drive'; mps: number } | { k
 /** 1000 encoder degrees per meter keeps leg travel math readable in tests. */
 const DEG_PER_METER = 1000;
 
-function createHarness(direction: UTurnDirection) {
+function createHarness(
+  direction: UTurnDirection,
+  options: { targetSignedYawDeg?: number; reverseClearanceMeters?: number } = {},
+) {
   const ops: Op[] = [];
   const sim = { heading: 0 as number | null, travel: 0 as number | null };
   const driveListeners = new Set<() => void>();
   const imuListeners = new Set<() => void>();
   const controller = new UTurnController({
     direction,
+    targetSignedYawDeg: options.targetSignedYawDeg,
+    reverseClearanceMeters: options.reverseClearanceMeters,
     getHeadingDeg: () => sim.heading,
     getDriveTravelDeg: () => sim.travel,
     driveDegToMeters: (deg) => Math.abs(deg) / DEG_PER_METER,
@@ -307,5 +312,108 @@ describe('UTurnController (src/driver/maneuvers.ts)', () => {
     h.sim.heading = null;
     await expect(h.controller.run()).rejects.toThrow(/heading/i);
     expect(h.ops).toEqual([]);
+  });
+
+  it('executes straight 0.25 m reverse clearance then completes a left 90° escape', async () => {
+    const h = createHarness('left', {
+      targetSignedYawDeg: 84,
+      reverseClearanceMeters: 0.25,
+    });
+    const p = h.controller.run();
+    await flushMicrotasks();
+    expect(h.ops).toEqual([{ kind: 'steer', norm: 0 }]);
+
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+    expect(h.ops).toEqual([
+      { kind: 'steer', norm: 0 },
+      { kind: 'drive', mps: -UTURN_SPEED_MPS },
+    ]);
+
+    // Reverse 0.25 m (250 encoder degrees) straight (10 ticks * 25 deg)
+    await drive(h, 250, (sim) => {
+      sim.travel = (sim.travel ?? 0) - 25;
+    });
+    expect(h.ops.slice(2, 4)).toEqual([{ kind: 'brake' }, { kind: 'steer', norm: -1 }]);
+
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+    expect(h.ops[4]).toEqual({ kind: 'drive', mps: UTURN_SPEED_MPS });
+
+    // Forward full-left turn reaching -84°
+    await drive(h, 1500, (sim) => {
+      sim.heading = Math.max(-86, (sim.heading ?? 0) - 3);
+      sim.travel = (sim.travel ?? 0) + 4;
+    });
+
+    const result = await p;
+    expect(result).toMatchObject({ completed: true, reason: 'target_reached', direction: 'left', legsUsed: 1 });
+    expect(result.turnedDeg).toBeGreaterThanOrEqual(84);
+    expect(h.ops.slice(-2)).toEqual([{ kind: 'brake' }, { kind: 'steer', norm: 0 }]);
+  });
+
+  it('switches immediately to forward turn leg 1 when reverse clearance hits a rear wall', async () => {
+    const h = createHarness('right', {
+      targetSignedYawDeg: 84,
+      reverseClearanceMeters: 0.25,
+    });
+    const p = h.controller.run();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+
+    // Immediate rear wall stall (0° yaw, 0 m travel) -> trappedCount = 1, must NOT abort yet
+    await drive(h, UTURN_STALL_GRACE_MS + UTURN_STALL_WINDOW_MS + 50, () => undefined);
+    expect(h.controller.isActive()).toBe(true);
+    expect(h.ops.slice(2, 4)).toEqual([{ kind: 'brake' }, { kind: 'steer', norm: 1 }]);
+
+    // Forward full-right turn reaches 84° and completes
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+    await drive(h, 1500, (sim) => {
+      sim.heading = Math.min(86, (sim.heading ?? 0) + 3);
+      sim.travel = (sim.travel ?? 0) + 4;
+    });
+
+    const result = await p;
+    expect(result).toMatchObject({ completed: true, reason: 'target_reached', direction: 'right', legsUsed: 1 });
+  });
+
+  it('aborts trapped when both reverse clearance and turn leg 1 stall with low progress', async () => {
+    const h = createHarness('left', {
+      targetSignedYawDeg: 84,
+      reverseClearanceMeters: 0.25,
+    });
+    const p = h.controller.run();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+    await drive(h, UTURN_STALL_GRACE_MS + UTURN_STALL_WINDOW_MS + 50, () => undefined);
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+    await drive(h, UTURN_STALL_GRACE_MS + UTURN_STALL_WINDOW_MS + 50, () => undefined);
+
+    const result = await p;
+    expect(result).toMatchObject({ completed: false, reason: 'trapped', legsUsed: 1 });
+    expect(h.ops.slice(-2)).toEqual([{ kind: 'brake' }, { kind: 'steer', norm: 0 }]);
+  });
+
+  it('completes a forward 90° pull-out in 2 legs after a wall stall', async () => {
+    const h = createHarness('right', {
+      targetSignedYawDeg: 84,
+      reverseClearanceMeters: 0,
+    });
+    const p = h.controller.run();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+
+    await drive(h, 600, (sim) => {
+      sim.heading = Math.min(45, (sim.heading ?? 0) + 3);
+      sim.travel = (sim.travel ?? 0) + 4;
+    });
+    await drive(h, UTURN_STALL_WINDOW_MS + 100, () => undefined);
+    expect(h.ops.slice(2, 4)).toEqual([{ kind: 'brake' }, { kind: 'steer', norm: -1 }]);
+
+    await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS);
+    await drive(h, 1500, (sim) => {
+      sim.heading = Math.min(86, (sim.heading ?? 0) + 3);
+      sim.travel = (sim.travel ?? 0) - 4;
+    });
+    const result = await p;
+    expect(result).toMatchObject({ completed: true, reason: 'target_reached', direction: 'right', legsUsed: 2 });
   });
 });

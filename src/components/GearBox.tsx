@@ -6,6 +6,7 @@ export interface GearBoxProps {
   onSelectGear: (gear: DriveGear) => void;
   onSelectNeutral?: () => void;
   disabled?: boolean;
+  compact?: boolean;
 }
 
 type ShifterSlot = DriveGear | 'N';
@@ -36,6 +37,7 @@ export function GearBox({
   onSelectGear,
   onSelectNeutral,
   disabled = false,
+  compact = false,
 }: GearBoxProps) {
   const [tbarDragY, setTbarDragY] = useState<number | null>(null);
   const tbarPointerIdRef = useRef<number | null>(null);
@@ -94,13 +96,15 @@ export function GearBox({
       data-testid="gear-box"
       role="group"
       aria-label="Gear Shifter (T-Bar)"
-      className="flex h-full min-h-52 flex-col justify-between rounded-xl border border-slate-700 bg-slate-950/80 p-2 select-none"
+      className={`flex h-full ${compact ? 'min-h-0 p-1.5' : 'min-h-52 p-2'} flex-col justify-between rounded-xl border border-slate-700 bg-slate-950/80 select-none`}
     >
-      <div className="text-center text-[10px] font-semibold tracking-wider text-slate-300 uppercase">
-        Sequential T-Bar
+      <div className={`text-center ${compact ? 'text-xs' : 'text-[10px]'} font-semibold tracking-wider text-slate-300 uppercase`}>
+        {compact ? 'Gearbox' : 'Sequential T-Bar'}
       </div>
 
-      <div className="relative mx-auto h-48 w-full max-w-40">
+      <div
+        className={`relative mx-auto w-full max-w-40 ${compact ? 'min-h-0 flex-1' : 'h-48'}`}
+      >
         <svg
           viewBox={`0 0 156 ${TBAR_VIEW_H}`}
           className="pointer-events-none h-full w-full"
