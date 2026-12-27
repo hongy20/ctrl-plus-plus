@@ -24,7 +24,7 @@
 ### Calibration, Sensors & Profiles
 
 - **Vehicle preset:** Read-only built-in LEGO set baseline (default `42124` Off-Road Buggy) defining motor ports/directions, sensor alignment, stock tire diameter, gear ratio, and max RPM.
-- **Hub profile:** Saved per-hub settings (preset, nickname, LED color—which also drives the app-wide LED theme—battery chemistry, tire diameter, distance correction); steering limits are never stored here.
+- **Hub profile:** Saved per-hub settings (preset, nickname, LED color—which drives the app-wide theme across background, surfaces, header, borders, tracks, muted text, accents, and browser theme color—battery chemistry, tire diameter, distance correction); steering limits are never stored here.
 - **Battery chemistry & curved battery estimate:** Selected 6-cell AA cell type (`alkaline` or `nimh`) saved per hub profile. Converts smoothed idle pack voltage into a `0%`–`100%` battery estimate while ignoring motor-load voltage sag; falls back to raw hub battery before the first idle voltage arrives.
 - **Session steering calibration:** Per-connection rolling stop-to-stop mechanical homing with reverse-to-start returns and midpoint centering; initializes straight steering intention, is required before manual steering or 1-meter distance calibration (which may refine the session center via pre-drive orientation trim), and resets on every reconnect.
 - **Distance correction:** Positive per-hub multiplier (default `1.0`, persisted as `kCal`) aligning commanded travel and speed with real floor distance (`measured / expected`). Resets to `1.0` when a 1-meter distance calibration drive completes, or when tire diameter or vehicle preset changes. Can be adjusted and saved in browser storage at any time without hub commands.

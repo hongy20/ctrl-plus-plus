@@ -164,7 +164,7 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     vi.useFakeTimers();
     vi.setSystemTime(30000);
     vi.stubGlobal('localStorage', createMemoryStorage());
-    window.location.hash = '#/';
+    window.history.replaceState(null, '', '/');
 
     class MockDeviceOrientationEvent extends Event {}
     vi.stubGlobal('DeviceOrientationEvent', MockDeviceOrientationEvent);
@@ -219,9 +219,18 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     expect(session.hub.getProfile()?.batteryType).toBe('nimh');
     expect(session.hub.getProfile()?.ledColor).toBe('green');
     expect(document.documentElement.getAttribute('data-led-theme')).toBe('green');
+    expect(document.documentElement.style.getPropertyValue('--theme-bg')).toBe('#03120a');
+    expect(document.documentElement.style.getPropertyValue('--theme-surface')).toBe('#071f13');
+    expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#03120a');
     expect(container.querySelector('[data-testid="app-top-header"]')).toBeNull();
     expect(container.querySelector('[data-testid="telltale-flip"]')).toBeNull();
-    expect(container.querySelector('[data-testid="estop-icon"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="cluster-voltage"]')).toBeNull();
+    expect(container.querySelector('[data-testid="cluster-speed-mps"]')).toBeNull();
+    expect(container.querySelector('[data-testid="cluster-speed-pct"]')).toBeNull();
+
+    const consoleTray = container.querySelector('[data-testid="next-move-console"]') as HTMLElement;
+    expect(consoleTray.querySelector('[data-testid="cockpit-estop-btn"]')).not.toBeNull();
+    expect(consoleTray.querySelector('[data-testid="estop-icon"]')).not.toBeNull();
 
     // Drive forward in 3rd gear and stall
     await act(async () => {
@@ -231,6 +240,19 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     expect(container.querySelector('[data-testid="cluster-target-highlight"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="cluster-target-marker"]')).not.toBeNull();
 
+    // Verify racing yoke tracks calibrated vehicle steering encoder independently of phone tilt
+    await act(async () => {
+      adapter.emitMessage(encodePosPacket(0x01, 45)); // +45° / 90° = +50% -> wheel rotate(45.0)
+      await flushMicrotasks();
+    });
+    expect(
+      container.querySelector('[data-testid="cluster-steering-wheel"]')?.getAttribute('transform'),
+    ).toContain('rotate(45.0)');
+    await act(async () => {
+      adapter.emitMessage(encodePosPacket(0x01, 0));
+      await flushMicrotasks();
+    });
+
     await act(async () => {
       await triggerDriveStall(adapter, 0);
     });
@@ -238,8 +260,9 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     expect(session.drive.isBlocked()).toBe(true);
     expect(session.drive.getBlockedDirection()).toBe('forward');
     expect(container.querySelector('[data-testid="telltale-stall"]')?.textContent).toContain('FWD');
-    // All 7 maneuver icons stay centered; forward stall enables only 3 reverse escapes & prohibits U-turns
-    expect(container.querySelectorAll('[data-testid="next-move-console"] button')).toHaveLength(7);
+    // Bottom tray holds kill-switch E-STOP + all 7 centered maneuver icons (8 buttons total)
+    expect(container.querySelectorAll('[data-testid="next-move-console"] button')).toHaveLength(8);
+    expect(container.querySelectorAll('[data-testid^="next-move-"]')).toHaveLength(8); // console + 7 actions
     expect(
       (container.querySelector('[data-testid="next-move-reverse_left_90"]') as HTMLButtonElement)
         .disabled,

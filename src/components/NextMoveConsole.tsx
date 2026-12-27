@@ -13,8 +13,10 @@ export interface NextMoveConsoleProps {
   activeManeuverLabel: string | null;
   canRunRecoveryManeuver: boolean;
   canRunUTurn: boolean;
+  canEmergencyStop: boolean;
   onRunRecovery: (kind: RecoveryManeuverKind, label: string) => void;
   onRunUTurn: (direction: UTurnDirection, label: string) => void;
+  onEmergencyStop: () => void;
 }
 
 type ConsoleActionId =
@@ -275,11 +277,40 @@ function ProhibitionOverlay() {
   );
 }
 
+function KillSwitchIcon() {
+  return (
+    <svg
+      viewBox="0 0 28 28"
+      data-testid="estop-icon"
+      aria-hidden="true"
+      className="h-5 w-5 shrink-0"
+    >
+      <path
+        d="M8.8 7.8a8.2 8.2 0 1 0 10.4 0"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+      />
+      <line
+        x1="14"
+        y1="3.8"
+        x2="14"
+        y2="13.2"
+        stroke="currentColor"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 /**
- * Fixed-height lower center-console switch strip below the instrument binnacle.
- * Always renders all 7 pre-programmed actions center-aligned with road-sign turn arrows,
+ * Fixed-height lower bottom console tray below the instrument binnacle.
+ * Houses the kill-switch E-STOP button on the left (always active when connected)
+ * alongside all 7 pre-programmed actions center-aligned with road-sign turn arrows,
  * enabling only contextually valid maneuvers and overlaying red prohibition slashes
- * on disabled icons.
+ * on disabled maneuver icons.
  */
 export function NextMoveConsole({
   driverState,
@@ -289,69 +320,100 @@ export function NextMoveConsole({
   activeManeuverLabel,
   canRunRecoveryManeuver,
   canRunUTurn,
+  canEmergencyStop,
   onRunRecovery,
   onRunUTurn,
+  onEmergencyStop,
 }: NextMoveConsoleProps) {
   const toneClass = stallDirection
     ? 'border-amber-400/80 bg-amber-950/35'
     : isManeuverActive
       ? 'border-sky-400/70 bg-sky-950/35'
-      : 'border-slate-700 bg-slate-900/95';
+      : '';
 
   const canInteract = driverState === 'READY' && !isBraking && !isManeuverActive;
 
   return (
     <div
       data-testid="next-move-console"
-      className={`relative h-14 shrink-0 overflow-hidden rounded-xl border shadow-inner ${toneClass}`}
+      style={
+        stallDirection || isManeuverActive
+          ? undefined
+          : {
+              backgroundColor: 'var(--theme-surface, #071c26)',
+              borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+            }
+      }
+      className={`relative h-14 shrink-0 overflow-hidden rounded-xl border ${toneClass}`}
     >
-      <div className="flex h-full items-center justify-center gap-1.5 px-2">
-        {ALL_CONSOLE_ACTIONS.map((action) => {
-          const isAllowedForState =
-            canInteract &&
-            ((stallDirection === 'forward' &&
-              action.group === 'forward-stall' &&
-              canRunRecoveryManeuver) ||
-              (stallDirection === 'reverse' &&
-                action.group === 'reverse-stall' &&
-                canRunRecoveryManeuver) ||
-              (stallDirection === null && action.group === 'uturn' && canRunUTurn));
-          const isActiveAction = isManeuverActive && activeManeuverLabel === action.label;
-          const isDisabled = !isAllowedForState;
-          const toneButtonClass = isActiveAction
-            ? 'border-sky-400 bg-sky-950/90 text-sky-200 ring-2 ring-sky-400/70'
-            : isAllowedForState
-              ? stallDirection
-                ? 'border-amber-400/80 bg-amber-950/80 text-amber-100 hover:bg-amber-900/80'
-                : 'border-slate-500 bg-slate-800 text-slate-100 hover:bg-slate-700'
-              : 'border-slate-800 bg-slate-950/70 text-slate-500';
+      <div className="flex h-full items-center gap-1.5 px-2">
+        <button
+          type="button"
+          data-testid="cockpit-estop-btn"
+          aria-label="Emergency Stop"
+          title="Emergency Stop"
+          disabled={!canEmergencyStop}
+          onClick={onEmergencyStop}
+          className="flex h-10 shrink-0 items-center justify-center gap-1 rounded-lg border-2 border-rose-300 bg-rose-600 px-2.5 text-xs font-black tracking-wide text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <KillSwitchIcon />
+          <span className="hidden sm:inline">STOP</span>
+        </button>
 
-          return (
-            <button
-              key={action.id}
-              type="button"
-              data-testid={`next-move-${action.id}`}
-              data-prohibited={isDisabled ? 'true' : 'false'}
-              data-active={isActiveAction ? 'true' : 'false'}
-              disabled={isDisabled}
-              title={action.title}
-              aria-label={action.title}
-              onClick={() => {
-                if (action.run.type === 'uturn') {
-                  onRunUTurn(action.run.direction, action.label);
-                } else {
-                  onRunRecovery(action.run.kind, action.label);
-                }
-              }}
-              className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition disabled:cursor-not-allowed ${toneButtonClass}`}
-            >
-              <span className={isDisabled && !isActiveAction ? 'opacity-45' : ''}>
-                <ManeuverArrowIcon id={action.id} />
-              </span>
-              {isDisabled && !isActiveAction && <ProhibitionOverlay />}
-            </button>
-          );
-        })}
+        <span
+          aria-hidden="true"
+          style={{ backgroundColor: 'var(--theme-border-subtle, rgba(148, 163, 184, 0.32))' }}
+          className="h-7 w-px shrink-0"
+        />
+
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-1 sm:gap-1.5">
+          {ALL_CONSOLE_ACTIONS.map((action) => {
+            const isAllowedForState =
+              canInteract &&
+              ((stallDirection === 'forward' &&
+                action.group === 'forward-stall' &&
+                canRunRecoveryManeuver) ||
+                (stallDirection === 'reverse' &&
+                  action.group === 'reverse-stall' &&
+                  canRunRecoveryManeuver) ||
+                (stallDirection === null && action.group === 'uturn' && canRunUTurn));
+            const isActiveAction = isManeuverActive && activeManeuverLabel === action.label;
+            const isDisabled = !isAllowedForState;
+            const toneButtonClass = isActiveAction
+              ? 'border-sky-400 bg-sky-950/90 text-sky-200 ring-2 ring-sky-400/70'
+              : isAllowedForState
+                ? stallDirection
+                  ? 'border-amber-400/80 bg-amber-950/80 text-amber-100 hover:bg-amber-900/80'
+                  : 'border-slate-500 bg-slate-800 text-slate-100 hover:bg-slate-700'
+                : 'border-slate-800/80 bg-slate-950/50 text-slate-500';
+
+            return (
+              <button
+                key={action.id}
+                type="button"
+                data-testid={`next-move-${action.id}`}
+                data-prohibited={isDisabled ? 'true' : 'false'}
+                data-active={isActiveAction ? 'true' : 'false'}
+                disabled={isDisabled}
+                title={action.title}
+                aria-label={action.title}
+                onClick={() => {
+                  if (action.run.type === 'uturn') {
+                    onRunUTurn(action.run.direction, action.label);
+                  } else {
+                    onRunRecovery(action.run.kind, action.label);
+                  }
+                }}
+                className={`relative flex h-10 w-9 shrink-0 items-center justify-center rounded-lg border transition disabled:cursor-not-allowed sm:w-10 ${toneButtonClass}`}
+              >
+                <span className={isDisabled && !isActiveAction ? 'opacity-45' : ''}>
+                  <ManeuverArrowIcon id={action.id} />
+                </span>
+                {isDisabled && !isActiveAction && <ProhibitionOverlay />}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {isManeuverActive && (

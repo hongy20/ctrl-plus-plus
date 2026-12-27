@@ -37,42 +37,12 @@ const LED_HEX = {
 
 const BRAKE_FLASH_MS = 250;
 
-function StopSignIcon() {
-  return (
-    <svg
-      viewBox="0 0 32 32"
-      data-testid="estop-icon"
-      aria-hidden="true"
-      className="h-6 w-6 shrink-0"
-    >
-      <polygon
-        points="10,2 22,2 30,10 30,22 22,30 10,30 2,22 2,10"
-        fill="#dc2626"
-        stroke="#fef2f2"
-        strokeWidth="2.4"
-        strokeLinejoin="round"
-      />
-      <text
-        x="16"
-        y="19.5"
-        textAnchor="middle"
-        fontSize="8.8"
-        fontWeight="900"
-        fontFamily="system-ui, sans-serif"
-        fill="#ffffff"
-        letterSpacing="0.2"
-      >
-        STOP
-      </text>
-    </svg>
-  );
-}
-
 /**
  * Wizard Step 3: responsive pre-session standby with Start CTA, transitioning into the
- * fullscreen landscape 3-pod cockpit with target/measured speedometer, vertically responsive
- * gearbox tracking live target speed, maneuver lockout on gearbox + brake, fixed-height
- * 7-action road-sign console, octagonal E-STOP icon, and recoverable Resume overlay.
+ * fullscreen landscape cockpit with left battery/temp, center semi-transparent racing yoke
+ * + colored tilt-zone needle, right clean target/measured speedometer, full-height brake pedal,
+ * flat responsive gearbox tracking live target speed, maneuver lockout, and bottom-tray
+ * kill-switch E-STOP + 7 road-sign switches.
  */
 export function DriveStep({
   session,
@@ -106,11 +76,11 @@ export function DriveStep({
   const caps = session.getCapabilities();
   const profile = session.hub.getProfile();
   const batteryPct = session.hub.getBatteryPct();
-  const voltageMv = session.hub.getVoltageMv();
   const tempDeciC = session.hub.getTemperatureDeciC();
   const speedMps = session.drive.getCurrentSpeedMps();
   const targetSpeedMps = session.drive.getTargetSpeedMps();
   const maxSpeedMps = session.drive.getMaxSpeedMps();
+  const vehicleSteerPct = Math.round(session.drive.getCurrentSteerNorm() * 100);
   const isManeuverActive = session.drive.isManeuverActive();
   const isBlocked = session.drive.isBlocked();
   const stallDirection = isBlocked ? session.drive.getBlockedDirection() : null;
@@ -290,9 +260,21 @@ export function DriveStep({
       >
         {navigationMenu && <div className="flex justify-end">{navigationMenu}</div>}
 
-        <div className="my-auto space-y-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-5 text-center">
+        <div
+          style={{
+            backgroundColor: 'var(--theme-surface, #071c26)',
+            borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+          }}
+          className="my-auto space-y-4 rounded-2xl border p-5 text-center"
+        >
           <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-200">
+            <span
+              style={{
+                backgroundColor: 'var(--theme-track, #05151e)',
+                borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-slate-200"
+            >
               <span
                 aria-hidden="true"
                 className="h-2.5 w-2.5 rounded-full"
@@ -303,10 +285,22 @@ export function DriveStep({
               />
               {profile?.name ?? 'LEGO Hub'}
             </span>
-            <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 font-mono text-slate-200">
+            <span
+              style={{
+                backgroundColor: 'var(--theme-track, #05151e)',
+                borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+              }}
+              className="rounded-full border px-2.5 py-1 font-mono text-slate-200"
+            >
               {batteryPct !== null ? `${batteryPct}%` : '--'}
             </span>
-            <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 font-mono text-slate-200">
+            <span
+              style={{
+                backgroundColor: 'var(--theme-track, #05151e)',
+                borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+              }}
+              className="rounded-full border px-2.5 py-1 font-mono text-slate-200"
+            >
               {tempDeciC !== null ? `${(tempDeciC / 10).toFixed(1)}°C` : '--'}
             </span>
             <span className="rounded-full border border-emerald-500/60 bg-emerald-950/60 px-2.5 py-1 font-semibold text-emerald-200">
@@ -316,7 +310,10 @@ export function DriveStep({
 
           <div className="space-y-1.5">
             <h2 className="text-xl font-extrabold text-white">Ready to Drive</h2>
-            <p className="text-xs leading-relaxed text-slate-400">
+            <p
+              style={{ color: 'var(--theme-text-muted, #94becb)' }}
+              className="text-xs leading-relaxed"
+            >
               Starting enters fullscreen landscape mode, enables tilt steering, and hides the
               header and navigation menu until you leave the session.
             </p>
@@ -352,31 +349,20 @@ export function DriveStep({
   return (
     <div
       data-testid="wizard-step-3-cockpit"
-      className="fixed inset-0 flex h-dvh w-screen overflow-hidden bg-slate-950 p-2 text-slate-100 select-none"
+      style={{ backgroundColor: 'var(--theme-bg, #031017)' }}
+      className="fixed inset-0 flex h-dvh w-screen overflow-hidden p-2 text-slate-100 select-none"
     >
       <div className="flex h-full w-full items-stretch gap-2">
-        <div className="flex w-[20%] max-w-[10.5rem] min-w-[6.25rem] flex-col gap-2">
-          <button
-            type="button"
-            data-testid="cockpit-estop-btn"
-            disabled={!caps.canEmergencyStop}
-            onClick={handleManualEStop}
-            className="flex shrink-0 items-center justify-center gap-1.5 rounded-xl border-2 border-rose-300 bg-rose-700 px-2 py-2 text-xs font-black tracking-wide text-white shadow hover:bg-rose-600 disabled:opacity-40"
-          >
-            <StopSignIcon />
-            <span>E-STOP</span>
-          </button>
-          <div className="flex min-h-0 flex-1 items-stretch justify-center">
-            <BrakePedal
-              compact
-              activeGear={displayedGear}
-              speedPct={speedPct}
-              isBraking={isBraking}
-              disabled={controlDisabled}
-              onBrakeStep={handleBrakeStep}
-              onBrakeStop={handleBrakeStop}
-            />
-          </div>
+        <div className="flex w-[20%] max-w-[10.5rem] min-w-[6.25rem] items-stretch justify-center">
+          <BrakePedal
+            compact
+            activeGear={displayedGear}
+            speedPct={speedPct}
+            isBraking={isBraking}
+            disabled={controlDisabled}
+            onBrakeStep={handleBrakeStep}
+            onBrakeStop={handleBrakeStop}
+          />
         </div>
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
@@ -384,13 +370,13 @@ export function DriveStep({
             connected={connected}
             ledColor={activeLed}
             batteryPct={batteryPct}
-            voltageMv={voltageMv}
             tempDeciC={tempDeciC}
             speedMps={speedMps}
             targetSpeedMps={targetSpeedMps}
             maxSpeedMps={maxSpeedMps}
             activeGear={displayedGear}
-            steerPct={tilt.steerPct}
+            steerPct={vehicleSteerPct}
+            tiltDeg={tilt.tiltDeg}
             isCentered={tilt.isCentered}
             isBraking={isBraking}
             isHeadingHoldActive={headingHoldStatus?.active ?? false}
@@ -405,8 +391,10 @@ export function DriveStep({
             activeManeuverLabel={activeManeuverLabel}
             canRunRecoveryManeuver={caps.canRunRecoveryManeuver}
             canRunUTurn={caps.canRunUTurn}
+            canEmergencyStop={caps.canEmergencyStop}
             onRunRecovery={handleRunRecovery}
             onRunUTurn={handleRunUTurn}
+            onEmergencyStop={handleManualEStop}
           />
         </div>
 
@@ -436,7 +424,10 @@ export function DriveStep({
           data-testid="estop-resume-overlay"
           className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-sm"
         >
-          <div className="w-full max-w-sm space-y-4 rounded-2xl border border-rose-500/70 bg-slate-900 p-5 text-center shadow-2xl">
+          <div
+            style={{ backgroundColor: 'var(--theme-surface-elevated, #0c2836)' }}
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-rose-500/70 p-5 text-center shadow-2xl"
+          >
             <div className="text-lg font-black text-rose-300">EMERGENCY STOP</div>
             <p className="text-xs leading-relaxed text-slate-300">
               {violationReason ?? 'Emergency Stop engaged — motors halted.'}

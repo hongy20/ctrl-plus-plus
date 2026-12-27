@@ -11,6 +11,13 @@ export interface LedThemeTokens {
   accentGlow: string;
   onAccent: string;
   surfaceGlow: string;
+  bg: string;
+  surface: string;
+  surfaceElevated: string;
+  headerBg: string;
+  borderSubtle: string;
+  track: string;
+  textMuted: string;
 }
 
 /** Accessible app-wide theme tokens mapped 1:1 to the 10 LEGO Hub LED colors. */
@@ -25,6 +32,13 @@ export const LED_THEMES = {
     accentGlow: 'rgba(244, 114, 182, 0.42)',
     onAccent: '#020617',
     surfaceGlow: 'rgba(244, 114, 182, 0.14)',
+    bg: '#140610',
+    surface: '#210b1b',
+    surfaceElevated: '#2f1126',
+    headerBg: 'rgba(20, 6, 16, 0.86)',
+    borderSubtle: 'rgba(244, 114, 182, 0.26)',
+    track: '#190814',
+    textMuted: '#caa0ba',
   },
   purple: {
     label: 'Purple',
@@ -36,6 +50,13 @@ export const LED_THEMES = {
     accentGlow: 'rgba(168, 85, 247, 0.45)',
     onAccent: '#f8fafc',
     surfaceGlow: 'rgba(168, 85, 247, 0.16)',
+    bg: '#0d0618',
+    surface: '#170c29',
+    surfaceElevated: '#22123b',
+    headerBg: 'rgba(13, 6, 24, 0.86)',
+    borderSubtle: 'rgba(168, 85, 247, 0.26)',
+    track: '#120820',
+    textMuted: '#bba4d8',
   },
   blue: {
     label: 'Blue',
@@ -47,6 +68,13 @@ export const LED_THEMES = {
     accentGlow: 'rgba(59, 130, 246, 0.45)',
     onAccent: '#f8fafc',
     surfaceGlow: 'rgba(59, 130, 246, 0.16)',
+    bg: '#040b1a',
+    surface: '#09152c',
+    surfaceElevated: '#102040',
+    headerBg: 'rgba(4, 11, 26, 0.86)',
+    borderSubtle: 'rgba(59, 130, 246, 0.26)',
+    track: '#061022',
+    textMuted: '#9bb3db',
   },
   'light-blue': {
     label: 'Light Blue',
@@ -58,6 +86,13 @@ export const LED_THEMES = {
     accentGlow: 'rgba(125, 211, 252, 0.4)',
     onAccent: '#020617',
     surfaceGlow: 'rgba(125, 211, 252, 0.14)',
+    bg: '#04101a',
+    surface: '#081c2c',
+    surfaceElevated: '#0e283d',
+    headerBg: 'rgba(4, 16, 26, 0.86)',
+    borderSubtle: 'rgba(125, 211, 252, 0.26)',
+    track: '#061522',
+    textMuted: '#9ec2d8',
   },
   cyan: {
     label: 'Cyan',
@@ -69,6 +104,13 @@ export const LED_THEMES = {
     accentGlow: 'rgba(34, 211, 238, 0.4)',
     onAccent: '#020617',
     surfaceGlow: 'rgba(34, 211, 238, 0.14)',
+    bg: '#031017',
+    surface: '#071c26',
+    surfaceElevated: '#0c2836',
+    headerBg: 'rgba(3, 16, 23, 0.86)',
+    borderSubtle: 'rgba(34, 211, 238, 0.26)',
+    track: '#05151e',
+    textMuted: '#94becb',
   },
   green: {
     label: 'Green',
@@ -80,6 +122,13 @@ export const LED_THEMES = {
     accentGlow: 'rgba(34, 197, 94, 0.4)',
     onAccent: '#020617',
     surfaceGlow: 'rgba(34, 197, 94, 0.14)',
+    bg: '#03120a',
+    surface: '#071f13',
+    surfaceElevated: '#0c2c1b',
+    headerBg: 'rgba(3, 18, 10, 0.86)',
+    borderSubtle: 'rgba(34, 197, 94, 0.26)',
+    track: '#05170e',
+    textMuted: '#96c2a8',
   },
   yellow: {
     label: 'Yellow',
@@ -91,6 +140,13 @@ export const LED_THEMES = {
     accentGlow: 'rgba(250, 204, 21, 0.38)',
     onAccent: '#020617',
     surfaceGlow: 'rgba(250, 204, 21, 0.12)',
+    bg: '#120f03',
+    surface: '#1f1a06',
+    surfaceElevated: '#2c250a',
+    headerBg: 'rgba(18, 15, 3, 0.86)',
+    borderSubtle: 'rgba(250, 204, 21, 0.26)',
+    track: '#171404',
+    textMuted: '#c8be8e',
   },
   orange: {
     label: 'Orange',
@@ -102,6 +158,13 @@ export const LED_THEMES = {
     accentGlow: 'rgba(251, 146, 60, 0.4)',
     onAccent: '#020617',
     surfaceGlow: 'rgba(251, 146, 60, 0.14)',
+    bg: '#140a03',
+    surface: '#221206',
+    surfaceElevated: '#311a0a',
+    headerBg: 'rgba(20, 10, 3, 0.86)',
+    borderSubtle: 'rgba(251, 146, 60, 0.26)',
+    track: '#1a0d04',
+    textMuted: '#cfa88c',
   },
   red: {
     label: 'Red',
@@ -113,6 +176,13 @@ export const LED_THEMES = {
     accentGlow: 'rgba(239, 68, 68, 0.45)',
     onAccent: '#f8fafc',
     surfaceGlow: 'rgba(239, 68, 68, 0.16)',
+    bg: '#150608',
+    surface: '#240b0e',
+    surfaceElevated: '#331015',
+    headerBg: 'rgba(21, 6, 8, 0.86)',
+    borderSubtle: 'rgba(239, 68, 68, 0.26)',
+    track: '#1b080b',
+    textMuted: '#d19ca2',
   },
   white: {
     label: 'White',
@@ -124,6 +194,13 @@ export const LED_THEMES = {
     accentGlow: 'rgba(248, 250, 252, 0.34)',
     onAccent: '#020617',
     surfaceGlow: 'rgba(248, 250, 252, 0.1)',
+    bg: '#090d16',
+    surface: '#111827',
+    surfaceElevated: '#1e293b',
+    headerBg: 'rgba(9, 13, 22, 0.86)',
+    borderSubtle: 'rgba(248, 250, 252, 0.26)',
+    track: '#0c121e',
+    textMuted: '#94a3b8',
   },
 } as const satisfies Record<HubLedColor, LedThemeTokens>;
 
@@ -139,6 +216,13 @@ export function getLedThemeCssVars(color: HubLedColor): Record<string, string> {
     '--theme-accent-glow': theme.accentGlow,
     '--theme-on-accent': theme.onAccent,
     '--theme-surface-glow': theme.surfaceGlow,
+    '--theme-bg': theme.bg,
+    '--theme-surface': theme.surface,
+    '--theme-surface-elevated': theme.surfaceElevated,
+    '--theme-header-bg': theme.headerBg,
+    '--theme-border-subtle': theme.borderSubtle,
+    '--theme-track': theme.track,
+    '--theme-text-muted': theme.textMuted,
   };
 }
 

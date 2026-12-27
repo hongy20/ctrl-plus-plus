@@ -1,3 +1,4 @@
+import { TILT_DEADZONE_DEG, TILT_MAX_DEG } from '../core/constants.ts';
 import type { HubLedColor, StallDirection } from '../core/contracts.ts';
 import type { DriveGear } from '../core/motion-gesture.ts';
 
@@ -5,14 +6,14 @@ export interface InstrumentClusterProps {
   connected: boolean;
   ledColor: HubLedColor;
   batteryPct: number | null;
-  voltageMv: number | null;
   tempDeciC: number | null;
   speedMps: number;
   targetSpeedMps?: number;
   maxSpeedMps: number;
   activeGear: DriveGear | null;
   steerPct: number;
-  isCentered: boolean;
+  tiltDeg?: number;
+  isCentered?: boolean;
   isBraking: boolean;
   isHeadingHoldActive: boolean;
   stallDirection: StallDirection | null;
@@ -31,6 +32,9 @@ const LED_HEX = {
   red: '#ef4444',
   white: '#f8fafc',
 } as const satisfies Record<HubLedColor, string>;
+
+const TILT_SCALE_MAX_DEG = 40;
+const TILT_ARC_DEG_PER_TILT_DEG = 1.5;
 
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
@@ -58,21 +62,24 @@ function describeArc(
 }
 
 /**
- * Pure read-only 3-pod sports car instrument cluster inside a curved binnacle hood.
- * Shows blue-ish target speed highlight + red current-speed hand aligned at target.
- * Contains zero buttons, zero interactive controls, zero flip lamp, and no virtual VehicleStage.
+ * Pure read-only 3-section cockpit instrument cluster inside a flat binnacle hood:
+ * - Left pod: E–F battery and C–H temperature gauges (no pack voltage readout).
+ * - Center widget: semi-transparent GT/Formula racing yoke synced to live vehicle steering,
+ *   paired with a raw phone-tilt needle across colored straight/turn/max-lock zones.
+ * - Right pod: clean 240° radial speedometer (blue target highlight + red measured hand)
+ *   and gear window with no numeric speed or percentage overlays.
  */
 export function InstrumentCluster({
   connected,
   ledColor,
   batteryPct,
-  voltageMv,
   tempDeciC,
   speedMps,
   targetSpeedMps = 0,
   maxSpeedMps,
   activeGear,
   steerPct,
+  tiltDeg = 0,
   isCentered,
   isBraking,
   isHeadingHoldActive,
@@ -83,23 +90,31 @@ export function InstrumentCluster({
   const safeMax = maxSpeedMps > 0 ? maxSpeedMps : 1;
   const speedRatio = clamp(Math.abs(speedMps) / safeMax, 0, 1);
   const targetRatio = clamp(Math.abs(targetSpeedMps) / safeMax, 0, 1);
-  const signedPct = Math.round((speedMps / safeMax) * 100);
-  const speedPctText = `${signedPct > 0 ? '+' : ''}${signedPct}%`;
   const speedSignStr = speedMps > 0.005 ? '+' : '';
+
   const battSafe = batteryPct !== null ? clamp(Math.round(batteryPct), 0, 100) : 0;
   const battText = batteryPct !== null ? `${battSafe}%` : '--';
-  const voltageText = voltageMv !== null ? `${(voltageMv / 1000).toFixed(1)}V` : '--';
   const tempC = tempDeciC !== null ? tempDeciC / 10 : null;
   const tempText = tempC !== null ? `${tempC.toFixed(1)}°C` : '--';
   const tempRatio = tempC !== null ? clamp((tempC - 15) / 50, 0, 1) : 0;
 
-  const steerCentered = isCentered || steerPct === 0;
-  const steerColor = steerCentered ? '#34d399' : '#38bdf8';
-  const steerReadout = steerCentered
+  const clampedSteerPct = clamp(steerPct, -100, 100);
+  const vehicleSteerCentered = clampedSteerPct === 0;
+  const steerColor = vehicleSteerCentered ? '#34d399' : '#38bdf8';
+  const steerReadout = vehicleSteerCentered
     ? '0° CTR'
-    : steerPct < 0
-      ? `L ${Math.abs(steerPct)}%`
-      : `R ${steerPct}%`;
+    : clampedSteerPct < 0
+      ? `L ${Math.abs(clampedSteerPct)}%`
+      : `R ${clampedSteerPct}%`;
+
+  const clampedTiltDeg = clamp(tiltDeg, -TILT_SCALE_MAX_DEG, TILT_SCALE_MAX_DEG);
+  const absTilt = Math.abs(tiltDeg);
+  const inStraightZone = isCentered !== undefined ? isCentered && absTilt <= TILT_DEADZONE_DEG : absTilt <= TILT_DEADZONE_DEG;
+  const inMaxZone = absTilt >= TILT_MAX_DEG;
+  const tiltColor = inStraightZone ? '#34d399' : inMaxZone ? '#fb7185' : '#38bdf8';
+  const tiltReadout = `${tiltDeg > 0.05 ? '+' : ''}${tiltDeg.toFixed(1)}°`;
+  const tiltRotDeg = clampedTiltDeg * TILT_ARC_DEG_PER_TILT_DEG;
+  const wheelRotDeg = clampedSteerPct * 0.9;
 
   const gearLabel = activeGear ?? 'N';
   const gearColor = activeGear === 'R' ? '#fbbf24' : activeGear ? '#34d399' : '#cbd5e1';
@@ -153,9 +168,10 @@ export function InstrumentCluster({
     },
   ] as const;
 
-  const lcx = 108;
+  // Left pod: E–F battery & C–H temperature (no voltage)
+  const lcx = 90;
   const lcy = 148;
-  const lArcR = 56;
+  const lArcR = 52;
   const battEndDeg = 140 + (battSafe / 100) * 80;
   const battColor = battSafe < 10 ? '#f43f5e' : battSafe < 30 ? '#fbbf24' : '#34d399';
   const battMarker = polarToCartesian(lcx, lcy, lArcR, battEndDeg);
@@ -165,82 +181,64 @@ export function InstrumentCluster({
     tempC !== null && tempC >= 52 ? '#f43f5e' : tempC !== null && tempC >= 40 ? '#fbbf24' : '#38bdf8';
   const tempMarker = polarToCartesian(lcx, lcy, lArcR, tempEndDeg);
 
-  const ccx = 270;
-  const ccy = 142;
-  const cArcR = 76;
+  // Center widget: semi-transparent GT/Formula racing yoke + colored tilt zones
+  const scx = 270;
+  const scy = 146;
+  const tiltArcR = 80;
+  const tiltDegToArcAngle = (deg: number) => 270 + deg * TILT_ARC_DEG_PER_TILT_DEG;
+  const leftMaxStart = tiltDegToArcAngle(-TILT_SCALE_MAX_DEG); // 210°
+  const leftMaxEnd = tiltDegToArcAngle(-TILT_MAX_DEG); // 222°
+  const deadLeft = tiltDegToArcAngle(-TILT_DEADZONE_DEG); // 259.5°
+  const deadRight = tiltDegToArcAngle(TILT_DEADZONE_DEG); // 280.5°
+  const rightMaxStart = tiltDegToArcAngle(TILT_MAX_DEG); // 318°
+  const rightMaxEnd = tiltDegToArcAngle(TILT_SCALE_MAX_DEG); // 330°
+
+  // Right pod: 240° radial speedometer (no numeric speed or % overlay)
+  const rcx = 450;
+  const rcy = 148;
+  const rArcR = 54;
   const targetDeg = 150 + targetRatio * 240;
   const needleDeg = 150 + speedRatio * 240;
   const targetArcPath =
-    targetRatio > 0.005 ? describeArc(ccx, ccy, cArcR, 150, targetDeg, 1) : '';
+    targetRatio > 0.005 ? describeArc(rcx, rcy, rArcR, 150, targetDeg, 1) : '';
   const targetActive = targetRatio > 0.005;
 
-  const rcx = 432;
-  const rcy = 148;
-  const rArcR = 56;
-  const steerEndDeg = 270 + (steerPct / 100) * 60;
-  const steerArcPath =
-    steerPct === 0
-      ? ''
-      : describeArc(rcx, rcy, rArcR, 270, steerEndDeg, steerPct < 0 ? 0 : 1);
-
-  const scaleMarks = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
-    const ang = 150 + frac * 240;
-    const pt = polarToCartesian(ccx, ccy, 55, ang);
-    return {
-      x: pt.x.toFixed(1),
-      y: (pt.y + 4).toFixed(1),
-      label: (frac * safeMax).toFixed(frac === 0 ? 0 : 1),
-    };
-  });
+  const tiltBoundaryTicks = [
+    { deg: -TILT_MAX_DEG, label: 'MAX' },
+    { deg: -TILT_DEADZONE_DEG, label: `${TILT_DEADZONE_DEG}°` },
+    { deg: 0, label: '0°' },
+    { deg: TILT_DEADZONE_DEG, label: `${TILT_DEADZONE_DEG}°` },
+    { deg: TILT_MAX_DEG, label: 'MAX' },
+  ] as const;
 
   return (
     <div
       data-testid="instrument-cluster"
-      className="pointer-events-none flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl border border-slate-800/80 bg-slate-950/80 select-none"
+      style={{
+        backgroundColor: 'var(--theme-surface, #071c26)',
+        borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+      }}
+      className="pointer-events-none flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl border select-none"
     >
       <svg
         viewBox="0 0 540 246"
         className="h-full w-full"
         role="img"
-        aria-label={`Instrument cluster: Gear ${gearLabel}, speed ${speedSignStr}${speedMps.toFixed(2)} m/s, target ${targetSpeedMps.toFixed(2)} m/s, battery ${battText}, temperature ${tempText}, steering ${steerReadout}`}
+        aria-label={`Instrument cluster: Gear ${gearLabel}, speed ${speedSignStr}${speedMps.toFixed(2)} m/s, battery ${battText}, temperature ${tempText}, vehicle steering ${steerReadout}, phone tilt ${tiltReadout}`}
       >
         <defs>
-          <linearGradient id="binnacle-hood" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#334155" />
-            <stop offset="18%" stopColor="#1e293b" />
-            <stop offset="100%" stopColor="#090d16" />
-          </linearGradient>
-          <linearGradient id="bezel-ring" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#94a3b8" />
-            <stop offset="35%" stopColor="#334155" />
-            <stop offset="70%" stopColor="#64748b" />
-            <stop offset="100%" stopColor="#1e293b" />
-          </linearGradient>
-          <radialGradient id="dial-glass" cx="50%" cy="35%" r="70%">
-            <stop offset="0%" stopColor="#111c33" />
-            <stop offset="65%" stopColor="#070c17" />
-            <stop offset="100%" stopColor="#02050c" />
-          </radialGradient>
           <linearGradient id="target-arc-grad" x1="0" y1="1" x2="1" y2="0">
             <stop offset="0%" stopColor="#0ea5e9" />
             <stop offset="100%" stopColor="#38bdf8" />
           </linearGradient>
-          <linearGradient id="gear-win-grad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#020617" />
-            <stop offset="100%" stopColor="#0f172a" />
-          </linearGradient>
         </defs>
 
+        {/* Subtle flat binnacle frame */}
         <path
           d="M 10 234 L 24 44 Q 30 14 68 11 L 270 5 L 472 11 Q 510 14 516 44 L 530 234 Q 530 241 520 241 L 20 241 Q 10 241 10 234 Z"
-          fill="url(#binnacle-hood)"
-          stroke="#475569"
-          strokeWidth="2"
-        />
-        <path
-          d="M 19 230 L 31 48 Q 36 22 70 18 L 270 12 L 470 18 Q 504 22 509 48 L 521 230 Q 521 235 513 235 L 27 235 Q 19 235 19 230 Z"
-          fill="#030712"
-          stroke="#1e293b"
+          fill="var(--theme-bg, #031017)"
+          fillOpacity="0.72"
+          stroke="var(--theme-border-subtle, rgba(34, 211, 238, 0.26))"
           strokeWidth="1.5"
         />
         <path
@@ -248,10 +246,11 @@ export function InstrumentCluster({
           fill="none"
           stroke={ledHex}
           strokeWidth="2.5"
-          opacity={connected ? 0.65 : 0.15}
+          opacity={connected ? 0.72 : 0.16}
           strokeLinecap="round"
         />
 
+        {/* Top 5 fixed warning telltale lamps */}
         {lamps.map((lamp) => {
           const cx = lamp.x + 32;
           return (
@@ -268,7 +267,7 @@ export function InstrumentCluster({
                 width={64}
                 height={20}
                 rx={4}
-                fill={lamp.active ? 'rgba(15,23,42,0.92)' : 'rgba(15,23,42,0.5)'}
+                fill={lamp.active ? 'rgba(15,23,42,0.92)' : 'rgba(15,23,42,0.45)'}
                 stroke={lamp.active ? lamp.color : '#475569'}
                 strokeWidth="1.2"
               />
@@ -290,10 +289,16 @@ export function InstrumentCluster({
           );
         })}
 
-        {/* Left wing pod: E-F battery and C-H temperature */}
+        {/* Left pod: E–F battery and C–H temperature (no voltage) */}
         <g data-testid="cluster-pod-left">
-          <circle cx={lcx} cy={lcy} r={74} fill="url(#bezel-ring)" />
-          <circle cx={lcx} cy={lcy} r={68} fill="url(#dial-glass)" stroke="#0f172a" strokeWidth="2" />
+          <circle
+            cx={lcx}
+            cy={lcy}
+            r={66}
+            fill="var(--theme-track, #05151e)"
+            stroke="var(--theme-border-subtle, rgba(34, 211, 238, 0.26))"
+            strokeWidth="2"
+          />
           <path d={describeArc(lcx, lcy, lArcR, 140, 220, 1)} fill="none" stroke="#1e293b" strokeWidth="7" strokeLinecap="round" />
           <path d={describeArc(lcx, lcy, lArcR, 140, 148, 1)} fill="none" stroke="#f43f5e" strokeWidth="7" opacity="0.8" />
           {battSafe > 0 && (
@@ -310,8 +315,8 @@ export function InstrumentCluster({
           {batteryPct !== null && (
             <circle cx={battMarker.x} cy={battMarker.y} r={4} fill="#f8fafc" stroke={battColor} strokeWidth="1.8" />
           )}
-          <text x={72} y={102} textAnchor="middle" fontSize="12" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#cbd5e1">F</text>
-          <text x={72} y={202} textAnchor="middle" fontSize="12" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#f87171">E</text>
+          <text x={58} y={106} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#cbd5e1">F</text>
+          <text x={58} y={196} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#f87171">E</text>
 
           <path d={describeArc(lcx, lcy, lArcR, 40, -40, 0)} fill="none" stroke="#1e293b" strokeWidth="7" strokeLinecap="round" />
           <path d={describeArc(lcx, lcy, lArcR, -28, -40, 0)} fill="none" stroke="#f43f5e" strokeWidth="7" opacity="0.8" />
@@ -329,84 +334,217 @@ export function InstrumentCluster({
           {tempC !== null && (
             <circle cx={tempMarker.x} cy={tempMarker.y} r={4} fill="#f8fafc" stroke={tempColor} strokeWidth="1.8" />
           )}
-          <text x={144} y={102} textAnchor="middle" fontSize="12" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#f87171">H</text>
-          <text x={144} y={202} textAnchor="middle" fontSize="12" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#7dd3fc">C</text>
+          <text x={122} y={106} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#f87171">H</text>
+          <text x={122} y={196} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#7dd3fc">C</text>
 
-          <text data-testid="cluster-battery" x={lcx} y={132} textAnchor="middle" fontSize="16" fontWeight="900" fontFamily="ui-monospace, monospace" fill={batteryPct !== null && battSafe < 10 ? '#fda4af' : '#f8fafc'}>
+          <text data-testid="cluster-battery" x={lcx} y={140} textAnchor="middle" fontSize="17" fontWeight="900" fontFamily="ui-monospace, monospace" fill={batteryPct !== null && battSafe < 10 ? '#fda4af' : '#f8fafc'}>
             {battText}
           </text>
-          <text data-testid="cluster-voltage" x={lcx} y={148} textAnchor="middle" fontSize="12" fontWeight="600" fontFamily="ui-monospace, monospace" fill="#94a3b8">
-            {voltageText}
-          </text>
-          <line x1={78} y1={157} x2={138} y2={157} stroke="#334155" strokeWidth="1" />
-          <text data-testid="cluster-temp" x={lcx} y={175} textAnchor="middle" fontSize="13" fontWeight="800" fontFamily="ui-monospace, monospace" fill={tempColor}>
+          <line x1={62} y1={150} x2={118} y2={150} stroke="#334155" strokeWidth="1" />
+          <text data-testid="cluster-temp" x={lcx} y={171} textAnchor="middle" fontSize="13" fontWeight="800" fontFamily="ui-monospace, monospace" fill={tempColor}>
             {tempText}
           </text>
         </g>
 
-        {/* Right wing pod: steering angle arc and rotating sport steering wheel */}
-        <g data-testid="cluster-pod-right">
-          <circle cx={rcx} cy={rcy} r={74} fill="url(#bezel-ring)" />
-          <circle cx={rcx} cy={rcy} r={68} fill="url(#dial-glass)" stroke="#0f172a" strokeWidth="2" />
-          <path d={describeArc(rcx, rcy, rArcR, 210, 330, 1)} fill="none" stroke="#1e293b" strokeWidth="7" strokeLinecap="round" />
-          {steerArcPath && (
-            <path d={steerArcPath} fill="none" stroke={steerColor} strokeWidth="7" strokeLinecap="round" />
-          )}
-          {[-100, -50, 0, 50, 100].map((pct) => {
-            const a = 270 + (pct / 100) * 60;
-            const p1 = polarToCartesian(rcx, rcy, rArcR - 6, a);
-            const p2 = polarToCartesian(rcx, rcy, rArcR + 5, a);
+        {/* Center semi-transparent steering widget: colored tilt zones + raw tilt needle + racing yoke */}
+        <g data-testid="cluster-pod-center">
+          <rect
+            data-testid="cluster-steering-backdrop"
+            x={172}
+            y={48}
+            width={196}
+            height={178}
+            rx={22}
+            fill="rgba(15, 23, 42, 0.32)"
+            stroke="var(--theme-border-subtle, rgba(148, 163, 184, 0.28))"
+            strokeWidth="1.5"
+          />
+
+          {/* 5 colored tilt zones: left max, left ramp, center straight, right ramp, right max */}
+          <path
+            data-testid="tilt-zone-left-max"
+            d={describeArc(scx, scy, tiltArcR, leftMaxStart, leftMaxEnd, 1)}
+            fill="none"
+            stroke="#f43f5e"
+            strokeWidth="10"
+            opacity="0.58"
+          />
+          <path
+            data-testid="tilt-zone-left"
+            d={describeArc(scx, scy, tiltArcR, leftMaxEnd, deadLeft, 1)}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="10"
+            opacity="0.44"
+          />
+          <path
+            data-testid="tilt-zone-center"
+            d={describeArc(scx, scy, tiltArcR, deadLeft, deadRight, 1)}
+            fill="none"
+            stroke="#34d399"
+            strokeWidth="10"
+            opacity="0.58"
+          />
+          <path
+            data-testid="tilt-zone-right"
+            d={describeArc(scx, scy, tiltArcR, deadRight, rightMaxStart, 1)}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="10"
+            opacity="0.44"
+          />
+          <path
+            data-testid="tilt-zone-right-max"
+            d={describeArc(scx, scy, tiltArcR, rightMaxStart, rightMaxEnd, 1)}
+            fill="none"
+            stroke="#f43f5e"
+            strokeWidth="10"
+            opacity="0.58"
+          />
+
+          {/* Zone threshold ticks & labels */}
+          {tiltBoundaryTicks.map((tick) => {
+            const a = tiltDegToArcAngle(tick.deg);
+            const p1 = polarToCartesian(scx, scy, tiltArcR - 7, a);
+            const p2 = polarToCartesian(scx, scy, tiltArcR + 7, a);
+            const lblPt = polarToCartesian(scx, scy, tiltArcR + 16, a);
             return (
-              <line key={pct} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={pct === 0 ? '#34d399' : '#64748b'} strokeWidth={pct === 0 ? 2.6 : 1.4} />
+              <g key={tick.deg}>
+                <line
+                  x1={p1.x}
+                  y1={p1.y}
+                  x2={p2.x}
+                  y2={p2.y}
+                  stroke={tick.deg === 0 ? '#6ee7b7' : Math.abs(tick.deg) === TILT_MAX_DEG ? '#fda4af' : '#cbd5e1'}
+                  strokeWidth={tick.deg === 0 ? 2.2 : 1.4}
+                />
+                <text
+                  x={lblPt.x.toFixed(1)}
+                  y={(lblPt.y + 3).toFixed(1)}
+                  textAnchor="middle"
+                  fontSize="8"
+                  fontWeight="700"
+                  fontFamily="ui-monospace, monospace"
+                  fill="#cbd5e1"
+                  opacity="0.82"
+                >
+                  {tick.label}
+                </text>
+              </g>
             );
           })}
-          <text x={383} y={106} textAnchor="middle" fontSize="12" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#94a3b8">L</text>
-          <text x={rcx} y={88} textAnchor="middle" fontSize="12" fontWeight="800" fontFamily="ui-monospace, monospace" fill={steerCentered ? '#34d399' : '#94a3b8'}>0°</text>
-          <text x={481} y={106} textAnchor="middle" fontSize="12" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#94a3b8">R</text>
 
+          {/* Raw phone tilt needle pointing across colored tilt zones */}
           <g
-            data-testid="cluster-steering-wheel"
-            transform={`translate(${rcx} 146) rotate(${(steerPct * 0.9).toFixed(1)})`}
+            data-testid="cluster-tilt-needle"
+            transform={`translate(${scx} ${scy}) rotate(${tiltRotDeg.toFixed(1)})`}
+            style={{ transition: 'transform 60ms linear' }}
           >
-            <circle cx={0} cy={0} r={30} fill="none" stroke="#475569" strokeWidth="7" />
-            <circle cx={0} cy={0} r={30} fill="none" stroke="#0f172a" strokeWidth="4" />
-            <line x1={0} y1={-33} x2={0} y2={-27} stroke={steerColor} strokeWidth="4.5" strokeLinecap="round" />
-            <line x1={-28} y1={2} x2={-9} y2={2} stroke="#94a3b8" strokeWidth="5" strokeLinecap="round" />
-            <line x1={9} y1={2} x2={28} y2={2} stroke="#94a3b8" strokeWidth="5" strokeLinecap="round" />
-            <line x1={0} y1={9} x2={0} y2={28} stroke="#94a3b8" strokeWidth="5" strokeLinecap="round" />
-            <circle cx={0} cy={0} r={10} fill="#1e293b" stroke="#94a3b8" strokeWidth="1.8" />
-            <circle cx={0} cy={0} r={3.5} fill={steerColor} />
+            <line
+              x1={0}
+              y1={-65}
+              x2={0}
+              y2={-88}
+              stroke={tiltColor}
+              strokeWidth="3"
+              strokeLinecap="round"
+            />
+            <polygon points="-5,-92 5,-92 0,-84" fill={tiltColor} stroke="#f8fafc" strokeWidth="0.9" />
           </g>
 
-          <text data-testid="cluster-steer" x={rcx} y={204} textAnchor="middle" fontSize="12" fontWeight="800" fontFamily="ui-monospace, monospace" fill={steerColor}>
+          {/* Semi-transparent GT / Formula racing yoke synced to actual vehicle steering */}
+          <g
+            data-testid="cluster-steering-wheel"
+            transform={`translate(${scx} 152) rotate(${wheelRotDeg.toFixed(1)})`}
+            style={{ transition: 'transform 80ms linear' }}
+          >
+            {/* Outer contoured butterfly yoke body (open top/bottom cutouts, non-round) */}
+            <path
+              d="M -44 -14 C -44 -26 -30 -28 -22 -22 L -14 -16 Q 0 -22 14 -16 L 22 -22 C 30 -28 44 -26 44 -14 L 46 10 C 46 25 32 30 22 23 L 13 17 Q 0 12 -13 17 L -22 23 C -32 30 -46 25 -46 10 Z"
+              fill="rgba(15, 23, 42, 0.56)"
+              stroke="rgba(226, 232, 240, 0.72)"
+              strokeWidth="2.4"
+              strokeLinejoin="round"
+            />
+            {/* Sculpted inner grip cutouts */}
+            <path
+              d="M -33 -12 L -20 -6 Q -18 0 -20 8 L -34 14 C -39 14 -40 8 -40 1 C -40 -6 -38 -12 -33 -12 Z"
+              fill="rgba(2, 6, 23, 0.5)"
+              stroke="rgba(148, 163, 184, 0.45)"
+              strokeWidth="1.2"
+            />
+            <path
+              d="M 33 -12 L 20 -6 Q 18 0 20 8 L 34 14 C 39 14 40 8 40 1 C 40 -6 38 -12 33 -12 Z"
+              fill="rgba(2, 6, 23, 0.5)"
+              stroke="rgba(148, 163, 184, 0.45)"
+              strokeWidth="1.2"
+            />
+            {/* Flat racing top alignment bridge & stripe */}
+            <rect x={-16} y={-20} width={32} height={7} rx={3} fill="rgba(30, 41, 59, 0.78)" stroke="rgba(148, 163, 184, 0.55)" strokeWidth="1" />
+            <rect x={-3} y={-21} width={6} height={9} rx={1.5} fill={steerColor} />
+            {/* Center racing telemetry hub cap */}
+            <rect x={-12} y={-7} width={24} height={15} rx={4} fill="rgba(2, 6, 23, 0.72)" stroke={steerColor} strokeWidth="1.5" />
+            <circle cx={0} cy={0.5} r={3} fill={ledHex} opacity="0.9" />
+            {/* Grip accent stitches */}
+            <line x1={-43} y1={-6} x2={-43} y2={8} stroke={steerColor} strokeWidth="2.4" strokeLinecap="round" opacity="0.7" />
+            <line x1={43} y1={-6} x2={43} y2={8} stroke={steerColor} strokeWidth="2.4" strokeLinecap="round" opacity="0.7" />
+          </g>
+
+          {/* Compact tilt & vehicle steering readouts */}
+          <text
+            data-testid="cluster-tilt-deg"
+            x={scx}
+            y={199}
+            textAnchor="middle"
+            fontSize="10"
+            fontWeight="700"
+            fontFamily="ui-monospace, monospace"
+            fill={tiltColor}
+          >
+            TILT {tiltReadout}
+          </text>
+          <text
+            data-testid="cluster-steer"
+            x={scx}
+            y={215}
+            textAnchor="middle"
+            fontSize="11"
+            fontWeight="800"
+            fontFamily="ui-monospace, monospace"
+            fill={steerColor}
+          >
             {steerReadout}
           </text>
         </g>
 
-        {/* Center primary pod: 240° radial speedometer with blue target highlight & red current hand */}
-        <g data-testid="cluster-pod-center">
-          <circle cx={ccx} cy={ccy} r={94} fill="#020617" opacity="0.7" />
-          <circle cx={ccx} cy={ccy} r={92} fill="url(#bezel-ring)" />
-          <circle cx={ccx} cy={ccy} r={85} fill="url(#dial-glass)" stroke="#0f172a" strokeWidth="2" />
-          <circle cx={ccx} cy={ccy} r={81} fill="none" stroke="#1e293b" strokeWidth="1" />
+        {/* Right pod: clean 240° radial speedometer (blue target highlight + red measured hand, no speed/% overlay) */}
+        <g data-testid="cluster-pod-right">
+          <circle
+            cx={rcx}
+            cy={rcy}
+            r={66}
+            fill="var(--theme-track, #05151e)"
+            stroke="var(--theme-border-subtle, rgba(34, 211, 238, 0.26))"
+            strokeWidth="2"
+          />
 
-          <path d={describeArc(ccx, ccy, cArcR, 150, 390, 1)} fill="none" stroke="#1e293b" strokeWidth="8" strokeLinecap="round" />
+          <path d={describeArc(rcx, rcy, rArcR, 150, 390, 1)} fill="none" stroke="#1e293b" strokeWidth="7" strokeLinecap="round" />
           {targetArcPath && (
             <path
               data-testid="cluster-target-highlight"
               d={targetArcPath}
               fill="none"
               stroke="url(#target-arc-grad)"
-              strokeWidth="9"
+              strokeWidth="8"
               strokeLinecap="round"
-              style={{ filter: 'drop-shadow(0 0 6px rgba(56, 189, 248, 0.7))' }}
+              style={{ filter: 'drop-shadow(0 0 5px rgba(56, 189, 248, 0.7))' }}
             />
           )}
           {Array.from({ length: 17 }, (_, i) => {
             const ang = 150 + (i / 16) * 240;
             const isMaj = i % 4 === 0;
-            const p1 = polarToCartesian(ccx, ccy, isMaj ? 67 : 71, ang);
-            const p2 = polarToCartesian(ccx, ccy, 80, ang);
+            const p1 = polarToCartesian(rcx, rcy, isMaj ? 46 : 50, ang);
+            const p2 = polarToCartesian(rcx, rcy, 58, ang);
             const inTarget = ang <= targetDeg + 0.5 && targetActive;
             return (
               <line
@@ -416,55 +554,57 @@ export function InstrumentCluster({
                 x2={p2.x}
                 y2={p2.y}
                 stroke={inTarget ? '#7dd3fc' : isMaj ? '#cbd5e1' : '#475569'}
-                strokeWidth={isMaj ? 2.4 : 1.3}
+                strokeWidth={isMaj ? 2.2 : 1.2}
                 strokeLinecap="round"
               />
             );
           })}
-          {scaleMarks.map((s) => (
-            <text key={s.label} x={s.x} y={s.y} textAnchor="middle" fontSize="12" fontWeight="700" fontFamily="ui-monospace, monospace" fill="#94a3b8">
-              {s.label}
-            </text>
-          ))}
 
           {/* Blue-ish target speed rim marker */}
           {targetActive && (
             <g
               data-testid="cluster-target-marker"
-              transform={`translate(${ccx} ${ccy}) rotate(${targetDeg.toFixed(1)})`}
+              transform={`translate(${rcx} ${rcy}) rotate(${targetDeg.toFixed(1)})`}
               style={{ transition: 'transform 90ms linear' }}
             >
-              <polygon points="62,-4.5 82,0 62,4.5" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1" />
+              <polygon points="42,-4 60,0 42,4" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="0.9" />
             </g>
           )}
 
           {/* Red current speed hand aligning with target highlight once wheel speed reaches target */}
           <g
             data-testid="cluster-speed-needle"
-            transform={`translate(${ccx} ${ccy}) rotate(${needleDeg.toFixed(1)})`}
+            transform={`translate(${rcx} ${rcy}) rotate(${needleDeg.toFixed(1)})`}
             style={{ transition: 'transform 90ms linear' }}
           >
-            <polygon points="-14,-3 72,-1.3 78,0 72,1.3 -14,3" fill="#ef4444" opacity="0.96" />
-            <circle cx={0} cy={0} r={8} fill="#1e293b" stroke="#94a3b8" strokeWidth="2" />
-            <circle cx={0} cy={0} r={3.2} fill="#ef4444" />
+            <polygon points="-10,-2.6 50,-1.1 56,0 50,1.1 -10,2.6" fill="#ef4444" opacity="0.96" />
+            <circle cx={0} cy={0} r={6.5} fill="#1e293b" stroke="#94a3b8" strokeWidth="1.6" />
+            <circle cx={0} cy={0} r={2.6} fill="#ef4444" />
           </g>
 
-          <rect x={226} y={100} width={88} height={36} rx={7} fill="rgba(2,6,23,0.88)" stroke="#334155" strokeWidth="1" />
-          <text data-testid="cluster-speed-mps" x={ccx} y={117} textAnchor="middle" fontSize="16" fontWeight="900" fontFamily="ui-monospace, monospace" fill="#f8fafc">
-            {speedSignStr}
-            {speedMps.toFixed(2)}
-          </text>
-          <text data-testid="cluster-speed-pct" x={ccx} y={131} textAnchor="middle" fontSize="12" fontWeight="600" fontFamily="ui-monospace, monospace" fill="#94a3b8">
-            {speedPctText}
-          </text>
-
-          <rect x={242} y={176} width={56} height={38} rx={8} fill="url(#gear-win-grad)" stroke={gearBorder} strokeWidth="2" />
-          <text data-testid="cluster-gear" x={ccx} y={203} textAnchor="middle" fontSize="24" fontWeight="900" fontFamily="ui-monospace, monospace" fill={gearColor}>
+          <rect
+            x={426}
+            y={170}
+            width={48}
+            height={34}
+            rx={7}
+            fill="var(--theme-surface-elevated, #0c2836)"
+            stroke={gearBorder}
+            strokeWidth="2"
+          />
+          <text
+            data-testid="cluster-gear"
+            x={rcx}
+            y={195}
+            textAnchor="middle"
+            fontSize="21"
+            fontWeight="900"
+            fontFamily="ui-monospace, monospace"
+            fill={gearColor}
+          >
             {gearLabel}
           </text>
         </g>
-
-        <path d="M 80 56 Q 270 30 460 56" fill="none" stroke="#ffffff" strokeWidth="2" opacity="0.06" strokeLinecap="round" />
       </svg>
     </div>
   );

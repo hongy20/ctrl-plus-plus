@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { DRIVE_GEAR_META, type DriveGear } from '../core/motion-gesture.ts';
+import type { DriveGear } from '../core/motion-gesture.ts';
 
 export interface GearBoxProps {
   activeGear: DriveGear | null;
@@ -21,7 +21,7 @@ const TBAR_SLOTS = [
   { id: '3', label: '3', y: 76, color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)', stroke: '#34d399' },
   { id: '2', label: '2', y: 103, color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)', stroke: '#34d399' },
   { id: '1', label: '1', y: 130, color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)', stroke: '#34d399' },
-  { id: 'N', label: 'N', y: 157, color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.15)', stroke: '#64748b' },
+  { id: 'N', label: 'N', y: 157, color: '#cbd5e1', bg: 'rgba(148, 163, 184, 0.15)', stroke: '#64748b' },
   { id: 'R', label: 'R', y: 184, color: '#fbbf24', bg: 'rgba(245, 158, 11, 0.16)', stroke: '#f59e0b' },
 ] as const;
 
@@ -32,11 +32,10 @@ function toPct(y: number): number {
 }
 
 /**
- * Vertically responsive machined metallic sequential T-bar speed-holding gear shifter
+ * Vertically responsive flat sequential T-bar speed-holding gear shifter
  * supporting direct vertical drag (pointer, touch, keyboard) and right-side label taps
  * across 5 forward gears (1–5), Neutral (N -> smooth stop), and Reverse (R).
- * Uses CSS percentage positioning so the slot, detents, labels, and handle span 100%
- * of any vertical height without distortion or hit-target drift.
+ * Renders a flat rail, centered handle grip icon, and gear labels only (no percentages).
  */
 export function GearBox({
   activeGear,
@@ -101,15 +100,21 @@ export function GearBox({
   return (
     <div
       data-testid="gear-box"
+      data-style="flat"
       data-disabled={disabled ? 'true' : 'false'}
       role="group"
       aria-label="Gear Shifter (T-Bar)"
-      className={`flex h-full w-full ${compact ? 'min-h-0 p-1.5' : 'min-h-52 p-2'} flex-col justify-between gap-1 rounded-xl border border-slate-700 bg-slate-950/80 select-none ${
+      style={{
+        backgroundColor: 'var(--theme-surface, #071c26)',
+        borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+      }}
+      className={`flex h-full w-full ${compact ? 'min-h-0 p-1.5' : 'min-h-52 p-2'} flex-col justify-between gap-1 rounded-xl border select-none ${
         disabled ? 'opacity-80' : ''
       }`}
     >
       <div
-        className={`shrink-0 text-center ${compact ? 'text-xs' : 'text-[10px]'} font-semibold tracking-wider text-slate-300 uppercase`}
+        style={{ color: 'var(--theme-text-muted, #94becb)' }}
+        className={`shrink-0 text-center ${compact ? 'text-xs' : 'text-[10px]'} font-semibold tracking-wider uppercase`}
       >
         {compact ? 'Gearbox' : 'Sequential T-Bar'}
       </div>
@@ -117,16 +122,19 @@ export function GearBox({
       <div
         className={`relative mx-auto w-full max-w-40 flex-1 ${compact ? 'min-h-0' : 'min-h-48'}`}
       >
-        {/* Brushed-steel vertical pill slot bezel stretching 100% of available height */}
+        {/* Flat vertical track rail stretching 100% of available height */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute top-[3%] bottom-[3%] left-[21.8%] w-[20.5%] rounded-full border border-slate-600 shadow-inner"
           style={{
-            background:
-              'linear-gradient(90deg, #334155 0%, #94a3b8 30%, #64748b 50%, #475569 78%, #1e293b 100%)',
+            backgroundColor: 'var(--theme-track, #05151e)',
+            borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
           }}
+          className="pointer-events-none absolute top-[4%] bottom-[4%] left-[25%] w-[14%] rounded-full border"
         >
-          <div className="absolute inset-x-[22%] inset-y-[4%] rounded-full border border-slate-800 bg-[#050a14]" />
+          <div
+            style={{ backgroundColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.28))' }}
+            className="absolute inset-x-[42%] inset-y-[6%] rounded-full opacity-55"
+          />
         </div>
 
         {/* Intermediate sub-ticks */}
@@ -134,38 +142,38 @@ export function GearBox({
           <div
             key={ty}
             aria-hidden="true"
-            style={{ top: `${toPct(ty).toFixed(2)}%` }}
-            className="pointer-events-none absolute left-[52.5%] h-[1.5px] w-[4.5%] -translate-y-1/2 rounded-full bg-slate-600/70"
+            style={{
+              top: `${toPct(ty).toFixed(2)}%`,
+              backgroundColor: 'var(--theme-border-subtle, rgba(148, 163, 184, 0.35))',
+            }}
+            className="pointer-events-none absolute left-[49%] h-[1.5px] w-[5%] -translate-y-1/2 rounded-full"
           />
         ))}
 
-        {/* Main detent ticks, active pill highlight, and gear numerals */}
+        {/* Main detent ticks, flat active pill highlight, and gear labels only (no %) */}
         {TBAR_SLOTS.map((slot) => {
           const isActive = activeSlot === slot.id;
           const yPct = toPct(slot.y);
-          const speedHint =
-            slot.id === 'N'
-              ? '0%'
-              : `${DRIVE_GEAR_META[slot.id].speedPct > 0 ? '+' : ''}${DRIVE_GEAR_META[slot.id].speedPct}%`;
           return (
             <div
               key={slot.id}
               aria-hidden="true"
               style={{ top: `${yPct.toFixed(2)}%` }}
-              className="pointer-events-none absolute right-0 left-[48.7%] flex -translate-y-1/2 items-center"
+              className="pointer-events-none absolute right-0 left-[46%] flex -translate-y-1/2 items-center gap-1.5"
             >
               <span
-                className="h-[2px] w-[15%] shrink-0 rounded-full"
+                className="h-[2px] w-[18%] shrink-0 rounded-full"
                 style={{
                   backgroundColor: isActive
                     ? slot.color
                     : slot.id === 'R'
                       ? '#f59e0b'
-                      : '#64748b',
+                      : 'var(--theme-text-muted, #64748b)',
+                  opacity: isActive ? 1 : 0.65,
                 }}
               />
               <span
-                className="ml-1 flex flex-1 items-center justify-between rounded-md border px-1.5 py-0.5 font-mono leading-none"
+                className="flex flex-1 items-center justify-center rounded-md border px-2 py-0.5 font-mono leading-none"
                 style={{
                   backgroundColor: isActive ? slot.bg : 'transparent',
                   borderColor: isActive ? slot.stroke : 'transparent',
@@ -179,87 +187,63 @@ export function GearBox({
                 >
                   {slot.label}
                 </span>
-                <span
-                  className="text-[9px] font-semibold"
-                  style={{ color: isActive ? '#e2e8f0' : '#64748b' }}
-                >
-                  {speedHint}
-                </span>
               </span>
             </div>
           );
         })}
 
-        {/* Sculpted unstretched 3D T-bar handle positioned by CSS percentage */}
+        {/* Flat T-bar handle with vertically centered symmetric grip icon */}
         <div
           data-testid="tbar-handle"
           aria-hidden="true"
           style={{
             top: `${handlePct.toFixed(2)}%`,
+            backgroundColor: 'var(--theme-surface-elevated, #0c2836)',
+            borderColor: activeMeta.stroke,
             transition:
               tbarDragY !== null ? 'none' : 'top 150ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
-          className="pointer-events-none absolute left-[4%] z-10 w-[55%] -translate-y-1/2"
+          className="pointer-events-none absolute left-[6%] z-10 flex h-7 w-[52%] -translate-y-1/2 items-center justify-center rounded-lg border-2"
         >
-          <svg viewBox="0 0 88 30" className="h-auto w-full overflow-visible">
-            <defs>
-              <linearGradient id="tbar-grip-grad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#64748b" />
-                <stop offset="28%" stopColor="#334155" />
-                <stop offset="72%" stopColor="#0f172a" />
-                <stop offset="100%" stopColor="#1e293b" />
-              </linearGradient>
-              <linearGradient id="tbar-cap-grad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#cbd5e1" />
-                <stop offset="45%" stopColor="#64748b" />
-                <stop offset="100%" stopColor="#1e293b" />
-              </linearGradient>
-            </defs>
-            <rect x="8" y="8" width="72" height="22" rx="9" fill="#000000" opacity="0.45" />
-            <rect
-              x="8"
-              y="4"
-              width="72"
-              height="22"
-              rx="8"
-              fill="url(#tbar-grip-grad)"
-              stroke="#64748b"
-              strokeWidth="1.2"
+          <svg
+            viewBox="0 0 36 16"
+            data-testid="tbar-handle-icon"
+            aria-hidden="true"
+            className="h-4 w-8"
+          >
+            <line
+              x1="6"
+              y1="4"
+              x2="30"
+              y2="4"
+              stroke={activeMeta.color}
+              strokeWidth="2"
+              strokeLinecap="round"
+              opacity="0.7"
             />
-            <rect
-              x="5"
-              y="7"
-              width="7"
-              height="16"
-              rx="3"
-              fill="url(#tbar-cap-grad)"
-              stroke="#94a3b8"
-              strokeWidth="0.6"
+            <line
+              x1="4"
+              y1="8"
+              x2="32"
+              y2="8"
+              stroke={activeMeta.color}
+              strokeWidth="2.4"
+              strokeLinecap="round"
             />
-            <rect
-              x="76"
-              y="7"
-              width="7"
-              height="16"
-              rx="3"
-              fill="url(#tbar-cap-grad)"
-              stroke="#94a3b8"
-              strokeWidth="0.6"
+            <line
+              x1="6"
+              y1="12"
+              x2="30"
+              y2="12"
+              stroke={activeMeta.color}
+              strokeWidth="2"
+              strokeLinecap="round"
+              opacity="0.7"
             />
-            <rect
-              x="22"
-              y="8"
-              width="44"
-              height="4.5"
-              rx="2.2"
-              fill={activeMeta.color}
-              style={{ filter: `drop-shadow(0 0 4px ${activeMeta.color})` }}
-            />
-            <rect x="25" y="8.8" width="38" height="1.4" rx="0.7" fill="#ffffff" opacity="0.55" />
           </svg>
         </div>
 
-        {/* Left slot column: direct vertical pointer/touch/keyboard slider with zero overlapping buttons */}
+        {/* Left slot column: direct vertical pointer/touch/keyboard slider */}
         <div
           data-testid="tbar-track"
           role="slider"

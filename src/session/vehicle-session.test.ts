@@ -754,5 +754,8 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     expect(session.drive.getTargetSpeedMps()).toBe(0);
     await session.drive.setSpeed(0.35);
     expect(session.drive.getTargetSpeedMps()).toBeCloseTo(0.35, 5);
+    expect(session.drive.getCurrentSteerNorm()).toBe(0);
+    adapter.emitMessage(encodePosPacket(0x01, 45));
+    expect(session.drive.getCurrentSteerNorm()).toBeCloseTo(0.5, 4);
   });
 });

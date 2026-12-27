@@ -12,31 +12,27 @@ const ROUTE_ITEMS = [
   {
     route: 'control',
     label: 'Vehicle Control',
-    hash: '#/',
     description: '3-step driving wizard & cockpit',
   },
   {
     route: 'bench',
     label: 'Hardware Bench',
-    hash: '#/bench',
     description: 'Diagnostics & raw BLE logging',
   },
   {
     route: 'motion',
     label: 'Motion Lab',
-    hash: '#/motion',
     description: 'Offline tilt, gearbox & brake lab',
   },
 ] as const satisfies ReadonlyArray<{
   route: AppRoute;
   label: string;
-  hash: string;
   description: string;
 }>;
 
 /**
- * Top-right sandwich navigation drawer listing Vehicle Control, Hardware Bench, and Motion Lab.
- * Shown outside active Step 3 driving sessions.
+ * Top-right sandwich navigation drawer listing Vehicle Control, Hardware Bench, and Motion Lab
+ * without exposing URL hash/path strings. Uses a symmetric inline SVG icon for exact vertical centering.
  */
 export function NavigationMenu({ currentRoute, onNavigate }: NavigationMenuProps) {
   const [open, setOpen] = useState(false);
@@ -49,9 +45,22 @@ export function NavigationMenu({ currentRoute, onNavigate }: NavigationMenuProps
         aria-label="Open navigation menu"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700 bg-slate-900/90 text-lg font-bold text-slate-100 shadow hover:bg-slate-800"
+        style={{
+          backgroundColor: 'var(--theme-surface, #071c26)',
+          borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+        }}
+        className="flex h-10 w-10 items-center justify-center rounded-xl border text-slate-100 shadow transition hover:brightness-115"
       >
-        ☰
+        <svg
+          viewBox="0 0 24 24"
+          data-testid="nav-menu-icon"
+          aria-hidden="true"
+          className="h-5 w-5"
+        >
+          <line x1="4" y1="6" x2="20" y2="6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+          <line x1="4" y1="12" x2="20" y2="12" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+          <line x1="4" y1="18" x2="20" y2="18" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+        </svg>
       </button>
 
       {open && (
@@ -65,7 +74,11 @@ export function NavigationMenu({ currentRoute, onNavigate }: NavigationMenuProps
           <nav
             data-testid="nav-menu-drawer"
             aria-label="Main navigation"
-            className="absolute top-12 right-0 z-40 w-64 space-y-1.5 rounded-2xl border border-slate-700 bg-slate-900 p-2.5 shadow-2xl"
+            style={{
+              backgroundColor: 'var(--theme-surface-elevated, #0c2836)',
+              borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+            }}
+            className="absolute top-12 right-0 z-40 w-64 space-y-1.5 rounded-2xl border p-2.5 shadow-2xl"
           >
             {ROUTE_ITEMS.map((item) => {
               const active = currentRoute === item.route;
@@ -82,27 +95,36 @@ export function NavigationMenu({ currentRoute, onNavigate }: NavigationMenuProps
                   style={
                     active
                       ? {
-                          borderColor: 'var(--theme-accent-border, rgba(56, 189, 248, 0.72))',
-                          backgroundColor: 'var(--theme-accent-soft, rgba(14, 165, 233, 0.16))',
-                          color: 'var(--theme-accent-text, #e0f2fe)',
+                          borderColor: 'var(--theme-accent-border, rgba(34, 211, 238, 0.72))',
+                          backgroundColor: 'var(--theme-accent-soft, rgba(34, 211, 238, 0.16))',
+                          color: 'var(--theme-accent-text, #cffafe)',
                         }
-                      : undefined
+                      : {
+                          backgroundColor: 'var(--theme-surface, #071c26)',
+                          borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+                        }
                   }
                   className={`flex w-full flex-col rounded-xl border px-3 py-2 text-left transition ${
-                    active
-                      ? ''
-                      : 'border-slate-800 bg-slate-950/60 text-slate-200 hover:bg-slate-800'
+                    active ? '' : 'text-slate-100 hover:brightness-115'
                   }`}
                 >
-                  <span className="flex items-center justify-between text-sm font-bold">
-                    <span>{item.label}</span>
-                    <span className="font-mono text-xs text-slate-400">{item.hash}</span>
+                  <span className="text-sm font-bold">{item.label}</span>
+                  <span
+                    style={{ color: active ? undefined : 'var(--theme-text-muted, #94becb)' }}
+                    className={`text-xs ${active ? 'opacity-85' : ''}`}
+                  >
+                    {item.description}
                   </span>
-                  <span className="text-xs text-slate-400">{item.description}</span>
                 </button>
               );
             })}
-            <p className="border-t border-slate-800 px-2 pt-2 text-[11px] text-slate-400">
+            <p
+              style={{
+                borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+                color: 'var(--theme-text-muted, #94becb)',
+              }}
+              className="border-t px-2 pt-2 text-[11px]"
+            >
               Switching views disconnects any active Bluetooth hub session.
             </p>
           </nav>

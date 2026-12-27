@@ -190,6 +190,7 @@ export class VehicleSession {
     getCurrentSpeedMps: () => number;
     getTargetSpeedMps: () => number;
     getMaxSpeedMps: () => number;
+    getCurrentSteerNorm: () => number;
     runUTurn: (direction?: UTurnDirection) => Promise<UTurnResult>;
     runRecoveryManeuver: (kind: RecoveryManeuverKind) => Promise<RecoveryManeuverResult>;
     isManeuverActive: () => boolean;
@@ -304,6 +305,7 @@ export class VehicleSession {
       getCurrentSpeedMps: () => this.driver.getCurrentSpeedMps(),
       getTargetSpeedMps: () => this.driver.getTargetSpeedMps(),
       getMaxSpeedMps: () => this.driver.getMaxSpeedMps(),
+      getCurrentSteerNorm: () => this.driver.getCurrentSteerNorm(),
       runUTurn: (direction = 'left') =>
         this.runLogged('drive.runUTurn', () => this.driver.runUTurn(direction), direction),
       runRecoveryManeuver: (kind) =>

@@ -185,9 +185,11 @@ describe('DriveStep (src/components/DriveStep.tsx)', () => {
     expect(container.querySelector('[data-testid="wizard-step-3-cockpit"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="mock-nav-menu"]')).toBeNull();
     expect(container.querySelector('[data-testid="vehicle-stage"]')).toBeNull();
-    expect(container.querySelector('[data-testid="estop-icon"]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-testid="cockpit-estop-btn"]')).toHaveLength(1);
+    const consoleTray = container.querySelector('[data-testid="next-move-console"]') as HTMLElement;
+    expect(consoleTray.querySelector('[data-testid="cockpit-estop-btn"]')).not.toBeNull();
+    expect(consoleTray.querySelector('[data-testid="estop-icon"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="instrument-cluster"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="next-move-console"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="brake-pedal"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="gear-box"]')).not.toBeNull();
   });
