@@ -340,13 +340,8 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
   });
 
-  it('prevents tilt BLE backlog during rapid reversal, stops cleanly on brake hold, copies minified logs, and exits cleanly from E-STOP', async () => {
+  it('prevents tilt BLE backlog during rapid reversal, stops cleanly on brake hold, and exits cleanly from E-STOP', async () => {
     Object.defineProperty(screen, 'orientation', { configurable: true, value: { angle: 90 } });
-    const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
-    });
 
     const adapter = new MockHubAdapter('hub-e2e-tilt-brake', 'Buggy');
     const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
@@ -416,18 +411,11 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     expect(session.getState()).toBe('READY');
     expect(container.querySelector('[data-testid="cluster-gear"]')?.textContent).toBe('N');
 
-    // E-STOP -> Copy Logs (minified single-line JSON) -> Exit cleanly to Step 1
+    // E-STOP -> Exit cleanly to Step 1
     await act(async () => {
       (container.querySelector('[data-testid="cockpit-estop-btn"]') as HTMLButtonElement).click();
       await flushMicrotasks();
     });
-    await act(async () => {
-      (container.querySelector('[data-testid="estop-copy-logs-btn"]') as HTMLButtonElement).click();
-      await flushMicrotasks();
-    });
-    const copied = (writeText.mock.calls[0] as unknown as [string])[0];
-    expect(copied).not.toContain('\n');
-    expect(JSON.parse(copied).entries.length).toBeGreaterThan(0);
 
     await act(async () => {
       (container.querySelector('[data-testid="estop-exit-btn"]') as HTMLButtonElement).click();

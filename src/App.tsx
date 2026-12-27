@@ -3,7 +3,6 @@ import { BenchApp } from './bench/BenchApp.tsx';
 import { MotionLab } from './bench/MotionLab.tsx';
 import { CalibrateStep } from './components/CalibrateStep.tsx';
 import { ConnectStep } from './components/ConnectStep.tsx';
-import { CopyLogsButton } from './components/CopyLogsButton.tsx';
 import { DriveStep } from './components/DriveStep.tsx';
 import { NavigationMenu, type AppRoute } from './components/NavigationMenu.tsx';
 import { installMobileLifecycleGuards } from './lifecycle/mobile-guards.ts';
@@ -51,8 +50,7 @@ export function App({ session }: AppProps) {
         void session.hub.disconnect().catch(() => undefined);
       }
       session.hub.clearUnexpectedDisconnect();
-      // Temporary bench debugging: keep logging ON for #/ and #/bench, OFF for #/motion.
-      session.debugLog.setEnabled(nextRoute === 'control' || nextRoute === 'bench');
+      session.debugLog.setEnabled(nextRoute === 'bench');
       setWizardStep(1);
       setStep3Started(false);
       setControlResetKey((k) => k + 1);
@@ -69,7 +67,7 @@ export function App({ session }: AppProps) {
 
     const initialRoute = parseHashRoute(window.location.hash);
     activeRouteRef.current = initialRoute;
-    session.debugLog.setEnabled(initialRoute === 'control' || initialRoute === 'bench');
+    session.debugLog.setEnabled(initialRoute === 'bench');
     setRoute(initialRoute);
 
     const onHashChange = () => {
@@ -194,7 +192,6 @@ export function App({ session }: AppProps) {
             >
               Restart
             </button>
-            <CopyLogsButton session={session} testId="fault-copy-logs-btn" route="control-fault" />
           </div>
         </div>
       )}

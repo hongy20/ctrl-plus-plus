@@ -113,7 +113,7 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     });
   };
 
-  it('defaults to Step 1 with temporary debugLog ON, keeps ON on #/bench, OFF on #/motion, and disconnects on every route switch', async () => {
+  it('defaults to Step 1 with debugLog OFF, enables debugLog on #/bench, disables on #/motion, and disconnects on every route switch', async () => {
     const adapter = new MockHubAdapter('hub-app', 'Buggy');
     const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
 
@@ -123,7 +123,7 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
 
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
-    expect(session.debugLog.isEnabled()).toBe(true);
+    expect(session.debugLog.isEnabled()).toBe(false);
 
     // Connect on #/
     await act(async () => {
@@ -162,11 +162,11 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     expect(session.debugLog.isEnabled()).toBe(false);
     expect(container.querySelector('[data-testid="motion-lab"]')).not.toBeNull();
 
-    // Return to #/: resets cleanly to Step 1 with temporary debugLog ON
+    // Return to #/: resets cleanly to Step 1 with debugLog OFF
     await openMenuAndClick('control');
     expect(window.location.hash).toBe('#/');
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
-    expect(session.debugLog.isEnabled()).toBe(true);
+    expect(session.debugLog.isEnabled()).toBe(false);
   });
 
   it('hides sandwich menu during Step 3 driving & E-STOP overlay, and overrides with Restart fault overlay on disconnect/low-battery', async () => {

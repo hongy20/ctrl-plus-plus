@@ -7,15 +7,15 @@ Provides the root three-step vehicle control wizard with hub setup, calibration,
 ## ADDED Requirements
 
 ### Requirement: Root workspace routing, navigation menu, and route-change disconnection
-The app root SHALL open Vehicle Control at Step 1. A top-right navigation menu SHALL show on Steps 1–2, Step 3 standby, Hardware Bench, and Motion Lab, and hide once driving starts. Switching workspaces SHALL disconnect Bluetooth and reset Vehicle Control to Step 1 on return. Diagnostic trace export SHALL produce minified single-line JSON. While temporary bench debugging is active, logging SHALL start enabled on Vehicle Control and Hardware Bench and off on Motion Lab.
+The app root SHALL open Vehicle Control at Step 1 with diagnostic logging off. A top-right navigation menu SHALL show on Steps 1–2, Step 3 standby, Hardware Bench, and Motion Lab, and hide once driving starts. Switching workspaces SHALL disconnect Bluetooth and reset Vehicle Control to Step 1 on return. Hardware Bench SHALL turn diagnostic logging on automatically, and trace export SHALL output minified single-line JSON.
 
-#### Scenario: App root opens Vehicle Control at Step 1 with temporary diagnostic logging enabled
-- **WHEN** the user opens the app root during temporary bench debugging.
-- **THEN** Vehicle Control displays Step 1, the top-right navigation menu is visible, and diagnostic logging starts enabled so minified trace logs can be copied from Step 3 standby or overlays.
+#### Scenario: App root opens Vehicle Control at Step 1 with diagnostic logging off
+- **WHEN** the user opens the app root.
+- **THEN** Vehicle Control displays Step 1, the top-right navigation menu is visible, and diagnostic logging starts off by default.
 
 #### Scenario: Switching among workspaces disconnects Bluetooth and resets Vehicle Control to Step 1
 - **WHEN** a hub is connected in Vehicle Control, Hardware Bench, or Motion Lab and the user switches to a different workspace via the top-right navigation menu.
-- **THEN** the app disconnects the active hub link immediately. Selecting Hardware Bench enables diagnostic logging automatically, selecting Motion Lab turns diagnostic logging off, and returning to Vehicle Control opens Step 1 disconnected.
+- **THEN** the app disconnects the active hub link immediately. Selecting Hardware Bench enables diagnostic logging automatically with minified single-line JSON trace export, selecting Motion Lab or Vehicle Control turns diagnostic logging off, and returning to Vehicle Control opens Step 1 disconnected.
 
 #### Scenario: Navigation menu stays hidden during active Step 3 driving
 - **WHEN** the user starts the Step 3 driving session.

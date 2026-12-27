@@ -81,9 +81,8 @@ isInverted   = uz < INVERTED_Z_THRESHOLD
   - `BenchApp` U-turns are designed and tested to finish stopped in `READY` on a bench or tight floor. Keeping driver maneuvers ending stopped and centered in `READY` preserves `autonomous-u-turn` compatibility and lets `DriveStep` check `result.completed && result.reason === 'target_reached' && session.getState() === 'READY' && session.getCapabilities().canDrive` before calling `session.drive.setSpeed(0.20 * session.drive.getMaxSpeedMps())` and updating `activeGear = '1'`. Heading Hold then naturally locks onto the post-turn heading once `1st` gear accelerates with centered steering.
 
 ### 4. Hash Routing, Navigation Menu & Debug Logging Defaults (`src/main.tsx`, `src/App.tsx`, `src/components/NavigationMenu.tsx`, `src/bench/BenchApp.tsx`)
-- `src/main.tsx`: construct `new DebugLogger({ enabled: true })` (temporarily enabled for Task `6.3` bench debugging; to be reverted to `false` before archive) and render `<App session={session} />`.
+- `src/main.tsx`: construct `new DebugLogger({ enabled: false })` and render `<App session={session} />`.
 - `DebugLogger.exportTraceJson()` (`src/core/debug-logger.ts`): outputs minified single-line JSON (`JSON.stringify(trace)` without indentation) to keep pasted mobile debug traces compact.
-- `VehicleSession.debugLog.record(...)` (`src/session/vehicle-session.ts`): forwards throttled UI diagnostics (such as `tilt:sample` snapshots) without breaking layer boundaries.
 - `src/App.tsx`:
   - Parse `window.location.hash` into `type AppRoute = 'control' | 'bench' | 'motion'` (`'#/bench'` → `'bench'`, `'#/motion'` → `'motion'`, anything else / empty / `'#/'` → `'control'`).
   - Install `installMobileLifecycleGuards(session)` once at app level so tab-hidden E-STOP and `pagehide` fail-safe apply across all routes.
@@ -91,7 +90,7 @@ isInverted   = uz < INVERTED_Z_THRESHOLD
   - On route change (`navigate(next)` or `hashchange`):
     1. Set `suppressFullscreenEStop` guard if leaving active Step 3 so exiting fullscreen does not flash E-STOP.
     2. If `session.getState() !== 'DISCONNECTED'`, call `void session.hub.disconnect().catch(() => undefined)` (voluntary disconnect safely brakes/stops before closing BLE).
-    3. Toggle `session.debugLog.setEnabled(next === 'control' || next === 'bench')` (temporary bench debugging keeps `#/` enabled and `#/motion` disabled; logs are preserved across `Exit`/`Restart`/route changes).
+    3. Toggle `session.debugLog.setEnabled(nextRoute === 'bench')` (default off on `#/` and `#/motion`, auto-on on `#/bench`).
     4. Exit fullscreen if currently active when moving to `'bench'`, `'motion'`, or restarting `'control'`.
   - `handleCockpitExit()`: exits fullscreen silently, resets `wizardStep = 1` / `step3Started = false` / `controlResetKey += 1` synchronously before calling `session.hub.disconnect()` so the disconnect fault overlay never flashes.
 - `src/components/NavigationMenu.tsx`: fixed-position top-right sandwich icon (`☰`) drawer listing `Vehicle Control (#/)`, `Hardware Bench (#/bench)`, and `Motion Lab (#/motion)` with a concise note that switching routes disconnects BLE. Rendered by `App` on `'bench'`, `'motion'`, and by Wizard Steps 1, 2, and 3 pre-session standby — **never** rendered once Step 3 driving starts (including the Step 3 E-STOP `Resume` overlay).
@@ -111,22 +110,20 @@ isInverted   = uz < INVERTED_Z_THRESHOLD
 - Reads `window.screen.orientation?.angle` with non-zero fallback to legacy `window.orientation` (avoiding `0°` mismatches on browsers where `screen.orientation.angle` stays `0`), runs `extractRollFromOrientation(beta, gamma, angle)` and `computeEasedSteering(roll.rollRightDeg, TILT_DEADZONE_DEG, TILT_MAX_DEG)`.
 - Exposes live display `{ steerPct, isCentered, isInverted }` to `InstrumentCluster` on every tick, while **suppressing** `session.drive.setSteering(...)` whenever `session.drive.isManeuverActive()` is `true` so slight hand tilt never aborts an autonomous maneuver.
 - Quantizes steering output to `2%` (`0.02`) steps and enforces **strict single-in-flight latest-value coalescing** (`inFlightRef` + `desiredNormRef`) plus `STEER_COALESCE_INTERVAL_MS` (`50 ms`) spacing so slow BLE GATT writes never accumulate a stale `ordinaryQueue` backlog; sign reversals and `0%` deadzone/flip flush immediately when no write is in flight.
-- Records throttled `tilt:sample` snapshots via `session.debugLog.record(...)` when logging is enabled (`>= 10%` delta, center return, or sign flip).
 - `VehicleDriver` tracks `manualSteerInFlightCount` and `steerCorrectionInFlight` so `maybeCorrectSteerTarget` never queues competing corrections behind an active manual steering write.
 
 ### 7. Wizard Components & Reusable Control Sizing
-- `src/components/CopyLogsButton.tsx`: temporary bench-debugging button exporting minified JSON trace with device orientation/viewport metadata via Clipboard API + hidden-textarea `execCommand('copy')` + selectable read-only fallback input.
 - `src/components/ConnectStep.tsx` (Step 1): portrait/landscape responsive card using `session.hub`, displaying hub name, curved battery `%` + `V`, temp `°C`, `Alkaline`/`NiMH` selector, 10-color LED swatch grid, `Disconnect`, and `Next`. When `session.drive.isLowBatteryCutoff()` or `batteryPct < LOW_BATTERY_CUTOFF_PCT` on Step 1, renders an inline low-battery warning, disables `Next`, and leaves chemistry switching + `Disconnect` enabled (no `Restart` overlay on Step 1).
 - `src/components/CalibrateStep.tsx` (Step 2): `Back` (to Step 1), required `Calibrate Steering` with a reserved summary slot (`Steering Cal: --` when empty), collapsible `Optional: 1m Distance Cal` section (collapsed by default) reusing `DistanceCalRuler`, `Start 1m Drive`, and `Save`, and `Next` disabled until `session.drive.isSteeringReady()`.
 - `src/components/DriveStep.tsx` (Step 3):
-  - **Pre-session standby** (`!sessionStarted`): responsive portrait/landscape card matching the `Resume` overlay style, top-right `NavigationMenu`, readiness summary (LED dot, name, battery `%`, temp `°C`, steering check), inactive tilt steering, large `▶ Start` CTA, and temporary `Copy Logs` button.
+  - **Pre-session standby** (`!sessionStarted`): responsive portrait/landscape card matching the `Resume` overlay style, top-right `NavigationMenu`, readiness summary (LED dot, name, battery `%`, temp `°C`, steering check), inactive tilt steering, and large `▶ Start` CTA.
   - **Active landscape cockpit** (`sessionStarted`): `h-dvh w-screen overflow-hidden grid grid-cols-[20%_60%_20%] gap-2 p-2` with zero scrolling and zero `NavigationMenu`:
     - Left: manual `🛑 E-STOP` button + `<BrakePedal compact ... />`.
     - Center: read-only `<InstrumentCluster ... />` (`flex-1 min-h-0 pointer-events-none`) + separated `<NextMoveConsole ... />` (`shrink-0 h-14`).
     - Right: `<GearBox compact ... />`.
   - **Overlays:**
-    - Unrecoverable fault (`state === 'DISCONNECTED'` or `session.drive.isLowBatteryCutoff()`) ALWAYS takes precedence over the recoverable E-STOP `Resume` overlay on Steps 2 and 3, displaying the fault message, `Restart` (exits fullscreen silently and resets to Step 1), and temporary `Copy Logs`.
-    - Recoverable E-STOP (`state === 'EMERGENCY_STOP' && !isLowBatteryCutoff && connected`) shows the overlay (no menu) with side-by-side **`Exit`** (exits fullscreen silently, disconnects BLE, returns to Step 1) and **`▶ Resume`** (calls `enterCockpit()` and `session.drive.resetEmergencyStop()`), plus temporary `Copy Logs`.
+    - Unrecoverable fault (`state === 'DISCONNECTED'` or `session.drive.isLowBatteryCutoff()`) ALWAYS takes precedence over the recoverable E-STOP `Resume` overlay on Steps 2 and 3, displaying the fault message and `Restart` (exits fullscreen silently and resets to Step 1).
+    - Recoverable E-STOP (`state === 'EMERGENCY_STOP' && !isLowBatteryCutoff && connected`) shows the overlay (no menu) with side-by-side **`Exit`** (exits fullscreen silently, disconnects BLE, returns to Step 1) and **`▶ Resume`** (calls `enterCockpit()` and `session.drive.resetEmergencyStop()`).
 - `src/components/InstrumentCluster.tsx`: pure read-only SVG (`viewBox="0 0 540 246"`, zero buttons, zero `VehicleStage`) rendering the curved binnacle hood, hub-LED ambient brow glow, 6 permanently etched top warning telltale lamps (`HUB`, `HOLD`, `(!)`, `⚠ FWD/REV/STL`, `↻ AUTO`, `FLIP`), left `E–F` battery + `C–H` temperature arc pod with numeric readouts, center `240°` radial speedometer dial with needle + `m/s` & `%` digital backing pill + gear window (`R`, `N`, `1`–`5`), and right steering angle arc with rotating 3-spoke sport steering wheel.
 - `src/components/NextMoveConsole.tsx`: fixed `h-14` switch strip rendering compact icon buttons with clear `aria-label` / `title`:
   - `blockedDirection === 'forward'`: `↶ 90°` (`reverse_left_90`), `↺ 180°` (`reverse_uturn_180`), `↷ 90°` (`reverse_right_90`).
@@ -138,10 +135,10 @@ isInverted   = uz < INVERTED_Z_THRESHOLD
 
 ### 8. Layer & Error-State Precedence Summary
 ```text
-Priority 1 (Step 2 & 3): DISCONNECTED or Low-Battery Cutoff -> Fault Overlay ("Restart" -> Step 1 + temp Copy Logs)
+Priority 1 (Step 2 & 3): DISCONNECTED or Low-Battery Cutoff -> Fault Overlay ("Restart" -> Step 1)
 Priority 2 (Step 1):     Low-Battery Cutoff                 -> Inline warning, Next disabled, Chemistry active
-Priority 3 (Step 3):     EMERGENCY_STOP (recoverable)       -> E-STOP Overlay ("Exit" -> Step 1 disconnect, "Resume" -> fullscreen + READY + temp Copy Logs)
-Priority 4 (Step 3):     !sessionStarted                    -> Pre-Session Standby ("Start" + Sandwich Menu + temp Copy Logs)
+Priority 3 (Step 3):     EMERGENCY_STOP (recoverable)       -> E-STOP Overlay ("Exit" -> Step 1 disconnect, "Resume" -> fullscreen + READY)
+Priority 4 (Step 3):     !sessionStarted                    -> Pre-Session Standby ("Start" + Sandwich Menu)
 Priority 5 (Step 3):     Active Fullscreen Landscape        -> 3-Pod Binnacle + NextMoveConsole + Brake/Gear (no Menu)
 ```
 

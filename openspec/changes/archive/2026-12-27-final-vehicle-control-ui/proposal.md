@@ -8,7 +8,7 @@
 
 - Removed the outdated un-applied `mobile-cockpit-ui` change directory (already deleted prior to this proposal); this combined change replaces it for both #69 and #67.
 - **Root Routing & Navigation (**BREAKING** for root route):**
-  - Change the root entry point (`src/main.tsx`) from `BenchApp` to a new hash-routed `App` shell (`#/`, `#/bench`, `#/motion`). Export diagnostic traces as minified single-line JSON. Temporarily enable logging on `#/` alongside `#/bench` with `Copy Logs` buttons on Step 3 standby, E-STOP overlay, and fault overlay during physical bench debugging (to be reverted before archiving).
+  - Change the root entry point (`src/main.tsx`) from `BenchApp` to a new hash-routed `App` shell (`#/`, `#/bench`, `#/motion`) with `DebugLogger` disabled by default (auto-enabled only on `#/bench`) and minified single-line JSON trace export.
   - Add a top-right sandwich navigation menu visible on Wizard Steps 1–2, Step 3 pre-session standby, `#/bench`, and `#/motion`, and strictly hidden once the Step 3 driving session starts.
   - Disconnect any active BLE hub connection on every workspace route change; returning to `#/` always restarts at Step 1.
   - Remove `BenchApp`'s internal `Hardware Bench | Motion Lab` workspace switcher since navigation now lives in the top-level menu.

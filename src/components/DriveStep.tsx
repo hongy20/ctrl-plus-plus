@@ -9,7 +9,6 @@ import { useCockpitFullscreen } from '../hooks/use-cockpit-fullscreen.ts';
 import { useCockpitTilt } from '../hooks/use-cockpit-tilt.ts';
 import type { VehicleSession } from '../session/vehicle-session.ts';
 import { BrakePedal } from './BrakePedal.tsx';
-import { CopyLogsButton } from './CopyLogsButton.tsx';
 import { GearBox } from './GearBox.tsx';
 import { InstrumentCluster } from './InstrumentCluster.tsx';
 import { NextMoveConsole } from './NextMoveConsole.tsx';
@@ -304,8 +303,6 @@ export function DriveStep({
           >
             ▶ Start
           </button>
-
-          <CopyLogsButton session={session} testId="standby-copy-logs-btn" route="control-standby" />
         </div>
       </section>
     );
@@ -436,7 +433,6 @@ export function DriveStep({
                 ▶ Resume
               </button>
             </div>
-            <CopyLogsButton session={session} testId="estop-copy-logs-btn" route="control-estop" />
           </div>
         </div>
       )}

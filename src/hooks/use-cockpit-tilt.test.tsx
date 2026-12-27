@@ -55,11 +55,9 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     Object.defineProperty(screen, 'orientation', { configurable: true, value: { angle: 90 } });
 
     const setSteering = vi.fn(async () => undefined);
-    const logRecord = vi.fn();
     const session = {
       getCapabilities: () => ({ canSteer: true }),
       drive: { setSteering, isManeuverActive: () => false },
-      debugLog: { isEnabled: () => true, record: logRecord },
     } as unknown as VehicleSession;
 
     let api!: CockpitTiltState;
@@ -85,7 +83,6 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     expect(api.isCentered).toBe(false);
     expect(setSteering).toHaveBeenCalledTimes(1);
     expect(setSteering).toHaveBeenLastCalledWith(0.76);
-    expect(logRecord).toHaveBeenCalledTimes(1);
 
     // Rapid follow-up within coalesce window defers until interval expires
     await act(async () => {
@@ -119,7 +116,6 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     const session = {
       getCapabilities: () => ({ canSteer: true }),
       drive: { setSteering, isManeuverActive: () => false },
-      debugLog: { isEnabled: () => false, record: vi.fn() },
     } as unknown as VehicleSession;
 
     await act(async () => {
@@ -165,7 +161,6 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     const session = {
       getCapabilities: () => ({ canSteer: true }),
       drive: { setSteering, isManeuverActive: () => false },
-      debugLog: { isEnabled: () => false, record: vi.fn() },
     } as unknown as VehicleSession;
 
     let api!: CockpitTiltState;
@@ -189,7 +184,6 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     const session = {
       getCapabilities: () => ({ canSteer: true }),
       drive: { setSteering, isManeuverActive: () => maneuverActive },
-      debugLog: { isEnabled: () => false, record: vi.fn() },
     } as unknown as VehicleSession;
 
     let api!: CockpitTiltState;

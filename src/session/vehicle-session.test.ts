@@ -254,6 +254,7 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
     expect(session.debugLog.getEntries().some((e) => e.dir === 'err')).toBe(true);
 
     const traceJson = session.debugLog.exportTraceJson({ note: 'bench-trace' });
+    expect(traceJson).not.toContain('\n');
     const parsed = JSON.parse(traceJson) as { version: number; meta?: { note?: string }; entries: unknown[] };
     expect(parsed.version).toBe(1);
     expect(parsed.meta?.note).toBe('bench-trace');
@@ -748,11 +749,6 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
             e.tag === 'drive.runRecoveryManeuver' &&
             e.detail === 'forward_right_90',
         ),
-    ).toBe(true);
-
-    session.debugLog.record({ dir: 'cmd', tag: 'tilt:sample', detail: 'b=0,g=15' });
-    expect(
-      session.debugLog.getEntries().some((e) => e.tag === 'tilt:sample' && e.detail === 'b=0,g=15'),
     ).toBe(true);
   });
 });

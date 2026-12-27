@@ -62,8 +62,6 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
   const desiredNormRef = useRef<number | null>(null);
   const lastSentNormRef = useRef<number | null>(null);
   const lastSentAtRef = useRef(0);
-  const lastLoggedNormRef = useRef<number | null>(null);
-  const latestSampleDetailRef = useRef<string>('');
   const coalesceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   enabledRef.current = enabled;
@@ -95,7 +93,6 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
       clearCoalesceTimer();
       desiredNormRef.current = null;
       lastSentNormRef.current = null;
-      lastLoggedNormRef.current = null;
       setSteerState({ steerPct: 0, isCentered: true, isInverted: false });
       return undefined;
     }
@@ -139,23 +136,6 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
       lastSentNormRef.current = target;
       lastSentAtRef.current = Date.now();
 
-      if (session.debugLog.isEnabled()) {
-        const lastLogged = lastLoggedNormRef.current;
-        const shouldLog =
-          lastLogged === null ||
-          Math.abs(target - lastLogged) >= 0.1 ||
-          (target === 0 && lastLogged !== 0) ||
-          Math.sign(target) !== Math.sign(lastLogged);
-        if (shouldLog) {
-          lastLoggedNormRef.current = target;
-          session.debugLog.record({
-            dir: 'cmd',
-            tag: 'tilt:sample',
-            detail: latestSampleDetailRef.current,
-          });
-        }
-      }
-
       void session.drive
         .setSteering(target)
         .catch(() => undefined)
@@ -178,7 +158,6 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
       }
 
       if (sample.isInverted) {
-        latestSampleDetailRef.current = `b=${event.beta.toFixed(1)},g=${event.gamma.toFixed(1)},ang=${angle},roll=${sample.rollRightDeg.toFixed(1)},pct=0,flip=1`;
         setSteerState((prev) =>
           prev.steerPct === 0 && prev.isCentered && prev.isInverted
             ? prev
@@ -194,7 +173,6 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
       const quantizedNorm = quantizedPct === 0 ? 0 : quantizedPct / 100;
       const isCentered = quantizedPct === 0;
 
-      latestSampleDetailRef.current = `b=${event.beta.toFixed(1)},g=${event.gamma.toFixed(1)},ang=${angle},roll=${sample.rollRightDeg.toFixed(1)},pct=${quantizedPct}`;
       setSteerState((prev) =>
         prev.steerPct === quantizedPct && prev.isCentered === isCentered && !prev.isInverted
           ? prev
