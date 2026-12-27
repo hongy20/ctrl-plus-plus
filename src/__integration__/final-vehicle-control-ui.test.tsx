@@ -129,6 +129,8 @@ async function enterCockpit(container: HTMLDivElement, adapter: MockHubAdapter) 
   });
 
   expect(container.querySelector('[data-testid="wizard-step-3-standby"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="app-header-brand"]')?.textContent).toBe('Ctrl++');
+  expect(container.querySelector('[data-testid="wizard-stepper"]')?.getAttribute('data-step')).toBe('3');
   expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
 
   await act(async () => {
@@ -137,6 +139,7 @@ async function enterCockpit(container: HTMLDivElement, adapter: MockHubAdapter) 
   });
 
   expect(container.querySelector('[data-testid="wizard-step-3-cockpit"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="app-top-header"]')).toBeNull();
   expect(container.querySelector('[data-testid="nav-menu-button"]')).toBeNull();
   expect(container.querySelector('[data-testid="vehicle-stage"]')).toBeNull();
 }
@@ -215,24 +218,54 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     expect(requestFullscreenMock).toHaveBeenCalledTimes(1);
     expect(session.hub.getProfile()?.batteryType).toBe('nimh');
     expect(session.hub.getProfile()?.ledColor).toBe('green');
+    expect(document.documentElement.getAttribute('data-led-theme')).toBe('green');
+    expect(container.querySelector('[data-testid="app-top-header"]')).toBeNull();
+    expect(container.querySelector('[data-testid="telltale-flip"]')).toBeNull();
+    expect(container.querySelector('[data-testid="estop-icon"]')).not.toBeNull();
 
     // Drive forward in 3rd gear and stall
     await act(async () => {
       (container.querySelector('[data-testid="gear-btn-3"]') as HTMLButtonElement).click();
       await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="cluster-target-highlight"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="cluster-target-marker"]')).not.toBeNull();
+
+    await act(async () => {
       await triggerDriveStall(adapter, 0);
     });
 
     expect(session.drive.isBlocked()).toBe(true);
     expect(session.drive.getBlockedDirection()).toBe('forward');
     expect(container.querySelector('[data-testid="telltale-stall"]')?.textContent).toContain('FWD');
-    expect(container.querySelector('[data-testid="next-move-reverse_left_90"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="next-move-reverse_uturn_180"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="next-move-reverse_right_90"]')).not.toBeNull();
+    // All 7 maneuver icons stay centered; forward stall enables only 3 reverse escapes & prohibits U-turns
+    expect(container.querySelectorAll('[data-testid="next-move-console"] button')).toHaveLength(7);
+    expect(
+      (container.querySelector('[data-testid="next-move-reverse_left_90"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(
+      (container.querySelector('[data-testid="next-move-reverse_uturn_180"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(
+      (container.querySelector('[data-testid="next-move-reverse_right_90"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(
+      (container.querySelector('[data-testid="next-move-uturn-left"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      container
+        .querySelector('[data-testid="next-move-uturn-left"]')
+        ?.getAttribute('data-prohibited'),
+    ).toBe('true');
     expect(container.querySelector('[data-testid="cluster-gear"]')?.textContent).toBe('N');
 
     // Trigger reverse_right_90 recovery maneuver
     const steerSpy = vi.spyOn(session.drive, 'setSteering');
+    // Phase A: start maneuver, verify tilt suppression, enter reverse clearance leg
     await act(async () => {
       (
         container.querySelector('[data-testid="next-move-reverse_right_90"]') as HTMLButtonElement
@@ -244,25 +277,55 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
       await vi.advanceTimersByTimeAsync(100);
       expect(steerSpy).not.toHaveBeenCalled();
 
-      // Feed initial IMU + drive encoder clearance (0.25m ~ 250 deg reverse)
+      // Feed initial IMU, flush microtasks so sendSteer(0) schedules settle sleep, then advance past settle
       adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, 0, 0, 0));
-      let pos = 0;
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS + 50);
+      await flushMicrotasks();
+    });
+
+    // Outside act: React has committed active reverse clearance DOM state
+    expect(session.drive.isManeuverActive()).toBe(true);
+    expect(
+      container.querySelector('[data-testid="gear-box"]')?.getAttribute('data-disabled'),
+    ).toBe('true');
+    expect(
+      (container.querySelector('[data-testid="brake-pedal"]') as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (container.querySelector('[data-testid="cockpit-estop-btn"]') as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(container.querySelector('[data-testid="cluster-gear"]')?.textContent).toBe('R');
+
+    // Phase B: finish 0.25m reverse clearance and enter forward turn leg 1
+    let pos = 0;
+    await act(async () => {
       for (let i = 0; i < 12; i += 1) {
         pos += 25;
         adapter.emitMessage(encodePosPacket(0x00, pos));
         await vi.advanceTimersByTimeAsync(25);
+        await flushMicrotasks();
       }
       await vi.advanceTimersByTimeAsync(UTURN_STEER_SETTLE_MS + 100);
       await flushMicrotasks();
+    });
 
-      // Turn leg 1 reaches >= 84° yaw (90° target - 6° tolerance)
+    const turnGear = container.querySelector('[data-testid="cluster-gear"]')?.textContent;
+    expect(turnGear).not.toBe('N');
+    expect(turnGear).not.toBe('R');
+    expect(
+      container.querySelector('[data-testid="gear-box"]')?.getAttribute('data-disabled'),
+    ).toBe('true');
+
+    // Phase C: turn leg 1 reaches >= 84° yaw (90° target - 6° tolerance)
+    await act(async () => {
       for (let yaw = 0; yaw <= 90; yaw += 15) {
         pos -= 20;
         adapter.emitMessage(encodePosPacket(0x00, pos));
         adapter.emitMessage(encodeImuPacket(HUB_IMU_ORIENTATION_PORT, -yaw, 0, 0));
         await vi.advanceTimersByTimeAsync(25);
+        await flushMicrotasks();
       }
-      await flushMicrotasks();
     });
 
     // Auto-cruises forward in 1st gear (+20%) upon target_reached
@@ -290,9 +353,23 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
 
     expect(session.drive.getBlockedDirection()).toBe('reverse');
     expect(container.querySelector('[data-testid="telltale-stall"]')?.textContent).toContain('REV');
-    expect(container.querySelector('[data-testid="next-move-forward_left_90"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="next-move-forward_right_90"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="next-move-reverse_uturn_180"]')).toBeNull();
+    expect(
+      (container.querySelector('[data-testid="next-move-forward_left_90"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(
+      (container.querySelector('[data-testid="next-move-forward_right_90"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(
+      (container.querySelector('[data-testid="next-move-reverse_uturn_180"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      container
+        .querySelector('[data-testid="next-move-reverse_uturn_180"]')
+        ?.getAttribute('data-prohibited'),
+    ).toBe('true');
 
     // Start recovery then preempt with E-STOP (no auto-cruise)
     await act(async () => {
@@ -371,8 +448,8 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     };
 
     await act(async () => {
-      dispatchOrientation(30, 0); // full right -> first in-flight write
-      for (const beta of [22, 14, 6, 0, -8, -16, -24, -30]) {
+      dispatchOrientation(32, 0); // full right -> first in-flight write
+      for (const beta of [24, 16, 8, 0, -8, -16, -24, -32]) {
         dispatchOrientation(beta, 0);
         await vi.advanceTimersByTimeAsync(50);
       }

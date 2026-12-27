@@ -21,7 +21,7 @@ import {
 function advanceSeconds(
   start: MotionDriveState,
   totalSec: number,
-  rollSample: { rollRightDeg: number; isInverted: boolean } | null = null,
+  rollSample: { rollRightDeg: number } | null = null,
   stepSec = 0.05,
 ): MotionDriveState {
   let state = start;
@@ -68,33 +68,33 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
       expect(extractRollFromOrientation(20, 0, -90)?.rollRightDeg).toBeCloseTo(-20, 4);
     });
 
-    it('flags screen-down inversion past vertical threshold regardless of screen orientation', () => {
-      expect(extractRollFromOrientation(110, 0)?.isInverted).toBe(true);
-      expect(extractRollFromOrientation(0, 120)?.isInverted).toBe(true);
-      expect(extractRollFromOrientation(30, 0)?.isInverted).toBe(false);
-      expect(extractRollFromOrientation(110, 0, 90)?.isInverted).toBe(true);
-      expect(extractRollFromOrientation(20, 0, 90)?.isInverted).toBe(false);
-      expect(extractRollFromOrientation(0, 120, 270)?.isInverted).toBe(true);
+    it('does not expose a screen-down flip lock regardless of tilt past vertical', () => {
+      const sample = extractRollFromOrientation(110, 0);
+      expect(sample).not.toBeNull();
+      expect('isInverted' in (sample as object)).toBe(false);
     });
   });
 
   describe('computeEasedSteering', () => {
     it('holds centered 0% steering inside ±deadzone', () => {
       expect(computeEasedSteering(0)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
-      expect(computeEasedSteering(6)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
-      expect(computeEasedSteering(-6)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
+      expect(computeEasedSteering(7)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
+      expect(computeEasedSteering(-7)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
     });
 
-    it('applies quadratic ease-out beyond deadzone so halfway tilt reaches 75% and clamps at ±100%', () => {
-      const halfRight = computeEasedSteering(18);
-      expect(halfRight.steerNorm).toBeCloseTo(0.75, 5);
-      expect(halfRight.steerPct).toBe(75);
+    it('applies quadratic ease-in beyond deadzone so halfway tilt reaches 25% and clamps at ±100%', () => {
+      const halfRight = computeEasedSteering(19.5);
+      expect(halfRight.steerNorm).toBeCloseTo(0.25, 5);
+      expect(halfRight.steerPct).toBe(25);
       expect(halfRight.isCentered).toBe(false);
 
-      const halfLeft = computeEasedSteering(-18);
-      expect(halfLeft.steerPct).toBe(-75);
+      const gentleRight = computeEasedSteering(10);
+      expect(gentleRight.steerPct).toBeLessThan(5);
 
-      expect(computeEasedSteering(30)).toEqual({ steerNorm: 1, steerPct: 100, isCentered: false });
+      const halfLeft = computeEasedSteering(-19.5);
+      expect(halfLeft.steerPct).toBe(-25);
+
+      expect(computeEasedSteering(32)).toEqual({ steerNorm: 1, steerPct: 100, isCentered: false });
       expect(computeEasedSteering(-55)).toEqual({ steerNorm: -1, steerPct: -100, isCentered: false });
     });
   });
@@ -207,7 +207,7 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
       const fwdRight = advanceSeconds(
         selectDriveGear(INITIAL_MOTION_DRIVE_STATE, '2'),
         0.2,
-        { rollRightDeg: 30, isInverted: false },
+        { rollRightDeg: 32 },
       );
       expect(fwdRight.floorHeadingDeg).toBeGreaterThan(0);
       expect(fwdRight.floorHeadingDeg).toBeLessThan(90);
@@ -215,7 +215,7 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
       const revRight = advanceSeconds(
         selectDriveGear(INITIAL_MOTION_DRIVE_STATE, 'R'),
         0.2,
-        { rollRightDeg: 30, isInverted: false },
+        { rollRightDeg: 32 },
       );
       expect(revRight.floorHeadingDeg).toBeGreaterThan(270);
     });
@@ -228,22 +228,12 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
         floorHeadingDeg: 45,
         wheelTreadOffsetPx: 3.5,
       };
-      const after = stepMotionDrive(stopped, { rollRightDeg: 30, isInverted: false }, 0.1);
+      const after = stepMotionDrive(stopped, { rollRightDeg: 32 }, 0.1);
       expect(after.steerPct).toBe(100);
       expect(after.floorX).toBe(12);
       expect(after.floorY).toBe(20);
       expect(after.floorHeadingDeg).toBe(45);
       expect(after.wheelTreadOffsetPx).toBe(3.5);
-    });
-
-    it('zeroes steering while screen-down', () => {
-      const inverted = stepMotionDrive(
-        INITIAL_MOTION_DRIVE_STATE,
-        { rollRightDeg: 25, isInverted: true },
-        0.05,
-      );
-      expect(inverted.steerPct).toBe(0);
-      expect(inverted.isInverted).toBe(true);
     });
   });
 });

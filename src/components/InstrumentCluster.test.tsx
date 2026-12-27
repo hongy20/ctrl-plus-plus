@@ -12,11 +12,11 @@ function makeProps(overrides: Partial<InstrumentClusterProps> = {}): InstrumentC
     voltageMv: 8400,
     tempDeciC: 285,
     speedMps: 0.45,
+    targetSpeedMps: 0.675,
     maxSpeedMps: 0.9,
     activeGear: '3',
     steerPct: 25,
     isCentered: false,
-    isInverted: false,
     isBraking: false,
     isHeadingHoldActive: true,
     stallDirection: null,
@@ -43,7 +43,7 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     container.remove();
   });
 
-  it('renders a pure read-only 3-pod cluster with zero buttons and no vehicle stage', async () => {
+  it('renders a pure read-only 3-pod cluster with blue target highlight, red speed needle, zero buttons, and no flip lamp', async () => {
     await act(async () => {
       root.render(<InstrumentCluster {...makeProps()} />);
     });
@@ -52,6 +52,7 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     expect(cluster).not.toBeNull();
     expect(cluster.querySelectorAll('button')).toHaveLength(0);
     expect(cluster.querySelector('[data-testid="vehicle-stage"]')).toBeNull();
+    expect(cluster.querySelector('[data-testid="telltale-flip"]')).toBeNull();
     expect(cluster.querySelector('[data-testid="cluster-pod-left"]')).not.toBeNull();
     expect(cluster.querySelector('[data-testid="cluster-pod-center"]')).not.toBeNull();
     expect(cluster.querySelector('[data-testid="cluster-pod-right"]')).not.toBeNull();
@@ -67,11 +68,32 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     const wheel = container.querySelector('[data-testid="cluster-steering-wheel"]') as SVGGElement;
     expect(wheel.getAttribute('transform')).toContain('rotate(22.5)');
 
+    // Measured speed 0.45 / 0.90 = 50% -> 150 + 120 = 270°
     const needle = container.querySelector('[data-testid="cluster-speed-needle"]') as SVGGElement;
     expect(needle.getAttribute('transform')).toContain('rotate(270.0)');
+    expect(needle.querySelector('polygon')?.getAttribute('fill')).toBe('#ef4444');
+
+    // Target speed 0.675 / 0.90 = 75% -> 150 + 180 = 330°
+    expect(container.querySelector('[data-testid="cluster-target-highlight"]')).not.toBeNull();
+    const targetMarker = container.querySelector('[data-testid="cluster-target-marker"]') as SVGGElement;
+    expect(targetMarker.getAttribute('transform')).toContain('rotate(330.0)');
+
+    // Once current speed matches target speed, red hand aligns exactly with blue target marker
+    await act(async () => {
+      root.render(<InstrumentCluster {...makeProps({ speedMps: 0.675, targetSpeedMps: 0.675 })} />);
+    });
+    expect(
+      (container.querySelector('[data-testid="cluster-speed-needle"]') as SVGGElement).getAttribute(
+        'transform',
+      ),
+    ).toBe(
+      (container.querySelector('[data-testid="cluster-target-marker"]') as SVGGElement).getAttribute(
+        'transform',
+      ),
+    );
   });
 
-  it('updates all 6 telltales, stall directions, steering wheel rotation, and flip suppression', async () => {
+  it('updates all 5 telltales, stall directions, and steering wheel rotation without flip', async () => {
     const active = (id: string) =>
       container.querySelector(`[data-testid="${id}"]`)?.getAttribute('data-active');
 
@@ -84,10 +106,10 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
             isBraking: true,
             stallDirection: 'forward',
             isManeuverActive: true,
-            isInverted: false,
             steerPct: -60,
             activeGear: 'R',
             speedMps: -0.45,
+            targetSpeedMps: -0.45,
           })}
         />,
       );
@@ -99,7 +121,7 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     expect(active('telltale-stall')).toBe('true');
     expect(container.querySelector('[data-testid="telltale-stall"]')?.textContent).toContain('FWD');
     expect(active('telltale-auto')).toBe('true');
-    expect(active('telltale-flip')).toBe('false');
+    expect(container.querySelector('[data-testid="telltale-flip"]')).toBeNull();
     expect(container.querySelector('[data-testid="cluster-gear"]')?.textContent).toBe('R');
     expect(container.querySelector('[data-testid="cluster-steer"]')?.textContent).toBe('L 60%');
     expect(
@@ -111,11 +133,10 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
         <InstrumentCluster
           {...makeProps({
             connected: false,
-            isHeadingHoldActive: true,
+            isHeadingHoldActive: false,
             isBraking: false,
             stallDirection: 'reverse',
             isManeuverActive: false,
-            isInverted: true,
             steerPct: 80,
           })}
         />,
@@ -128,14 +149,13 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     expect(active('telltale-stall')).toBe('true');
     expect(container.querySelector('[data-testid="telltale-stall"]')?.textContent).toContain('REV');
     expect(active('telltale-auto')).toBe('false');
-    expect(active('telltale-flip')).toBe('true');
-    expect(container.querySelector('[data-testid="cluster-steer"]')?.textContent).toBe('0° FLIP');
+    expect(container.querySelector('[data-testid="cluster-steer"]')?.textContent).toBe('R 80%');
     expect(
       container.querySelector('[data-testid="cluster-steering-wheel"]')?.getAttribute('transform'),
-    ).toContain('rotate(0.0)');
+    ).toContain('rotate(72.0)');
   });
 
-  it('renders null telemetry fallbacks, centered steering, and idle stall lamp label', async () => {
+  it('renders null telemetry fallbacks, hides target highlight at 0 target, and shows idle stall label', async () => {
     await act(async () => {
       root.render(
         <InstrumentCluster
@@ -144,6 +164,7 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
             voltageMv: null,
             tempDeciC: null,
             speedMps: 0,
+            targetSpeedMps: 0,
             maxSpeedMps: 0,
             activeGear: null,
             steerPct: 0,
@@ -159,6 +180,8 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     expect(container.querySelector('[data-testid="cluster-temp"]')?.textContent).toBe('--');
     expect(container.querySelector('[data-testid="cluster-gear"]')?.textContent).toBe('N');
     expect(container.querySelector('[data-testid="cluster-steer"]')?.textContent).toBe('0° CTR');
+    expect(container.querySelector('[data-testid="cluster-target-highlight"]')).toBeNull();
+    expect(container.querySelector('[data-testid="cluster-target-marker"]')).toBeNull();
     expect(container.querySelector('[data-testid="telltale-stall"]')?.textContent).toContain('STL');
     expect(
       container.querySelector('[data-testid="telltale-stall"]')?.getAttribute('data-active'),
@@ -167,27 +190,13 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
 
   it('renders low-battery and high-temperature warning color states', async () => {
     await act(async () => {
-      root.render(
-        <InstrumentCluster
-          {...makeProps({
-            batteryPct: 8,
-            tempDeciC: 550,
-          })}
-        />,
-      );
+      root.render(<InstrumentCluster {...makeProps({ batteryPct: 8, tempDeciC: 550 })} />);
     });
     expect(container.querySelector('[data-testid="cluster-battery"]')?.textContent).toBe('8%');
     expect(container.querySelector('[data-testid="cluster-temp"]')?.textContent).toBe('55.0°C');
 
     await act(async () => {
-      root.render(
-        <InstrumentCluster
-          {...makeProps({
-            batteryPct: 22,
-            tempDeciC: 440,
-          })}
-        />,
-      );
+      root.render(<InstrumentCluster {...makeProps({ batteryPct: 22, tempDeciC: 440 })} />);
     });
     expect(container.querySelector('[data-testid="cluster-battery"]')?.textContent).toBe('22%');
     expect(container.querySelector('[data-testid="cluster-temp"]')?.textContent).toBe('44.0°C');

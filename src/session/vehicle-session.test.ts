@@ -750,5 +750,9 @@ describe('VehicleSession Facade (src/session/vehicle-session.ts)', () => {
             e.detail === 'forward_right_90',
         ),
     ).toBe(true);
+
+    expect(session.drive.getTargetSpeedMps()).toBe(0);
+    await session.drive.setSpeed(0.35);
+    expect(session.drive.getTargetSpeedMps()).toBeCloseTo(0.35, 5);
   });
 });

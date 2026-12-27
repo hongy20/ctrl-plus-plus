@@ -27,10 +27,16 @@ const TBAR_SLOTS = [
 
 const TBAR_SUB_TICKS = [35.5, 62.5, 89.5, 116.5, 143.5, 170.5] as const;
 
+function toPct(y: number): number {
+  return (y / TBAR_VIEW_H) * 100;
+}
+
 /**
- * Reusable machined metallic sequential vertical T-bar speed-holding gear shifter
+ * Vertically responsive machined metallic sequential T-bar speed-holding gear shifter
  * supporting direct vertical drag (pointer, touch, keyboard) and right-side label taps
  * across 5 forward gears (1–5), Neutral (N -> smooth stop), and Reverse (R).
+ * Uses CSS percentage positioning so the slot, detents, labels, and handle span 100%
+ * of any vertical height without distortion or hit-target drift.
  */
 export function GearBox({
   activeGear,
@@ -57,6 +63,7 @@ export function GearBox({
   const activeMeta = TBAR_SLOTS.find((s) => s.id === activeSlot) ?? TBAR_SLOTS[5];
   const stepIndex = Math.max(0, TBAR_STEP_ORDER.indexOf(activeSlot));
   const handleY = tbarDragY ?? activeMeta.y;
+  const handlePct = toPct(handleY);
 
   const commitSlot = (slot: ShifterSlot) => {
     if (disabled) return;
@@ -94,168 +101,124 @@ export function GearBox({
   return (
     <div
       data-testid="gear-box"
+      data-disabled={disabled ? 'true' : 'false'}
       role="group"
       aria-label="Gear Shifter (T-Bar)"
-      className={`flex h-full ${compact ? 'min-h-0 p-1.5' : 'min-h-52 p-2'} flex-col justify-between rounded-xl border border-slate-700 bg-slate-950/80 select-none`}
+      className={`flex h-full w-full ${compact ? 'min-h-0 p-1.5' : 'min-h-52 p-2'} flex-col justify-between gap-1 rounded-xl border border-slate-700 bg-slate-950/80 select-none ${
+        disabled ? 'opacity-80' : ''
+      }`}
     >
-      <div className={`text-center ${compact ? 'text-xs' : 'text-[10px]'} font-semibold tracking-wider text-slate-300 uppercase`}>
+      <div
+        className={`shrink-0 text-center ${compact ? 'text-xs' : 'text-[10px]'} font-semibold tracking-wider text-slate-300 uppercase`}
+      >
         {compact ? 'Gearbox' : 'Sequential T-Bar'}
       </div>
 
       <div
-        className={`relative mx-auto w-full max-w-40 ${compact ? 'min-h-0 flex-1' : 'h-48'}`}
+        className={`relative mx-auto w-full max-w-40 flex-1 ${compact ? 'min-h-0' : 'min-h-48'}`}
       >
-        <svg
-          viewBox={`0 0 156 ${TBAR_VIEW_H}`}
-          className="pointer-events-none h-full w-full"
+        {/* Brushed-steel vertical pill slot bezel stretching 100% of available height */}
+        <div
           aria-hidden="true"
+          className="pointer-events-none absolute top-[3%] bottom-[3%] left-[21.8%] w-[20.5%] rounded-full border border-slate-600 shadow-inner"
+          style={{
+            background:
+              'linear-gradient(90deg, #334155 0%, #94a3b8 30%, #64748b 50%, #475569 78%, #1e293b 100%)',
+          }}
         >
-          <defs>
-            <linearGradient id="tbar-bezel-grad" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#334155" />
-              <stop offset="30%" stopColor="#94a3b8" />
-              <stop offset="50%" stopColor="#64748b" />
-              <stop offset="78%" stopColor="#475569" />
-              <stop offset="100%" stopColor="#1e293b" />
-            </linearGradient>
-            <linearGradient id="tbar-grip-grad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#64748b" />
-              <stop offset="28%" stopColor="#334155" />
-              <stop offset="72%" stopColor="#0f172a" />
-              <stop offset="100%" stopColor="#1e293b" />
-            </linearGradient>
-            <linearGradient id="tbar-cap-grad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#cbd5e1" />
-              <stop offset="45%" stopColor="#64748b" />
-              <stop offset="100%" stopColor="#1e293b" />
-            </linearGradient>
-            <linearGradient id="tbar-stalk-grad" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#0f172a" />
-              <stop offset="45%" stopColor="#475569" />
-              <stop offset="100%" stopColor="#0f172a" />
-            </linearGradient>
-          </defs>
+          <div className="absolute inset-x-[22%] inset-y-[4%] rounded-full border border-slate-800 bg-[#050a14]" />
+        </div>
 
-          {/* Brushed-steel vertical pill slot bezel */}
-          <rect
-            x="34"
-            y="6"
-            width="32"
-            height="194"
-            rx="16"
-            fill="url(#tbar-bezel-grad)"
-            stroke="#475569"
-            strokeWidth="1.5"
+        {/* Intermediate sub-ticks */}
+        {TBAR_SUB_TICKS.map((ty) => (
+          <div
+            key={ty}
+            aria-hidden="true"
+            style={{ top: `${toPct(ty).toFixed(2)}%` }}
+            className="pointer-events-none absolute left-[52.5%] h-[1.5px] w-[4.5%] -translate-y-1/2 rounded-full bg-slate-600/70"
           />
-          {/* Deep dark inner slot channel */}
-          <rect
-            x="43"
-            y="14"
-            width="14"
-            height="178"
-            rx="7"
-            fill="#050a14"
-            stroke="#1e293b"
-            strokeWidth="1.5"
-          />
+        ))}
 
-          {/* Intermediate sub-ticks */}
-          {TBAR_SUB_TICKS.map((ty) => (
-            <line
-              key={ty}
-              x1="82"
-              y1={ty}
-              x2="89"
-              y2={ty}
-              stroke="#475569"
-              strokeWidth="1.2"
-              strokeLinecap="round"
-              opacity="0.7"
-            />
-          ))}
-
-          {/* Main detent ticks & gear numerals */}
-          {TBAR_SLOTS.map((slot) => {
-            const isActive = activeSlot === slot.id;
-            const speedHint =
-              slot.id === 'N'
-                ? '0%'
-                : `${DRIVE_GEAR_META[slot.id].speedPct > 0 ? '+' : ''}${DRIVE_GEAR_META[slot.id].speedPct}%`;
-            return (
-              <g key={slot.id}>
-                {isActive && (
-                  <rect
-                    x="92"
-                    y={slot.y - 12}
-                    width="58"
-                    height="24"
-                    rx="6"
-                    fill={slot.bg}
-                    stroke={slot.stroke}
-                    strokeWidth="1.2"
-                  />
-                )}
-                <line
-                  x1="76"
-                  y1={slot.y}
-                  x2="90"
-                  y2={slot.y}
-                  stroke={isActive ? slot.color : slot.id === 'R' ? '#f59e0b' : '#64748b'}
-                  strokeWidth={isActive ? '2.4' : slot.id === 'R' ? '2' : '1.6'}
-                  strokeLinecap="round"
-                />
-                <text
-                  x="108"
-                  y={slot.y + 5}
-                  textAnchor="middle"
-                  fontSize={isActive ? '16' : '14'}
-                  fontWeight="800"
-                  fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                  fill={isActive ? slot.color : slot.id === 'R' ? '#f59e0b' : '#cbd5e1'}
+        {/* Main detent ticks, active pill highlight, and gear numerals */}
+        {TBAR_SLOTS.map((slot) => {
+          const isActive = activeSlot === slot.id;
+          const yPct = toPct(slot.y);
+          const speedHint =
+            slot.id === 'N'
+              ? '0%'
+              : `${DRIVE_GEAR_META[slot.id].speedPct > 0 ? '+' : ''}${DRIVE_GEAR_META[slot.id].speedPct}%`;
+          return (
+            <div
+              key={slot.id}
+              aria-hidden="true"
+              style={{ top: `${yPct.toFixed(2)}%` }}
+              className="pointer-events-none absolute right-0 left-[48.7%] flex -translate-y-1/2 items-center"
+            >
+              <span
+                className="h-[2px] w-[15%] shrink-0 rounded-full"
+                style={{
+                  backgroundColor: isActive
+                    ? slot.color
+                    : slot.id === 'R'
+                      ? '#f59e0b'
+                      : '#64748b',
+                }}
+              />
+              <span
+                className="ml-1 flex flex-1 items-center justify-between rounded-md border px-1.5 py-0.5 font-mono leading-none"
+                style={{
+                  backgroundColor: isActive ? slot.bg : 'transparent',
+                  borderColor: isActive ? slot.stroke : 'transparent',
+                }}
+              >
+                <span
+                  className={isActive ? 'text-sm font-black' : 'text-xs font-extrabold'}
+                  style={{
+                    color: isActive ? slot.color : slot.id === 'R' ? '#f59e0b' : '#cbd5e1',
+                  }}
                 >
                   {slot.label}
-                </text>
-                <text
-                  x="145"
-                  y={slot.y + 3.5}
-                  textAnchor="end"
-                  fontSize="7.5"
-                  fontWeight="600"
-                  fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                  fill={isActive ? '#e2e8f0' : '#64748b'}
+                </span>
+                <span
+                  className="text-[9px] font-semibold"
+                  style={{ color: isActive ? '#e2e8f0' : '#64748b' }}
                 >
                   {speedHint}
-                </text>
-              </g>
-            );
-          })}
+                </span>
+              </span>
+            </div>
+          );
+        })}
 
-          {/* Sculpted 3D T-bar handle + vertical stem + silver end-caps + glowing LED strip */}
-          <g
-            data-testid="tbar-handle"
-            style={{
-              transform: `translateY(${handleY.toFixed(2)}px)`,
-              transition:
-                tbarDragY !== null ? 'none' : 'transform 150ms cubic-bezier(0.22, 1, 0.36, 1)',
-            }}
-          >
-            {/* Stem entering slot */}
+        {/* Sculpted unstretched 3D T-bar handle positioned by CSS percentage */}
+        <div
+          data-testid="tbar-handle"
+          aria-hidden="true"
+          style={{
+            top: `${handlePct.toFixed(2)}%`,
+            transition:
+              tbarDragY !== null ? 'none' : 'top 150ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+          className="pointer-events-none absolute left-[4%] z-10 w-[55%] -translate-y-1/2"
+        >
+          <svg viewBox="0 0 88 30" className="h-auto w-full overflow-visible">
+            <defs>
+              <linearGradient id="tbar-grip-grad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#64748b" />
+                <stop offset="28%" stopColor="#334155" />
+                <stop offset="72%" stopColor="#0f172a" />
+                <stop offset="100%" stopColor="#1e293b" />
+              </linearGradient>
+              <linearGradient id="tbar-cap-grad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#cbd5e1" />
+                <stop offset="45%" stopColor="#64748b" />
+                <stop offset="100%" stopColor="#1e293b" />
+              </linearGradient>
+            </defs>
+            <rect x="8" y="8" width="72" height="22" rx="9" fill="#000000" opacity="0.45" />
             <rect
-              x="44"
+              x="8"
               y="4"
-              width="12"
-              height="20"
-              rx="5"
-              fill="url(#tbar-stalk-grad)"
-              stroke="#1e293b"
-              strokeWidth="1"
-            />
-            {/* Drop shadow behind grip */}
-            <rect x="14" y="-8" width="72" height="23" rx="9" fill="#000000" opacity="0.45" />
-            {/* Main anodized curved T-bar grip */}
-            <rect
-              x="14"
-              y="-12"
               width="72"
               height="22"
               rx="8"
@@ -263,22 +226,38 @@ export function GearBox({
               stroke="#64748b"
               strokeWidth="1.2"
             />
-            {/* Chamfered metallic silver left & right end-caps */}
-            <rect x="11" y="-9" width="7" height="16" rx="3" fill="url(#tbar-cap-grad)" stroke="#94a3b8" strokeWidth="0.6" />
-            <rect x="82" y="-9" width="7" height="16" rx="3" fill="url(#tbar-cap-grad)" stroke="#94a3b8" strokeWidth="0.6" />
-            {/* Recessed top LED glow strip */}
             <rect
-              x="28"
-              y="-8"
+              x="5"
+              y="7"
+              width="7"
+              height="16"
+              rx="3"
+              fill="url(#tbar-cap-grad)"
+              stroke="#94a3b8"
+              strokeWidth="0.6"
+            />
+            <rect
+              x="76"
+              y="7"
+              width="7"
+              height="16"
+              rx="3"
+              fill="url(#tbar-cap-grad)"
+              stroke="#94a3b8"
+              strokeWidth="0.6"
+            />
+            <rect
+              x="22"
+              y="8"
               width="44"
               height="4.5"
               rx="2.2"
               fill={activeMeta.color}
               style={{ filter: `drop-shadow(0 0 4px ${activeMeta.color})` }}
             />
-            <rect x="31" y="-7.2" width="38" height="1.4" rx="0.7" fill="#ffffff" opacity="0.55" />
-          </g>
-        </svg>
+            <rect x="25" y="8.8" width="38" height="1.4" rx="0.7" fill="#ffffff" opacity="0.55" />
+          </svg>
+        </div>
 
         {/* Left slot column: direct vertical pointer/touch/keyboard slider with zero overlapping buttons */}
         <div
@@ -355,7 +334,7 @@ export function GearBox({
             }
           }}
           style={{ touchAction: 'none' }}
-          className={`absolute top-0 bottom-0 left-0 w-[59%] touch-none rounded-lg select-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+          className={`absolute top-0 bottom-0 left-0 z-20 w-[59%] touch-none rounded-lg select-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
             disabled ? 'cursor-not-allowed' : 'cursor-grab active:cursor-grabbing'
           }`}
         />
@@ -363,7 +342,7 @@ export function GearBox({
         {/* Right label column: accessible click targets strictly outside the slider column */}
         {TBAR_SLOTS.map((slot) => {
           const isActive = activeSlot === slot.id;
-          const yPct = (slot.y / TBAR_VIEW_H) * 100;
+          const yPct = toPct(slot.y);
           return (
             <button
               key={slot.id}
@@ -374,7 +353,7 @@ export function GearBox({
               disabled={disabled}
               onClick={() => commitSlot(slot.id)}
               style={{ top: `${yPct.toFixed(2)}%` }}
-              className="absolute right-0 left-[60%] h-6 -translate-y-1/2 rounded opacity-0 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sky-400"
+              className="absolute right-0 left-[60%] z-20 h-[12%] min-h-5 -translate-y-1/2 rounded opacity-0 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sky-400"
             />
           );
         })}

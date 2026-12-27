@@ -228,7 +228,10 @@ export function BenchApp({ session, manageLifecycleGuards = true }: BenchAppProp
   return (
     <div className="mx-auto max-w-2xl space-y-4 p-4 pb-40 font-sans text-slate-100">
       <ToastStack toasts={toasts} />
-      <header className="rounded-lg border border-slate-700 bg-slate-800 p-3">
+      <header
+        style={{ borderColor: 'var(--theme-accent-border, rgb(51 65 85))' }}
+        className="rounded-lg border bg-slate-800 p-3"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg font-bold">Ctrl++ Hardware Bench</h1>
           <span data-testid="driver-state" className="rounded bg-slate-700 px-2 py-1 text-xs font-mono">
@@ -261,7 +264,11 @@ export function BenchApp({ session, manageLifecycleGuards = true }: BenchAppProp
             type="button"
             disabled={!caps.canConnect}
             onClick={() => void runAction('Connect', () => session.hub.connect())}
-            className="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium disabled:opacity-40"
+            style={{
+              backgroundColor: 'var(--theme-accent, #2563eb)',
+              color: 'var(--theme-on-accent, #ffffff)',
+            }}
+            className="rounded px-3 py-1.5 text-sm font-semibold transition hover:brightness-110 disabled:opacity-40"
           >
             Connect
           </button>

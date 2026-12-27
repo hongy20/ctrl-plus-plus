@@ -112,7 +112,7 @@ describe('GearBox (src/components/GearBox.tsx)', () => {
       dispatchPointerAt(track, 'pointermove', 40, 49, 1);  // '4'
       dispatchPointerAt(track, 'pointermove', 40, 60, 1);  // intermediate drag position
     });
-    expect(handle.style.transform).toBe('translateY(60px)');
+    expect(handle.style.top).toBe('29.13%');
     expect(handle.style.transition).toBe('none');
 
     await act(async () => {
@@ -123,7 +123,7 @@ describe('GearBox (src/components/GearBox.tsx)', () => {
       dispatchPointerAt(track, 'pointermove', 40, 184, 1); // 'R'
       dispatchPointerAt(track, 'pointerup', 40, 184, 1);
     });
-    expect(handle.style.transform).toBe('translateY(157px)'); // snapped to controlled activeGear=null ('N')
+    expect(handle.style.top).toBe('76.21%'); // snapped to controlled activeGear=null ('N')
     expect(onSelectGear.mock.calls).toEqual([['5'], ['4'], ['3'], ['2'], ['1'], ['R']]);
     expect(onSelectNeutral).toHaveBeenCalledTimes(1);
 
@@ -133,7 +133,7 @@ describe('GearBox (src/components/GearBox.tsx)', () => {
       dispatchPointerAt(track, 'pointermove', 40, 60, 2);
       dispatchPointerAt(track, 'pointercancel', 40, 60, 2);
     });
-    expect(handle.style.transform).toBe('translateY(157px)');
+    expect(handle.style.top).toBe('76.21%');
 
     // Touch-only fallback
     onSelectGear.mockClear();
@@ -158,9 +158,29 @@ describe('GearBox (src/components/GearBox.tsx)', () => {
       track.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
     });
     expect(onSelectGear.mock.calls).toEqual([['1'], ['R'], ['5'], ['R']]);
+
+    // Tall vertical height (412px) keeps drag aligned to percentage detents
+    onSelectGear.mockClear();
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      left: 0,
+      right: 92,
+      bottom: 412,
+      width: 92,
+      height: 412,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    await act(async () => {
+      dispatchPointerAt(track, 'pointerdown', 40, 44, 3); // top slot '5'
+      dispatchPointerAt(track, 'pointermove', 40, 368, 3); // bottom slot 'R'
+      dispatchPointerAt(track, 'pointerup', 40, 368, 3);
+    });
+    expect(onSelectGear.mock.calls).toEqual([['5'], ['R']]);
   });
 
-  it('disables buttons and tbar slider when disabled prop is true', async () => {
+  it('disables buttons and tbar slider when disabled prop is true while keeping live handle updates', async () => {
     const onSelectGear = vi.fn();
     await act(async () => {
       root.render(<GearBox activeGear="R" onSelectGear={onSelectGear} disabled />);
@@ -169,6 +189,13 @@ describe('GearBox (src/components/GearBox.tsx)', () => {
     expect(gR.disabled).toBe(true);
     const track = container.querySelector('[data-testid="tbar-track"]') as HTMLElement;
     expect(track.getAttribute('aria-disabled')).toBe('true');
+    const handle = container.querySelector('[data-testid="tbar-handle"]') as HTMLElement;
+    expect(handle.style.top).toBe('89.32%'); // R position
+
+    await act(async () => {
+      root.render(<GearBox activeGear="2" onSelectGear={onSelectGear} disabled />);
+    });
+    expect(handle.style.top).toBe('50%'); // live-updated to 2nd while disabled
 
     await act(async () => {
       gR.click();

@@ -4,6 +4,16 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { NextMoveConsole, type NextMoveConsoleProps } from './NextMoveConsole.tsx';
 
+const ALL_IDS = [
+  'uturn-left',
+  'forward_left_90',
+  'reverse_left_90',
+  'reverse_uturn_180',
+  'reverse_right_90',
+  'forward_right_90',
+  'uturn-right',
+] as const;
+
 function makeProps(overrides: Partial<NextMoveConsoleProps> = {}): NextMoveConsoleProps {
   return {
     driverState: 'READY',
@@ -37,22 +47,42 @@ describe('NextMoveConsole (src/components/NextMoveConsole.tsx)', () => {
     container.remove();
   });
 
-  it('keeps fixed h-14 height across all console modes and displays active maneuver banner', async () => {
+  const btn = (id: string) =>
+    container.querySelector(`[data-testid="next-move-${id}"]`) as HTMLButtonElement;
+
+  it('always renders all 7 centered road-sign icons and enables only U-turns in stopped READY', async () => {
+    const onRunUTurn = vi.fn();
     await act(async () => {
-      root.render(
-        <NextMoveConsole
-          {...makeProps({ isManeuverActive: true, activeManeuverLabel: 'Rev + Right 90°' })}
-        />,
-      );
+      root.render(<NextMoveConsole {...makeProps({ onRunUTurn })} />);
     });
+
     const shell = container.querySelector('[data-testid="next-move-console"]') as HTMLElement;
     expect(shell.className).toContain('h-14');
-    expect(container.querySelector('[data-testid="next-move-active"]')?.textContent).toContain(
-      'Rev + Right 90°',
-    );
+    expect(shell.querySelectorAll('button')).toHaveLength(7);
+    expect(shell.querySelector('.justify-center')).not.toBeNull();
+
+    for (const id of ALL_IDS) {
+      expect(btn(id)).not.toBeNull();
+      expect(btn(id).querySelector('svg')).not.toBeNull();
+    }
+
+    expect(btn('uturn-left').disabled).toBe(false);
+    expect(btn('uturn-left').getAttribute('data-prohibited')).toBe('false');
+    expect(btn('uturn-right').disabled).toBe(false);
+    expect(btn('reverse_uturn_180').disabled).toBe(true);
+    expect(btn('reverse_uturn_180').getAttribute('data-prohibited')).toBe('true');
+
+    await act(async () => {
+      btn('uturn-left').click();
+      btn('uturn-right').click();
+    });
+    expect(onRunUTurn.mock.calls).toEqual([
+      ['left', 'U-Turn Left'],
+      ['right', 'U-Turn Right'],
+    ]);
   });
 
-  it('shows 3 compact recovery switches on forward stall and respects disabled state', async () => {
+  it('enables only the 3 reverse escapes on forward stall and prohibits the other 4 including U-turns', async () => {
     const onRunRecovery = vi.fn();
     await act(async () => {
       root.render(
@@ -62,46 +92,28 @@ describe('NextMoveConsole (src/components/NextMoveConsole.tsx)', () => {
       );
     });
 
-    const left = container.querySelector(
-      '[data-testid="next-move-reverse_left_90"]',
-    ) as HTMLButtonElement;
-    const uturn = container.querySelector(
-      '[data-testid="next-move-reverse_uturn_180"]',
-    ) as HTMLButtonElement;
-    const right = container.querySelector(
-      '[data-testid="next-move-reverse_right_90"]',
-    ) as HTMLButtonElement;
-
-    expect(left.textContent).toBe('↶ 90°');
-    expect(uturn.textContent).toBe('↺ 180°');
-    expect(right.textContent).toBe('↷ 90°');
+    for (const enabledId of ['reverse_left_90', 'reverse_uturn_180', 'reverse_right_90']) {
+      expect(btn(enabledId).disabled).toBe(false);
+      expect(btn(enabledId).getAttribute('data-prohibited')).toBe('false');
+    }
+    for (const disabledId of ['uturn-left', 'forward_left_90', 'forward_right_90', 'uturn-right']) {
+      expect(btn(disabledId).disabled).toBe(true);
+      expect(btn(disabledId).getAttribute('data-prohibited')).toBe('true');
+    }
 
     await act(async () => {
-      left.click();
-      uturn.click();
-      right.click();
+      btn('reverse_left_90').click();
+      btn('reverse_uturn_180').click();
+      btn('reverse_right_90').click();
     });
-
     expect(onRunRecovery.mock.calls).toEqual([
       ['reverse_left_90', 'Rev + Left 90°'],
       ['reverse_uturn_180', 'Rev + 180°'],
       ['reverse_right_90', 'Rev + Right 90°'],
     ]);
-
-    await act(async () => {
-      root.render(
-        <NextMoveConsole
-          {...makeProps({ stallDirection: 'forward', canRunRecoveryManeuver: false })}
-        />,
-      );
-    });
-    expect(
-      (container.querySelector('[data-testid="next-move-reverse_left_90"]') as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
   });
 
-  it('shows 2 compact recovery switches on reverse stall', async () => {
+  it('enables only the 2 forward pull-outs on reverse stall and prohibits the other 5', async () => {
     const onRunRecovery = vi.fn();
     await act(async () => {
       root.render(
@@ -109,20 +121,22 @@ describe('NextMoveConsole (src/components/NextMoveConsole.tsx)', () => {
       );
     });
 
-    const left = container.querySelector(
-      '[data-testid="next-move-forward_left_90"]',
-    ) as HTMLButtonElement;
-    const right = container.querySelector(
-      '[data-testid="next-move-forward_right_90"]',
-    ) as HTMLButtonElement;
-
-    expect(left.textContent).toBe('↰ 90°');
-    expect(right.textContent).toBe('↱ 90°');
-    expect(container.querySelector('[data-testid="next-move-reverse_uturn_180"]')).toBeNull();
+    expect(btn('forward_left_90').disabled).toBe(false);
+    expect(btn('forward_right_90').disabled).toBe(false);
+    for (const disabledId of [
+      'uturn-left',
+      'reverse_left_90',
+      'reverse_uturn_180',
+      'reverse_right_90',
+      'uturn-right',
+    ]) {
+      expect(btn(disabledId).disabled).toBe(true);
+      expect(btn(disabledId).getAttribute('data-prohibited')).toBe('true');
+    }
 
     await act(async () => {
-      left.click();
-      right.click();
+      btn('forward_left_90').click();
+      btn('forward_right_90').click();
     });
     expect(onRunRecovery.mock.calls).toEqual([
       ['forward_left_90', 'Fwd Left 90°'],
@@ -130,46 +144,36 @@ describe('NextMoveConsole (src/components/NextMoveConsole.tsx)', () => {
     ]);
   });
 
-  it('shows U-turn switches in stopped READY and quiet idle state while driving or braking', async () => {
-    const onRunUTurn = vi.fn();
+  it('disables all 7 icons with prohibition overlays while driving, braking, or maneuvering', async () => {
     await act(async () => {
-      root.render(<NextMoveConsole {...makeProps({ onRunUTurn })} />);
+      root.render(
+        <NextMoveConsole
+          {...makeProps({ isManeuverActive: true, activeManeuverLabel: 'Rev + Right 90°' })}
+        />,
+      );
     });
-
-    const uLeft = container.querySelector(
-      '[data-testid="next-move-uturn-left"]',
-    ) as HTMLButtonElement;
-    const uRight = container.querySelector(
-      '[data-testid="next-move-uturn-right"]',
-    ) as HTMLButtonElement;
-    expect(uLeft.textContent).toBe('↺ 180°');
-    expect(uRight.textContent).toBe('↻ 180°');
-
-    await act(async () => {
-      uLeft.click();
-      uRight.click();
-    });
-    expect(onRunUTurn.mock.calls).toEqual([
-      ['left', 'U-Turn Left'],
-      ['right', 'U-Turn Right'],
-    ]);
-
-    await act(async () => {
-      root.render(<NextMoveConsole {...makeProps({ canRunUTurn: false })} />);
-    });
-    expect(
-      (container.querySelector('[data-testid="next-move-uturn-left"]') as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
+    expect(container.querySelector('[data-testid="next-move-active"]')?.textContent).toContain(
+      'Rev + Right 90°',
+    );
+    expect(btn('reverse_right_90').getAttribute('data-active')).toBe('true');
+    for (const id of ALL_IDS) {
+      expect(btn(id).disabled).toBe(true);
+    }
 
     await act(async () => {
       root.render(<NextMoveConsole {...makeProps({ driverState: 'DRIVING' })} />);
     });
     expect(container.querySelector('[data-testid="next-move-idle"]')).not.toBeNull();
+    for (const id of ALL_IDS) {
+      expect(btn(id).disabled).toBe(true);
+      expect(btn(id).getAttribute('data-prohibited')).toBe('true');
+    }
 
     await act(async () => {
       root.render(<NextMoveConsole {...makeProps({ driverState: 'READY', isBraking: true })} />);
     });
-    expect(container.querySelector('[data-testid="next-move-idle"]')).not.toBeNull();
+    for (const id of ALL_IDS) {
+      expect(btn(id).disabled).toBe(true);
+    }
   });
 });

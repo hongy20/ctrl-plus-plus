@@ -28,8 +28,6 @@ export const DRIVE_GEAR_META = {
 export interface RollSample {
   /** Positive when tilted right (right turn); negative when tilted left. */
   rollRightDeg: number;
-  /** True when the phone is flipped screen-down past vertical. */
-  isInverted: boolean;
 }
 
 export interface SteeringOutput {
@@ -52,7 +50,6 @@ export interface MotionDriveState {
   brakeRamp: MotionBrakeRamp | null;
   steerPct: number;
   isCentered: boolean;
-  isInverted: boolean;
   /** Periodic 2D world-frame floor coordinates in [0, MOTION_FLOOR_TILE_PX). */
   floorX: number;
   floorY: number;
@@ -69,7 +66,6 @@ export const INITIAL_MOTION_DRIVE_STATE: MotionDriveState = {
   brakeRamp: null,
   steerPct: 0,
   isCentered: true,
-  isInverted: false,
   floorX: 0,
   floorY: 0,
   floorHeadingDeg: 0,
@@ -78,7 +74,6 @@ export const INITIAL_MOTION_DRIVE_STATE: MotionDriveState = {
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
-const INVERTED_Z_THRESHOLD = -0.15;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -107,19 +102,17 @@ export function extractRollFromOrientation(
   const cosB = Math.cos(beta);
   const uxDev = -cosB * Math.sin(gamma);
   const uyDev = Math.sin(beta);
-  const uz = cosB * Math.cos(gamma);
   const uxScreen = uxDev * Math.cos(theta) - uyDev * Math.sin(theta);
 
   return {
     rollRightDeg: -Math.asin(clamp(uxScreen, -1, 1)) * RAD_TO_DEG || 0,
-    isInverted: uz < INVERTED_Z_THRESHOLD,
   };
 }
 
 /**
- * Maps sideways roll into eased steering output.
- * Inside ±deadzoneDeg holds centered 0%; beyond deadzone applies quadratic ease-out
- * (1 - (1 - t)^2) so reaching high/max steering feels faster and more effortless.
+ * Maps sideways roll into gentle ease-in steering output.
+ * Inside ±deadzoneDeg holds centered 0%; beyond deadzone applies quadratic ease-in
+ * (t^2) so holding near the flat zone triggers minimal steering and straight driving is easier.
  */
 export function computeEasedSteering(
   rollRightDeg: number,
@@ -133,7 +126,7 @@ export function computeEasedSteering(
   }
   const span = Math.max(1, maxDeg - dz);
   const t = clamp((absRoll - dz) / span, 0, 1);
-  const eased = 1 - (1 - t) * (1 - t);
+  const eased = t * t;
   const steerNorm = Math.sign(rollRightDeg) * eased;
   const steerPct = Math.round(steerNorm * 100) || 0;
   return {
@@ -248,19 +241,11 @@ export function stepMotionDrive(
 
   let steerPct = state.steerPct;
   let isCentered = state.isCentered;
-  let isInverted = state.isInverted;
 
   if (rollSample !== null) {
-    if (rollSample.isInverted) {
-      steerPct = 0;
-      isCentered = true;
-      isInverted = true;
-    } else {
-      const steer = computeEasedSteering(rollSample.rollRightDeg);
-      steerPct = steer.steerPct;
-      isCentered = steer.isCentered;
-      isInverted = false;
-    }
+    const steer = computeEasedSteering(rollSample.rollRightDeg);
+    steerPct = steer.steerPct;
+    isCentered = steer.isCentered;
   }
 
   let speedPct = state.speedPct;
@@ -306,7 +291,6 @@ export function stepMotionDrive(
     brakeRamp,
     steerPct,
     isCentered,
-    isInverted,
     floorX,
     floorY,
     floorHeadingDeg,

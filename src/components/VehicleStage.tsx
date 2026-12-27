@@ -9,7 +9,6 @@ export interface VehicleStageProps {
   speedPct: number;
   steerPct: number;
   isCentered: boolean;
-  isInverted: boolean;
   isBraking: boolean;
   floorX: number;
   floorY: number;
@@ -99,7 +98,6 @@ export function VehicleStage({
   speedPct,
   steerPct,
   isCentered,
-  isInverted,
   isBraking,
   floorX,
   floorY,
@@ -454,16 +452,6 @@ export function VehicleStage({
           >
             <span aria-hidden="true">✋</span>
             <span>STOP</span>
-          </div>
-        )}
-
-        {/* Screen-down badge */}
-        {isInverted && (
-          <div
-            data-testid="vehicle-inverted-badge"
-            className="pointer-events-none absolute bottom-2 left-2 rounded-full border border-purple-400 bg-purple-950/90 px-2.5 py-1 text-[11px] font-semibold text-purple-100"
-          >
-            Screen Down — 0%
           </div>
         )}
       </div>

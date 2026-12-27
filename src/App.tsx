@@ -5,6 +5,8 @@ import { CalibrateStep } from './components/CalibrateStep.tsx';
 import { ConnectStep } from './components/ConnectStep.tsx';
 import { DriveStep } from './components/DriveStep.tsx';
 import { NavigationMenu, type AppRoute } from './components/NavigationMenu.tsx';
+import type { HubLedColor } from './core/contracts.ts';
+import { getLedThemeCssVars, getLedThemeStyle } from './core/led-theme.ts';
 import { installMobileLifecycleGuards } from './lifecycle/mobile-guards.ts';
 import type { VehicleSession } from './session/vehicle-session.ts';
 
@@ -18,6 +20,12 @@ const ROUTE_HASH = {
   motion: '#/motion',
 } as const satisfies Record<AppRoute, string>;
 
+const WIZARD_STEPS = [
+  { step: 1, label: 'Connect' },
+  { step: 2, label: 'Calibrate' },
+  { step: 3, label: 'Drive' },
+] as const;
+
 function parseHashRoute(hash: string): AppRoute {
   if (hash === '#/bench') return 'bench';
   if (hash === '#/motion') return 'motion';
@@ -26,8 +34,9 @@ function parseHashRoute(hash: string): AppRoute {
 
 /**
  * Top-level application shell managing hash routing (#/, #/bench, #/motion),
- * BLE disconnect + debug logging policy on route switch, mobile lifecycle guards,
- * top-right sandwich menu visibility, and the 3-step Vehicle Control wizard.
+ * app-wide 10-color Hub LED theming, top-left Ctrl++ brand header + Option A
+ * inline progress-dot stepper alongside the top-right sandwich menu, BLE disconnect
+ * on route switch, mobile lifecycle guards, and the 3-step Vehicle Control wizard.
  */
 export function App({ session }: AppProps) {
   const [, setTick] = useState(0);
@@ -35,9 +44,33 @@ export function App({ session }: AppProps) {
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
   const [step3Started, setStep3Started] = useState(false);
   const [controlResetKey, setControlResetKey] = useState(0);
+  const [themeLed, setThemeLed] = useState<HubLedColor>(
+    () => session.hub.getProfile()?.ledColor ?? 'cyan',
+  );
 
   const activeRouteRef = useRef<AppRoute>(parseHashRoute(window.location.hash));
   const silentExitRef = useRef<(() => Promise<void>) | null>(null);
+
+  const profileLed = session.hub.getProfile()?.ledColor;
+  const activeThemeLed: HubLedColor = profileLed ?? themeLed;
+
+  useEffect(() => {
+    if (profileLed && profileLed !== themeLed) {
+      setThemeLed(profileLed);
+    }
+  }, [profileLed, themeLed]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const rootEl = document.documentElement;
+    rootEl.setAttribute('data-led-theme', activeThemeLed);
+    const cssVars = getLedThemeCssVars(activeThemeLed);
+    for (const [key, value] of Object.entries(cssVars)) {
+      rootEl.style.setProperty(key, value);
+    }
+  }, [activeThemeLed]);
 
   const applyRouteTransition = useCallback(
     (nextRoute: AppRoute) => {
@@ -103,6 +136,7 @@ export function App({ session }: AppProps) {
   const hasUnrecoverableFault =
     route === 'control' && wizardStep > 1 && (state === 'DISCONNECTED' || lowBatteryCutoff);
   const hideMenuForCockpit = route === 'control' && wizardStep === 3 && step3Started;
+  const currentStepMeta = WIZARD_STEPS[wizardStep - 1];
 
   const handleCockpitExit = () => {
     void silentExitRef.current?.();
@@ -124,25 +158,102 @@ export function App({ session }: AppProps) {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col bg-slate-950 text-slate-100">
+    <div
+      data-led-theme={activeThemeLed}
+      style={{
+        ...getLedThemeStyle(activeThemeLed),
+        backgroundImage:
+          'radial-gradient(ellipse 80% 45% at 50% 0%, var(--theme-surface-glow), transparent 72%)',
+      }}
+      className="flex min-h-dvh flex-col bg-slate-950 text-slate-100"
+    >
       {!hideMenuForCockpit && (
-        <div className="pointer-events-none fixed top-3 right-3 z-30">
-          <div className="pointer-events-auto">
-            <NavigationMenu currentRoute={route} onNavigate={navigateTo} />
+        <header
+          data-testid="app-top-header"
+          className="fixed inset-x-0 top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/85 px-3 backdrop-blur-md"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <span
+              data-testid="app-header-brand"
+              style={{ color: 'var(--theme-accent)' }}
+              className="shrink-0 text-lg font-black tracking-tight"
+            >
+              Ctrl++
+            </span>
+            {route === 'control' && (
+              <div
+                data-testid="wizard-stepper"
+                data-step={wizardStep}
+                aria-label={`Step ${wizardStep} of 3: ${currentStepMeta.label}`}
+                className="flex min-w-0 items-center gap-1.5 text-xs"
+              >
+                {WIZARD_STEPS.map((item, idx) => {
+                  const completed = item.step < wizardStep;
+                  const active = item.step === wizardStep;
+                  return (
+                    <div key={item.step} className="flex items-center gap-1.5">
+                      {idx > 0 && (
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            backgroundColor:
+                              item.step <= wizardStep
+                                ? 'var(--theme-accent)'
+                                : 'rgb(51 65 85)',
+                          }}
+                          className="h-0.5 w-4 rounded-full transition-colors"
+                        />
+                      )}
+                      <span
+                        aria-hidden="true"
+                        style={
+                          active
+                            ? {
+                                backgroundColor: 'var(--theme-accent)',
+                                boxShadow: '0 0 8px var(--theme-accent-glow)',
+                              }
+                            : completed
+                              ? {
+                                  backgroundColor: 'var(--theme-accent)',
+                                  opacity: 0.75,
+                                }
+                              : undefined
+                        }
+                        className={`h-2.5 w-2.5 shrink-0 rounded-full transition-colors ${
+                          active
+                            ? 'ring-2 ring-white/25'
+                            : completed
+                              ? ''
+                              : 'border border-slate-600 bg-slate-900'
+                        }`}
+                      />
+                    </div>
+                  );
+                })}
+                <span className="ml-1 truncate font-semibold text-slate-200">
+                  {currentStepMeta.label}
+                </span>
+              </div>
+            )}
           </div>
+          <NavigationMenu currentRoute={route} onNavigate={navigateTo} />
+        </header>
+      )}
+
+      {route === 'bench' && (
+        <div className="pt-16">
+          <BenchApp session={session} manageLifecycleGuards={false} />
         </div>
       )}
 
-      {route === 'bench' && <BenchApp session={session} manageLifecycleGuards={false} />}
-
       {route === 'motion' && (
-        <main className="mx-auto w-full max-w-2xl p-4 pt-14 text-slate-100">
+        <main className="mx-auto w-full max-w-2xl p-4 pt-16 text-slate-100">
           <MotionLab />
         </main>
       )}
 
       {route === 'control' && (
-        <main key={controlResetKey} className="flex flex-1 flex-col pt-10">
+        <main key={controlResetKey} className="flex flex-1 flex-col pt-16">
           {wizardStep === 1 && (
             <ConnectStep session={session} onNext={() => setWizardStep(2)} />
           )}
@@ -188,7 +299,11 @@ export function App({ session }: AppProps) {
               type="button"
               data-testid="fault-restart-btn"
               onClick={handleFaultRestart}
-              className="w-full rounded-xl bg-sky-500 px-5 py-3 text-base font-extrabold text-slate-950 hover:bg-sky-400"
+              style={{
+                backgroundColor: 'var(--theme-accent)',
+                color: 'var(--theme-on-accent)',
+              }}
+              className="w-full rounded-xl px-5 py-3 text-base font-extrabold transition hover:brightness-110"
             >
               Restart
             </button>

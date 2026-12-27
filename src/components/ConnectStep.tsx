@@ -63,21 +63,15 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
       data-testid="wizard-step-1"
       className="mx-auto flex w-full max-w-md flex-1 flex-col gap-3 px-4 py-4"
     >
-      <div className="grid grid-cols-3 gap-1.5 text-xs">
-        <div className="rounded-lg border border-sky-400/80 bg-sky-950/60 px-2 py-1 font-bold text-sky-100">
-          1 Connect
-        </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-2 py-1 text-slate-500">
-          2 Calibrate
-        </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-2 py-1 text-slate-500">
-          3 Drive
-        </div>
-      </div>
-
       {!connected ? (
-        <div className="my-auto rounded-2xl border border-slate-800 bg-slate-900/90 p-5 text-center space-y-3">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-sky-400/40 bg-sky-950/60 text-2xl">
+        <div className="my-auto space-y-3 rounded-2xl border border-slate-800 bg-slate-900/90 p-5 text-center">
+          <div
+            style={{
+              borderColor: 'var(--theme-accent-border, rgba(56, 189, 248, 0.4))',
+              backgroundColor: 'var(--theme-accent-soft, rgba(14, 165, 233, 0.16))',
+            }}
+            className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border text-2xl"
+          >
             🔌
           </div>
           <h2 className="text-lg font-bold text-white">Connect Your Hub</h2>
@@ -94,7 +88,11 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
             data-testid="step1-connect-btn"
             disabled={!caps.canConnect || state === 'CONNECTING'}
             onClick={() => void runAction(() => session.hub.connect())}
-            className="w-full rounded-xl bg-sky-500 px-4 py-3 text-sm font-extrabold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--theme-accent, #22d3ee)',
+              color: 'var(--theme-on-accent, #020617)',
+            }}
+            className="w-full rounded-xl px-4 py-3 text-sm font-extrabold transition hover:brightness-110 disabled:opacity-50"
           >
             {state === 'CONNECTING' ? 'Connecting...' : 'Connect Hub'}
           </button>
@@ -210,9 +208,18 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
                         session.hub.updateParameters(profile.hubId, { batteryType }),
                       );
                     }}
+                    style={
+                      active
+                        ? {
+                            borderColor: 'var(--theme-accent-border, rgba(56, 189, 248, 0.72))',
+                            backgroundColor: 'var(--theme-accent-soft, rgba(14, 165, 233, 0.16))',
+                            color: 'var(--theme-accent-text, #e0f2fe)',
+                          }
+                        : undefined
+                    }
                     className={`rounded-lg border px-3 py-2 text-xs font-bold transition disabled:opacity-40 ${
                       active
-                        ? 'border-sky-400 bg-sky-950/70 text-sky-100'
+                        ? ''
                         : 'border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
                     }`}
                   >
@@ -241,9 +248,17 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
                     aria-pressed={active}
                     disabled={!caps.canSetLed}
                     onClick={() => void runAction(() => session.hub.setLed(color))}
+                    style={
+                      active
+                        ? {
+                            borderColor: meta.hex,
+                            boxShadow: `0 0 0 1px ${meta.hex}, 0 0 10px var(--theme-accent-glow)`,
+                          }
+                        : undefined
+                    }
                     className={`flex flex-col items-center gap-1 rounded-lg border px-1 py-1.5 text-xs transition disabled:opacity-40 ${
                       active
-                        ? 'border-sky-400 bg-slate-800 text-white ring-1 ring-sky-400'
+                        ? 'bg-slate-800 text-white'
                         : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:bg-slate-800'
                     }`}
                   >
@@ -267,7 +282,15 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
               data-testid="step1-next-btn"
               disabled={lowBattery || state !== 'READY'}
               onClick={onNext}
-              className="w-full rounded-xl bg-sky-500 px-4 py-3 text-sm font-extrabold text-slate-950 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500"
+              style={
+                !lowBattery && state === 'READY'
+                  ? {
+                      backgroundColor: 'var(--theme-accent, #22d3ee)',
+                      color: 'var(--theme-on-accent, #020617)',
+                    }
+                  : undefined
+              }
+              className="w-full rounded-xl px-4 py-3 text-sm font-extrabold transition hover:brightness-110 disabled:bg-slate-800 disabled:text-slate-500"
             >
               Next
             </button>
