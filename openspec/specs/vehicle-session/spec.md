@@ -7,7 +7,7 @@ Provides state-based control availability, temporary hub LED color control, opt-
 ## Requirements
 
 ### Requirement: State-based control availability
-The session SHALL expose state-based availability flags for connect, disconnect, Hub LED, calibration, distance calibration, saving distance calibration, driving, steering, braking, emergency stop (only while connected), and resume. It SHALL expose curved battery, raw hub battery, pack voltage, and live target speed alongside measured and maximum speed, and SHALL notify subscribers on changes.
+The session SHALL expose state-based availability flags for connect, disconnect, Hub LED, calibration, distance calibration, saving distance calibration, driving, steering, braking, emergency stop (only while connected), and resume. It SHALL expose curved battery, raw hub battery, pack voltage, target, measured, and maximum speed, and live and target normalized steering position, and SHALL notify subscribers on changes.
 
 #### Scenario: Control availability reflects vehicle state and readiness
 - **WHEN** the session changes across Disconnected, Connecting, Ready, Calibrating, Driving, and Emergency Stop states.
@@ -24,6 +24,14 @@ The session SHALL expose state-based availability flags for connect, disconnect,
 #### Scenario: Session exposes live target speed and notifies on changes across driving and maneuvers
 - **WHEN** target speed changes from a manual speed command, progressive brake step or stop, or an autonomous U-turn or recovery maneuver leg.
 - **THEN** the session exposes the current signed target speed in meters per second (reporting `0` inside the zero deadband or when stopped) and notifies subscribers on each change.
+
+#### Scenario: Session exposes live normalized vehicle steering position
+- **WHEN** steering is uncalibrated, or calibrated steering motor telemetry reports left, center, right, or clamped limit angles during manual steering or autonomous maneuvers.
+- **THEN** the session exposes `0` when uncalibrated or centered, and returns the clamped normalized vehicle steering position from `-1` (full left) to `+1` (full right) matching live calibrated steering motor feedback.
+
+#### Scenario: Session exposes commanded target steering position
+- **WHEN** steering is uncalibrated, or manual steering or an autonomous maneuver leg commands left, center, or right steering while steering feedback lags or stays parked.
+- **THEN** the session exposes `0` when uncalibrated or when no steering target exists, and otherwise returns the clamped commanded steering target from `-1` (full left) to `+1` (full right) independent of steering feedback.
 
 ### Requirement: Session-only Hub LED color control
 In an allowed connected state, Hub LED setup SHALL accept the 10 named LEGO colors (`pink`, `purple`, `blue`, `light-blue`, `cyan`, `green`, `yellow`, `orange`, `red`, `white`). It SHALL apply the color for the session, save it, and reject invalid or disconnected requests.
