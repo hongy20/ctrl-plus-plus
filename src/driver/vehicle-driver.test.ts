@@ -3102,4 +3102,47 @@ describe('VehicleDriver steering target hold (issue #57)', () => {
     await uTurnPromise;
     expect(driver.getTargetSpeedMps()).toBe(0);
   });
+
+  it('exposes calibrated getCurrentSteerNorm tracking live steering motor telemetry and clamping limits', async () => {
+    const adapter = new MockHubAdapter('hub-steer-norm', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    expect(driver.getCurrentSteerNorm()).toBe(0);
+
+    const { driver: calDriver, adapter: calAdapter } = await setupCalibratedDriver(-90, 90);
+    // Calibration ended at center 0°
+    expect(calDriver.getCurrentSteerNorm()).toBe(0);
+
+    // Mid right (+45° -> +0.5), full left (-90° -> -1), beyond right (+120° -> clamped +1)
+    calAdapter.emitMessage(encodePosPacket(0x01, 45));
+    expect(calDriver.getCurrentSteerNorm()).toBeCloseTo(0.5, 4);
+
+    calAdapter.emitMessage(encodePosPacket(0x01, -90));
+    expect(calDriver.getCurrentSteerNorm()).toBeCloseTo(-1, 4);
+
+    calAdapter.emitMessage(encodePosPacket(0x01, 120));
+    expect(calDriver.getCurrentSteerNorm()).toBe(1);
+
+    await calDriver.disconnect();
+    expect(calDriver.getCurrentSteerNorm()).toBe(0);
+  });
+
+  it('exposes calibrated getTargetSteerNorm tracking commanded steering independent of encoder lag', async () => {
+    const adapter = new MockHubAdapter('hub-steer-target', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    expect(driver.getTargetSteerNorm()).toBe(0);
+
+    const { driver: calDriver } = await setupCalibratedDriver(-90, 90);
+    expect(calDriver.getTargetSteerNorm()).toBe(0);
+
+    await calDriver.setSteering(0.5);
+    expect(calDriver.getTargetSteerNorm()).toBeCloseTo(0.5, 4);
+    expect(calDriver.getCurrentSteerNorm()).toBe(0);
+
+    await calDriver.setSteering(-1);
+    expect(calDriver.getTargetSteerNorm()).toBe(-1);
+    expect(calDriver.getCurrentSteerNorm()).toBe(0);
+
+    await calDriver.disconnect();
+    expect(calDriver.getTargetSteerNorm()).toBe(0);
+  });
 });

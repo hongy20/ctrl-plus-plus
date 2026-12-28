@@ -75,15 +75,36 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
     });
     expect(setSteering).not.toHaveBeenCalled();
 
-    // First right tilt in landscape (angle=90 -> +beta=19.5 -> ease-in 25%, quantized to 26%)
+    // Inside flat ±12° deadzone: tiltDeg updates live while steerPct stays 0.
+    // First sample sends center 0 once; subsequent deadzone updates emit zero redundant BLE writes.
     await act(async () => {
-      dispatchOrientation(19.5, 0);
+      dispatchOrientation(10.5, 0);
     });
-    expect(api.steerPct).toBe(26);
+    expect(api.tiltDeg).toBe(10.5);
+    expect(api.steerPct).toBe(0);
+    expect(api.isCentered).toBe(true);
+    expect(setSteering).toHaveBeenCalledTimes(1);
+    expect(setSteering).toHaveBeenLastCalledWith(0);
+
+    await act(async () => {
+      dispatchOrientation(-3.2, 0);
+    });
+    expect(api.tiltDeg).toBe(-3.2);
+    expect(api.steerPct).toBe(0);
+    expect(setSteering).toHaveBeenCalledTimes(1);
+
+    // First right tilt in landscape (angle=90 -> +beta=22 -> ease-out 75%, quantized to 76%)
+    setSteering.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STEER_COALESCE_INTERVAL_MS);
+      dispatchOrientation(22, 0);
+    });
+    expect(api.tiltDeg).toBe(22);
+    expect(api.steerPct).toBe(76);
     expect(api.isCentered).toBe(false);
     expect('isInverted' in api).toBe(false);
     expect(setSteering).toHaveBeenCalledTimes(1);
-    expect(setSteering).toHaveBeenLastCalledWith(0.26);
+    expect(setSteering).toHaveBeenLastCalledWith(0.76);
 
     // Rapid follow-up within coalesce window defers until interval expires
     await act(async () => {
@@ -212,6 +233,7 @@ describe('useCockpitTilt (src/hooks/use-cockpit-tilt.ts)', () => {
       root.render(<Harness session={session} enabled={false} onState={(s) => (api = s)} />);
     });
     expect(api.steerPct).toBe(0);
+    expect(api.tiltDeg).toBe(0);
     expect(api.isCentered).toBe(true);
     setSteering.mockClear();
     await act(async () => {

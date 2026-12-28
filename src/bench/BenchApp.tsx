@@ -257,7 +257,13 @@ export function BenchApp({ session, manageLifecycleGuards = true }: BenchAppProp
         </div>
       </header>
 
-      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+      <section
+        style={{
+          backgroundColor: 'var(--theme-surface, #071c26)',
+          borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+        }}
+        className="space-y-2 rounded-lg border p-3"
+      >
         <h2 className="text-sm font-semibold">1. Hub</h2>
         <div className="flex flex-wrap gap-2">
           <button
@@ -283,7 +289,13 @@ export function BenchApp({ session, manageLifecycleGuards = true }: BenchAppProp
         </div>
       </section>
 
-      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+      <section
+        style={{
+          backgroundColor: 'var(--theme-surface, #071c26)',
+          borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+        }}
+        className="space-y-2 rounded-lg border p-3"
+      >
         <h2 className="text-sm font-semibold">2. Hub LED</h2>
         <div className="flex flex-wrap gap-1.5">
           {HUB_LED_COLORS.map((color) => {
@@ -311,7 +323,13 @@ export function BenchApp({ session, manageLifecycleGuards = true }: BenchAppProp
         </div>
       </section>
 
-      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+      <section
+        style={{
+          backgroundColor: 'var(--theme-surface, #071c26)',
+          borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+        }}
+        className="space-y-2 rounded-lg border p-3"
+      >
         <h2 className="text-sm font-semibold">3. Battery</h2>
         <div className="flex flex-wrap gap-1.5">
           {BATTERY_TYPES.map((batteryType) => (
@@ -337,7 +355,13 @@ export function BenchApp({ session, manageLifecycleGuards = true }: BenchAppProp
         />
       </section>
 
-      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+      <section
+        style={{
+          backgroundColor: 'var(--theme-surface, #071c26)',
+          borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+        }}
+        className="space-y-2 rounded-lg border p-3"
+      >
         <h2 className="text-sm font-semibold">4. Calibration</h2>
         <div className="flex flex-wrap gap-2">
           <button
@@ -395,7 +419,13 @@ export function BenchApp({ session, manageLifecycleGuards = true }: BenchAppProp
         </div>
       </section>
 
-      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+      <section
+        style={{
+          backgroundColor: 'var(--theme-surface, #071c26)',
+          borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+        }}
+        className="space-y-2 rounded-lg border p-3"
+      >
         <h2 className="text-sm font-semibold">5. Drive & Safety</h2>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-1.5 text-xs font-medium text-slate-200">
@@ -503,7 +533,13 @@ export function BenchApp({ session, manageLifecycleGuards = true }: BenchAppProp
         </div>
       </section>
 
-      <section className="space-y-2 rounded-lg border border-slate-700 bg-slate-800/70 p-3">
+      <section
+        style={{
+          backgroundColor: 'var(--theme-surface, #071c26)',
+          borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+        }}
+        className="space-y-2 rounded-lg border p-3"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="flex items-center gap-2 text-sm font-semibold">
             <input

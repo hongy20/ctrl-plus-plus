@@ -110,6 +110,10 @@ describe('ConnectStep (src/components/ConnectStep.tsx)', () => {
       'Trail Buggy',
     );
     expect(container.querySelector('[data-testid="step1-battery-pct"]')?.textContent).toBe('84%');
+    expect(
+      (container.querySelector('[data-testid="step1-battery-bar"]') as HTMLDivElement).style
+        .backgroundColor,
+    ).toBe('rgb(34, 197, 94)');
 
     const nimhBtn = container.querySelector(
       '[data-testid="step1-battery-nimh"]',
@@ -155,6 +159,10 @@ describe('ConnectStep (src/components/ConnectStep.tsx)', () => {
     });
 
     expect(container.querySelector('[data-testid="step1-low-battery-warning"]')).not.toBeNull();
+    expect(
+      (container.querySelector('[data-testid="step1-battery-bar"]') as HTMLDivElement).style
+        .backgroundColor,
+    ).toBe('rgb(239, 68, 68)');
     expect(
       (container.querySelector('[data-testid="step1-next-btn"]') as HTMLButtonElement).disabled,
     ).toBe(true);

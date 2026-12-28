@@ -144,7 +144,15 @@ export function BrakePedal({
       data-hold-triggered={holdTriggered ? 'true' : 'false'}
       aria-label={`Brake pedal: tap minus ${MOTION_BRAKE_STEP_PCT} percent, hold to stop`}
       disabled={disabled}
-      style={{ WebkitTouchCallout: 'none' }}
+      style={{
+        WebkitTouchCallout: 'none',
+        ...(holdTriggered || pressing || isBraking
+          ? undefined
+          : {
+              backgroundColor: 'var(--theme-surface, #071c26)',
+              borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+            }),
+      }}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         if (disabled) return;
@@ -196,10 +204,13 @@ export function BrakePedal({
           ? 'border-rose-400 bg-rose-950/70'
           : pressing || isBraking
             ? 'border-rose-500/80 bg-slate-900'
-            : 'border-slate-700 bg-slate-950/80'
+            : ''
       }`}
     >
-      <div className={`${compact ? 'text-xs' : 'text-[10px]'} font-semibold tracking-wider text-slate-300 uppercase whitespace-nowrap`}>
+      <div
+        style={{ color: 'var(--theme-text-muted, #94becb)' }}
+        className={`${compact ? 'text-xs' : 'text-[10px]'} font-semibold tracking-wider uppercase whitespace-nowrap`}
+      >
         Tap -{MOTION_BRAKE_STEP_PCT}% · Hold{compact ? '' : ' Stop'}
       </div>
 

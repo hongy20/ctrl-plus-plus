@@ -14,6 +14,7 @@ export interface UseCockpitTiltOptions {
 
 export interface CockpitTiltState {
   steerPct: number;
+  tiltDeg: number;
   isCentered: boolean;
   requestPermissionOnGesture: () => void;
 }
@@ -51,6 +52,7 @@ function quantizeSteerPct(steerPct: number, isCentered: boolean): number {
 export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): CockpitTiltState {
   const [steerState, setSteerState] = useState({
     steerPct: 0,
+    tiltDeg: 0,
     isCentered: true,
   });
 
@@ -91,7 +93,7 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
       clearCoalesceTimer();
       desiredNormRef.current = null;
       lastSentNormRef.current = null;
-      setSteerState({ steerPct: 0, isCentered: true });
+      setSteerState({ steerPct: 0, tiltDeg: 0, isCentered: true });
       return undefined;
     }
 
@@ -155,15 +157,19 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
         return;
       }
 
+      const rawTilt = Math.round(sample.rollRightDeg * 10) / 10;
+      const tiltDeg = rawTilt === 0 ? 0 : rawTilt;
       const output = computeEasedSteering(sample.rollRightDeg, TILT_DEADZONE_DEG, TILT_MAX_DEG);
       const quantizedPct = quantizeSteerPct(output.steerPct, output.isCentered);
       const quantizedNorm = quantizedPct === 0 ? 0 : quantizedPct / 100;
       const isCentered = quantizedPct === 0;
 
       setSteerState((prev) =>
-        prev.steerPct === quantizedPct && prev.isCentered === isCentered
+        prev.steerPct === quantizedPct &&
+        prev.tiltDeg === tiltDeg &&
+        prev.isCentered === isCentered
           ? prev
-          : { steerPct: quantizedPct, isCentered },
+          : { steerPct: quantizedPct, tiltDeg, isCentered },
       );
       desiredNormRef.current = quantizedNorm;
       flushLatest(isCentered);
@@ -178,6 +184,7 @@ export function useCockpitTilt({ session, enabled }: UseCockpitTiltOptions): Coc
 
   return {
     steerPct: steerState.steerPct,
+    tiltDeg: steerState.tiltDeg,
     isCentered: steerState.isCentered,
     requestPermissionOnGesture,
   };

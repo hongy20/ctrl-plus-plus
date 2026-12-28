@@ -53,16 +53,22 @@ export function CalibrateStep({ session, onBack, onNext }: CalibrateStepProps) {
       className="mx-auto flex w-full max-w-md flex-1 flex-col gap-3 px-4 py-4"
     >
       <div
-        className={`space-y-3 rounded-xl border p-4 ${
+        style={
           steeringReady
-            ? 'border-emerald-500/60 bg-emerald-950/20'
-            : 'border-slate-700 bg-slate-900'
+            ? undefined
+            : {
+                backgroundColor: 'var(--theme-surface, #071c26)',
+                borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+              }
+        }
+        className={`space-y-3 rounded-xl border p-4 ${
+          steeringReady ? 'border-emerald-500/60 bg-emerald-950/20' : ''
         }`}
       >
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-bold text-white">Steering Calibration</h2>
-            <p className="text-xs text-slate-400">
+            <p style={{ color: 'var(--theme-text-muted, #94becb)' }} className="text-xs">
               Homes left/right stops and centers front wheels.
             </p>
           </div>
@@ -80,8 +86,13 @@ export function CalibrateStep({ session, onBack, onNext }: CalibrateStepProps) {
 
         <div
           data-testid="step2-steer-summary"
-          className={`flex min-h-9 items-center rounded-lg border border-slate-800 bg-slate-950/90 px-3 font-mono text-xs ${
-            steerResult ? 'text-emerald-200' : 'text-slate-500'
+          style={{
+            backgroundColor: 'var(--theme-track, #05151e)',
+            borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+            color: steerResult ? undefined : 'var(--theme-text-muted, #94becb)',
+          }}
+          className={`flex min-h-9 items-center rounded-lg border px-3 font-mono text-xs ${
+            steerResult ? 'text-emerald-200' : ''
           }`}
         >
           {steerResult
@@ -108,7 +119,13 @@ export function CalibrateStep({ session, onBack, onNext }: CalibrateStepProps) {
         </button>
       </div>
 
-      <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <div
+        style={{
+          backgroundColor: 'var(--theme-surface, #071c26)',
+          borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+        }}
+        className="rounded-xl border p-4"
+      >
         <button
           type="button"
           data-testid="step2-distance-toggle"
@@ -118,17 +135,30 @@ export function CalibrateStep({ session, onBack, onNext }: CalibrateStepProps) {
         >
           <div>
             <div className="text-sm font-bold text-white">Optional: 1m Distance Cal</div>
-            <div className="font-mono text-xs text-slate-400">
+            <div
+              style={{ color: 'var(--theme-text-muted, #94becb)' }}
+              className="font-mono text-xs"
+            >
               Current kCal: {profile ? profile.calibration.kCal.toFixed(3) : '1.000'}
             </div>
           </div>
-          <span className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 font-mono text-xs text-slate-200">
+          <span
+            style={{
+              backgroundColor: 'var(--theme-surface-elevated, #0c2836)',
+              borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+            }}
+            className="rounded-lg border px-2.5 py-1 font-mono text-xs text-slate-200"
+          >
             {distExpanded ? 'Hide ▲' : 'Open ▼'}
           </span>
         </button>
 
         {distExpanded && (
-          <div data-testid="step2-distance-panel" className="mt-3 space-y-3 border-t border-slate-800 pt-3">
+          <div
+            data-testid="step2-distance-panel"
+            style={{ borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))' }}
+            className="mt-3 space-y-3 border-t pt-3"
+          >
             {calWarning && (
               <div
                 role="alert"

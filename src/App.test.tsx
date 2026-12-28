@@ -85,7 +85,7 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     vi.useFakeTimers();
     vi.setSystemTime(10000);
     vi.stubGlobal('localStorage', createMemoryStorage());
-    window.location.hash = '#/';
+    window.history.replaceState(null, '', '/');
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -106,6 +106,10 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     await act(async () => {
       menuBtn.click();
     });
+    const drawerText = container.querySelector('[data-testid="nav-menu-drawer"]')?.textContent ?? '';
+    expect(drawerText).not.toContain('#/');
+    expect(drawerText).not.toContain('#/bench');
+    expect(drawerText).not.toContain('#/motion');
     const link = container.querySelector(`[data-testid="nav-link-${route}"]`) as HTMLButtonElement;
     await act(async () => {
       link.click();
@@ -113,7 +117,7 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     });
   };
 
-  it('defaults to Step 1 with debugLog OFF, enables debugLog on #/bench, disables on #/motion, and disconnects on every route switch', async () => {
+  it('defaults to Step 1 with debugLog OFF, uses clean path URLs without hash labels, supports popstate, and applies extended LED theme', async () => {
     const adapter = new MockHubAdapter('hub-app', 'Buggy');
     const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
 
@@ -127,10 +131,13 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     expect(container.querySelector('[data-testid="wizard-stepper"]')?.getAttribute('data-step')).toBe('1');
     expect(container.querySelector('[data-testid="wizard-stepper"]')?.textContent).toContain('Connect');
     expect(container.querySelector('[data-testid="nav-menu-button"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="nav-menu-icon"]')).not.toBeNull();
     expect(session.debugLog.isEnabled()).toBe(false);
     expect(document.documentElement.getAttribute('data-led-theme')).toBe('cyan');
+    expect(document.documentElement.style.getPropertyValue('--theme-bg')).toBe('#031017');
+    expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#031017');
 
-    // Connect on #/ and switch Hub LED color to green -> whole app switches theme
+    // Connect on / and switch Hub LED color to green -> whole app switches accent, background, surfaces & theme-color
     await act(async () => {
       (container.querySelector('[data-testid="step1-connect-btn"]') as HTMLButtonElement).click();
       await flushMicrotasks();
@@ -144,10 +151,14 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     });
     expect(document.documentElement.getAttribute('data-led-theme')).toBe('green');
     expect(document.documentElement.style.getPropertyValue('--theme-accent')).toBe('#22c55e');
+    expect(document.documentElement.style.getPropertyValue('--theme-bg')).toBe('#03120a');
+    expect(document.documentElement.style.getPropertyValue('--theme-surface')).toBe('#071f13');
+    expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#03120a');
 
-    // Switch #/ -> #/bench: disconnects BLE and enables debugLog; header stays without stepper
+    // Switch / -> /bench: disconnects BLE and enables debugLog; header stays without stepper
     await openMenuAndClick('bench');
-    expect(window.location.hash).toBe('#/bench');
+    expect(window.location.pathname).toBe('/bench');
+    expect(window.location.hash).toBe('');
     expect(adapter.isConnected()).toBe(false);
     expect(session.getState()).toBe('DISCONNECTED');
     expect(session.debugLog.isEnabled()).toBe(true);
@@ -156,7 +167,7 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     expect(container.textContent).toContain('Ctrl++ Hardware Bench');
     expect(container.querySelector('[data-testid="workspace-tab-motion"]')).toBeNull();
 
-    // Connect again on #/bench, then switch #/bench -> #/motion: disconnects BLE, disables debugLog, keeps theme
+    // Connect again on /bench, then switch /bench -> /motion: disconnects BLE, disables debugLog, keeps theme
     const connectBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Connect',
     ) as HTMLButtonElement;
@@ -169,7 +180,8 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     expect(adapter.isConnected()).toBe(true);
 
     await openMenuAndClick('motion');
-    expect(window.location.hash).toBe('#/motion');
+    expect(window.location.pathname).toBe('/motion');
+    expect(window.location.hash).toBe('');
     expect(adapter.isConnected()).toBe(false);
     expect(session.getState()).toBe('DISCONNECTED');
     expect(session.debugLog.isEnabled()).toBe(false);
@@ -178,9 +190,19 @@ describe('App routing, menu visibility & fault Restart (src/App.tsx)', () => {
     expect(document.documentElement.getAttribute('data-led-theme')).toBe('green');
     expect(container.querySelector('[data-testid="motion-lab"]')).not.toBeNull();
 
-    // Return to #/: resets cleanly to Step 1 with debugLog OFF
+    // Browser history popstate back to /bench re-enables debugLog
+    await act(async () => {
+      window.history.replaceState(null, '', '/bench');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await flushMicrotasks();
+    });
+    expect(session.debugLog.isEnabled()).toBe(true);
+    expect(container.textContent).toContain('Ctrl++ Hardware Bench');
+
+    // Return to /: resets cleanly to Step 1 with debugLog OFF
     await openMenuAndClick('control');
-    expect(window.location.hash).toBe('#/');
+    expect(window.location.pathname).toBe('/');
+    expect(window.location.hash).toBe('');
     expect(container.querySelector('[data-testid="wizard-step-1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="wizard-stepper"]')?.getAttribute('data-step')).toBe('1');
     expect(session.debugLog.isEnabled()).toBe(false);

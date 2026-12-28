@@ -52,6 +52,10 @@ describe('GearBox (src/components/GearBox.tsx)', () => {
 
     const box = container.querySelector('[data-testid="gear-box"]') as HTMLElement;
     expect(box.getAttribute('data-variant')).toBeNull();
+    expect(box.getAttribute('data-style')).toBe('flat');
+    expect(box.querySelectorAll('linearGradient')).toHaveLength(0);
+    expect(box.querySelector('[data-testid="tbar-handle-icon"]')).not.toBeNull();
+    expect(box.textContent).not.toContain('%');
 
     const btn = (id: string) =>
       container.querySelector(`[data-testid="gear-btn-${id}"]`) as HTMLButtonElement;

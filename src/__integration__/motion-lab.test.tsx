@@ -60,7 +60,7 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     vi.useFakeTimers();
     vi.setSystemTime(20000);
     vi.stubGlobal('localStorage', createMemoryStorage());
-    window.location.hash = '#/bench';
+    window.history.replaceState(null, '', '/bench');
 
     class MockDeviceOrientationEvent extends Event {}
     vi.stubGlobal('DeviceOrientationEvent', MockDeviceOrientationEvent);
@@ -80,7 +80,7 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     vi.restoreAllMocks();
   });
 
-  it('disconnects active BLE session on route switch to #/motion and sends zero hub motor commands during tilt, T-bar gear, and brake interactions', async () => {
+  it('disconnects active BLE session on route switch to /motion and sends zero hub motor commands during tilt, T-bar gear, and brake interactions', async () => {
     const adapter = new MockHubAdapter('hub-motion-iso', 'Buggy');
     const session = new VehicleSession(adapter, new DebugLogger({ enabled: false }));
 
@@ -103,7 +103,7 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     expect(adapter.isConnected()).toBe(true);
     expect(session.getState()).toBe('READY');
 
-    // Open sandwich menu and switch to #/motion
+    // Open sandwich menu and switch to /motion
     await act(async () => {
       (container.querySelector('[data-testid="nav-menu-button"]') as HTMLButtonElement).click();
     });
@@ -112,7 +112,8 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
       await flushMicrotasks();
     });
 
-    expect(window.location.hash).toBe('#/motion');
+    expect(window.location.pathname).toBe('/motion');
+    expect(window.location.hash).toBe('');
     expect(adapter.isConnected()).toBe(false);
     expect(session.getState()).toBe('DISCONNECTED');
     expect(session.debugLog.isEnabled()).toBe(false);
@@ -138,13 +139,13 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
       tbarTrack.dispatchEvent(event);
     };
 
-    // Tilt works automatically with no Start Motion button (19.5° -> ease-in 25%)
+    // Tilt works automatically with no Start Motion button (22° -> ease-out 75%)
     await act(async () => {
-      dispatchOrientation(0, 19.5);
+      dispatchOrientation(0, 22);
       vi.advanceTimersByTime(60);
     });
     expect(container.querySelector('[data-testid="steer-center-indicator"]')?.textContent).toBe(
-      'RIGHT 25%',
+      'RIGHT 75%',
     );
 
     // Drag T-bar to 5th (+100%)
@@ -199,7 +200,7 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
     expect(session.getState()).toBe('DISCONNECTED');
     expect(adapter.sentPackets.length).toBe(txCountInMotionLab);
 
-    // Navigate back to #/bench via sandwich menu
+    // Navigate back to /bench via sandwich menu
     await act(async () => {
       (container.querySelector('[data-testid="nav-menu-button"]') as HTMLButtonElement).click();
     });
@@ -208,7 +209,8 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
       await flushMicrotasks();
     });
 
-    expect(window.location.hash).toBe('#/bench');
+    expect(window.location.pathname).toBe('/bench');
+    expect(window.location.hash).toBe('');
     expect(container.querySelector('[data-testid="motion-lab"]')).toBeNull();
     expect(session.debugLog.isEnabled()).toBe(true);
     expect(adapter.sentPackets.length).toBe(txCountInMotionLab);

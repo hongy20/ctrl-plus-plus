@@ -415,7 +415,11 @@ export class VehicleDriver {
         this.steerCommandEpoch += 1;
         this.cancelSteerSettleRelease();
         const targetPos = this.computeSteerTarget(norm, cal);
+        const prevTargetPos = this.lastSteerTargetPos;
         this.rememberSteerTarget(targetPos);
+        if (prevTargetPos !== targetPos) {
+          this.notify();
+        }
         await this.sendOrdinary(
           encodeGoToAbsolutePosition(
             this.vehicleProfile.steerPort,
@@ -602,6 +606,31 @@ export class VehicleDriver {
 
   getTargetSpeedMps(): number {
     return Math.abs(this.commandedSpeedMps) < SPEED_ZERO_DEADBAND_MPS ? 0 : this.commandedSpeedMps;
+  }
+
+  /** Returns calibrated vehicle steering position normalized to [-1, +1] (0 when uncalibrated/centered). */
+  getCurrentSteerNorm(): number {
+    const cal = this.sessionSteering;
+    if (!cal) {
+      return 0;
+    }
+    const steerTel = this.getSteerTelemetry();
+    if (steerTel) {
+      return this.computeActualSteerNorm(steerTel.angleDeg, cal) ?? 0;
+    }
+    if (this.lastSteerTargetPos !== null) {
+      return this.computeActualSteerNorm(this.lastSteerTargetPos, cal) ?? 0;
+    }
+    return 0;
+  }
+
+  /** Returns the latest commanded steering target normalized to [-1, +1] (0 when uncalibrated or no target). */
+  getTargetSteerNorm(): number {
+    const cal = this.sessionSteering;
+    if (!cal || this.lastSteerTargetPos === null) {
+      return 0;
+    }
+    return this.computeActualSteerNorm(this.lastSteerTargetPos, cal) ?? 0;
   }
 
   getHubProperties(): Record<number, string | number | Uint8Array> {
@@ -982,7 +1011,11 @@ export class VehicleDriver {
       this.headingHoldLastSentPos = targetPos;
     }
 
+    const prevTargetPos = this.lastSteerTargetPos;
     this.rememberSteerTarget(targetPos);
+    if (prevTargetPos !== targetPos) {
+      this.notify();
+    }
     this.manualSteerInFlightCount += 1;
     try {
       await this.sendOrdinary(

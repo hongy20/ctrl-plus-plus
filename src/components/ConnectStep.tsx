@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { getBatteryBarColor } from '../core/battery-curves.ts';
 import { LOW_BATTERY_CUTOFF_PCT } from '../core/constants.ts';
 import {
   BATTERY_TYPES,
@@ -64,18 +65,27 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
       className="mx-auto flex w-full max-w-md flex-1 flex-col gap-3 px-4 py-4"
     >
       {!connected ? (
-        <div className="my-auto space-y-3 rounded-2xl border border-slate-800 bg-slate-900/90 p-5 text-center">
+        <div
+          style={{
+            backgroundColor: 'var(--theme-surface, #071c26)',
+            borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+          }}
+          className="my-auto space-y-3 rounded-2xl border p-5 text-center"
+        >
           <div
             style={{
-              borderColor: 'var(--theme-accent-border, rgba(56, 189, 248, 0.4))',
-              backgroundColor: 'var(--theme-accent-soft, rgba(14, 165, 233, 0.16))',
+              borderColor: 'var(--theme-accent-border, rgba(34, 211, 238, 0.4))',
+              backgroundColor: 'var(--theme-accent-soft, rgba(34, 211, 238, 0.16))',
             }}
             className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border text-2xl"
           >
             🔌
           </div>
           <h2 className="text-lg font-bold text-white">Connect Your Hub</h2>
-          <p className="text-xs leading-relaxed text-slate-400">
+          <p
+            style={{ color: 'var(--theme-text-muted, #94becb)' }}
+            className="text-xs leading-relaxed"
+          >
             Power on your LEGO Technic Hub until the LED blinks, then tap Connect Hub below.
           </p>
           {errorMsg && (
@@ -99,7 +109,13 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
         </div>
       ) : (
         <div className="flex flex-1 flex-col gap-3">
-          <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 p-3">
+          <div
+            style={{
+              backgroundColor: 'var(--theme-surface, #071c26)',
+              borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+            }}
+            className="flex items-center justify-between rounded-xl border p-3"
+          >
             <div className="flex min-w-0 items-center gap-2.5">
               <span
                 aria-hidden="true"
@@ -121,7 +137,11 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
               data-testid="step1-disconnect-btn"
               disabled={!caps.canDisconnect}
               onClick={() => void runAction(() => session.hub.disconnect())}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              style={{
+                backgroundColor: 'var(--theme-surface-elevated, #0c2836)',
+                borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+              }}
+              className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:brightness-115 disabled:opacity-40"
             >
               Disconnect
             </button>
@@ -129,11 +149,21 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
 
           <div className="grid grid-cols-2 gap-2.5">
             <div
+              style={
+                lowBattery
+                  ? undefined
+                  : {
+                      backgroundColor: 'var(--theme-surface, #071c26)',
+                      borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+                    }
+              }
               className={`rounded-xl border p-3 ${
-                lowBattery ? 'border-rose-500 bg-rose-950/40' : 'border-slate-800 bg-slate-900'
+                lowBattery ? 'border-rose-500 bg-rose-950/40' : ''
               }`}
             >
-              <div className="text-xs text-slate-400">Battery</div>
+              <div style={{ color: 'var(--theme-text-muted, #94becb)' }} className="text-xs">
+                Battery
+              </div>
               <div className="mt-0.5 flex items-baseline gap-1.5">
                 <span
                   data-testid="step1-battery-pct"
@@ -143,26 +173,39 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
                 >
                   {batteryPct !== null ? `${batteryPct}%` : '--'}
                 </span>
-                <span data-testid="step1-voltage" className="font-mono text-xs text-slate-400">
+                <span
+                  data-testid="step1-voltage"
+                  style={{ color: 'var(--theme-text-muted, #94becb)' }}
+                  className="font-mono text-xs"
+                >
                   {voltageMv !== null ? `${(voltageMv / 1000).toFixed(2)}V` : '--'}
                 </span>
               </div>
-              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                style={{ backgroundColor: 'var(--theme-track, #05151e)' }}
+                className="mt-2 h-2 w-full overflow-hidden rounded-full"
+              >
                 <div
-                  className={`h-full rounded-full ${
-                    lowBattery
-                      ? 'bg-rose-500'
-                      : (batteryPct ?? 0) < 30
-                        ? 'bg-amber-400'
-                        : 'bg-emerald-400'
-                  }`}
-                  style={{ width: `${Math.max(0, Math.min(100, batteryPct ?? 0))}%` }}
+                  data-testid="step1-battery-bar"
+                  className="h-full rounded-full transition-colors"
+                  style={{
+                    width: `${Math.max(0, Math.min(100, batteryPct ?? 0))}%`,
+                    backgroundColor: getBatteryBarColor(batteryPct ?? 0),
+                  }}
                 />
               </div>
             </div>
 
-            <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900 p-3">
-              <div className="text-xs text-slate-400">Temperature</div>
+            <div
+              style={{
+                backgroundColor: 'var(--theme-surface, #071c26)',
+                borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+              }}
+              className="flex flex-col justify-between rounded-xl border p-3"
+            >
+              <div style={{ color: 'var(--theme-text-muted, #94becb)' }} className="text-xs">
+                Temperature
+              </div>
               <div data-testid="step1-temp" className="font-mono text-2xl font-black text-white">
                 {tempDeciC !== null ? `${(tempDeciC / 10).toFixed(1)}°C` : '--'}
               </div>
@@ -187,10 +230,16 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
             </p>
           )}
 
-          <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-3">
+          <div
+            style={{
+              backgroundColor: 'var(--theme-surface, #071c26)',
+              borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+            }}
+            className="space-y-2 rounded-xl border p-3"
+          >
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-300">Battery Type</span>
-              <span className="text-slate-500">Saved per hub</span>
+              <span className="font-semibold text-slate-200">Battery Type</span>
+              <span style={{ color: 'var(--theme-text-muted, #94becb)' }}>Saved per hub</span>
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               {BATTERY_TYPES.map((batteryType) => {
@@ -211,16 +260,17 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
                     style={
                       active
                         ? {
-                            borderColor: 'var(--theme-accent-border, rgba(56, 189, 248, 0.72))',
-                            backgroundColor: 'var(--theme-accent-soft, rgba(14, 165, 233, 0.16))',
-                            color: 'var(--theme-accent-text, #e0f2fe)',
+                            borderColor: 'var(--theme-accent-border, rgba(34, 211, 238, 0.72))',
+                            backgroundColor: 'var(--theme-accent-soft, rgba(34, 211, 238, 0.16))',
+                            color: 'var(--theme-accent-text, #cffafe)',
                           }
-                        : undefined
+                        : {
+                            backgroundColor: 'var(--theme-track, #05151e)',
+                            borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+                          }
                     }
                     className={`rounded-lg border px-3 py-2 text-xs font-bold transition disabled:opacity-40 ${
-                      active
-                        ? ''
-                        : 'border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
+                      active ? '' : 'text-slate-300 hover:brightness-115'
                     }`}
                   >
                     {BATTERY_LABELS[batteryType]}
@@ -230,10 +280,16 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
             </div>
           </div>
 
-          <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-3">
+          <div
+            style={{
+              backgroundColor: 'var(--theme-surface, #071c26)',
+              borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.26))',
+            }}
+            className="space-y-2 rounded-xl border p-3"
+          >
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-300">Hub LED Color</span>
-              <span className="font-mono text-slate-300">{LED_META[activeLed].label}</span>
+              <span className="font-semibold text-slate-200">Hub LED Color</span>
+              <span className="font-mono text-slate-200">{LED_META[activeLed].label}</span>
             </div>
             <div className="grid grid-cols-5 gap-1.5">
               {HUB_LED_COLORS.map((color) => {
@@ -251,15 +307,17 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
                     style={
                       active
                         ? {
+                            backgroundColor: 'var(--theme-surface-elevated, #0c2836)',
                             borderColor: meta.hex,
                             boxShadow: `0 0 0 1px ${meta.hex}, 0 0 10px var(--theme-accent-glow)`,
                           }
-                        : undefined
+                        : {
+                            backgroundColor: 'var(--theme-track, #05151e)',
+                            borderColor: 'var(--theme-border-subtle, rgba(34, 211, 238, 0.2))',
+                          }
                     }
-                    className={`flex flex-col items-center gap-1 rounded-lg border px-1 py-1.5 text-xs transition disabled:opacity-40 ${
-                      active
-                        ? 'bg-slate-800 text-white'
-                        : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:bg-slate-800'
+                    className={`flex flex-col items-center gap-1 rounded-lg border px-1 py-1.5 text-xs transition hover:brightness-115 disabled:opacity-40 ${
+                      active ? 'text-white' : 'text-slate-300'
                     }`}
                   >
                     <span

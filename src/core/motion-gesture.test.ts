@@ -76,23 +76,26 @@ describe('motion-gesture engine (horizon roll, gears, braking, rotating floor & 
   });
 
   describe('computeEasedSteering', () => {
-    it('holds centered 0% steering inside ±deadzone', () => {
+    it('holds centered 0% steering inside ±12° straight deadzone', () => {
       expect(computeEasedSteering(0)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
       expect(computeEasedSteering(7)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
       expect(computeEasedSteering(-7)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
+      expect(computeEasedSteering(12)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
+      expect(computeEasedSteering(-12)).toEqual({ steerNorm: 0, steerPct: 0, isCentered: true });
     });
 
-    it('applies quadratic ease-in beyond deadzone so halfway tilt reaches 25% and clamps at ±100%', () => {
-      const halfRight = computeEasedSteering(19.5);
-      expect(halfRight.steerNorm).toBeCloseTo(0.25, 5);
-      expect(halfRight.steerPct).toBe(25);
+    it('applies quadratic ease-out beyond ±12° so halfway tilt reaches 75% and clamps at ±100%', () => {
+      const halfRight = computeEasedSteering(22);
+      expect(halfRight.steerNorm).toBeCloseTo(0.75, 5);
+      expect(halfRight.steerPct).toBe(75);
       expect(halfRight.isCentered).toBe(false);
 
-      const gentleRight = computeEasedSteering(10);
-      expect(gentleRight.steerPct).toBeLessThan(5);
+      // 14° is t = 0.1 (linear 10%) -> ease-out 19%
+      const briskRight = computeEasedSteering(14);
+      expect(briskRight.steerPct).toBe(19);
 
-      const halfLeft = computeEasedSteering(-19.5);
-      expect(halfLeft.steerPct).toBe(-25);
+      const halfLeft = computeEasedSteering(-22);
+      expect(halfLeft.steerPct).toBe(-75);
 
       expect(computeEasedSteering(32)).toEqual({ steerNorm: 1, steerPct: 100, isCentered: false });
       expect(computeEasedSteering(-55)).toEqual({ steerNorm: -1, steerPct: -100, isCentered: false });
