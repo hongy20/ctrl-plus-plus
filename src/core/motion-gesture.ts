@@ -110,9 +110,9 @@ export function extractRollFromOrientation(
 }
 
 /**
- * Maps sideways roll into gentle ease-in steering output.
- * Inside ±deadzoneDeg holds centered 0%; beyond deadzone applies quadratic ease-in
- * (t^2) so holding near the flat zone triggers minimal steering and straight driving is easier.
+ * Maps sideways roll into responsive ease-out steering output.
+ * Inside ±deadzoneDeg holds centered 0%; beyond deadzone applies quadratic ease-out
+ * (1 - (1 - t)^2) so steering ramps briskly past the straight zone and turning feels effortless.
  */
 export function computeEasedSteering(
   rollRightDeg: number,
@@ -126,7 +126,8 @@ export function computeEasedSteering(
   }
   const span = Math.max(1, maxDeg - dz);
   const t = clamp((absRoll - dz) / span, 0, 1);
-  const eased = t * t;
+  const inv = 1 - t;
+  const eased = 1 - inv * inv;
   const steerNorm = Math.sign(rollRightDeg) * eased;
   const steerPct = Math.round(steerNorm * 100) || 0;
   return {

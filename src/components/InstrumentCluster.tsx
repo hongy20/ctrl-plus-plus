@@ -1,3 +1,4 @@
+import { BATTERY_COLOR_BANDS, getBatteryBarColor } from '../core/battery-curves.ts';
 import { TILT_DEADZONE_DEG, TILT_MAX_DEG } from '../core/constants.ts';
 import type { HubLedColor, StallDirection } from '../core/contracts.ts';
 import type { DriveGear } from '../core/motion-gesture.ts';
@@ -63,9 +64,10 @@ function describeArc(
 
 /**
  * Pure read-only 3-section cockpit instrument cluster inside a flat binnacle hood:
- * - Left pod: E–F battery and C–H temperature gauges (no pack voltage readout).
- * - Center widget: semi-transparent GT/Formula racing yoke synced to live vehicle steering,
- *   paired with a raw phone-tilt needle across colored straight/turn/max-lock zones.
+ * - Left pod: E–F 5-band red-to-green battery gauge and C–H temperature gauge (no pack voltage).
+ * - Center widget: semi-transparent HUD with an enlarged GT/Formula racing yoke synced to live
+ *   vehicle steering and a raw phone-tilt needle across colored straight (-12°..+12°), turn-ramp,
+ *   and max-lock (±32°) zones.
  * - Right pod: clean 240° radial speedometer (blue target highlight + red measured hand)
  *   and gear window with no numeric speed or percentage overlays.
  */
@@ -94,6 +96,7 @@ export function InstrumentCluster({
 
   const battSafe = batteryPct !== null ? clamp(Math.round(batteryPct), 0, 100) : 0;
   const battText = batteryPct !== null ? `${battSafe}%` : '--';
+  const battColor = getBatteryBarColor(battSafe);
   const tempC = tempDeciC !== null ? tempDeciC / 10 : null;
   const tempText = tempC !== null ? `${tempC.toFixed(1)}°C` : '--';
   const tempRatio = tempC !== null ? clamp((tempC - 15) / 50, 0, 1) : 0;
@@ -109,7 +112,8 @@ export function InstrumentCluster({
 
   const clampedTiltDeg = clamp(tiltDeg, -TILT_SCALE_MAX_DEG, TILT_SCALE_MAX_DEG);
   const absTilt = Math.abs(tiltDeg);
-  const inStraightZone = isCentered !== undefined ? isCentered && absTilt <= TILT_DEADZONE_DEG : absTilt <= TILT_DEADZONE_DEG;
+  const inStraightZone =
+    isCentered !== undefined ? isCentered && absTilt <= TILT_DEADZONE_DEG : absTilt <= TILT_DEADZONE_DEG;
   const inMaxZone = absTilt >= TILT_MAX_DEG;
   const tiltColor = inStraightZone ? '#34d399' : inMaxZone ? '#fb7185' : '#38bdf8';
   const tiltReadout = `${tiltDeg > 0.05 ? '+' : ''}${tiltDeg.toFixed(1)}°`;
@@ -168,12 +172,11 @@ export function InstrumentCluster({
     },
   ] as const;
 
-  // Left pod: E–F battery & C–H temperature (no voltage)
-  const lcx = 90;
+  // Left pod: E–F 5-band color-coded battery & C–H temperature (no voltage)
+  const lcx = 82;
   const lcy = 148;
-  const lArcR = 52;
+  const lArcR = 50;
   const battEndDeg = 140 + (battSafe / 100) * 80;
-  const battColor = battSafe < 10 ? '#f43f5e' : battSafe < 30 ? '#fbbf24' : '#34d399';
   const battMarker = polarToCartesian(lcx, lcy, lArcR, battEndDeg);
 
   const tempEndDeg = 40 - tempRatio * 80;
@@ -181,22 +184,22 @@ export function InstrumentCluster({
     tempC !== null && tempC >= 52 ? '#f43f5e' : tempC !== null && tempC >= 40 ? '#fbbf24' : '#38bdf8';
   const tempMarker = polarToCartesian(lcx, lcy, lArcR, tempEndDeg);
 
-  // Center widget: semi-transparent GT/Formula racing yoke + colored tilt zones
+  // Center widget: enlarged semi-transparent GT/Formula racing yoke + colored tilt zones
   const scx = 270;
-  const scy = 146;
-  const tiltArcR = 80;
+  const scy = 149;
+  const tiltArcR = 88;
   const tiltDegToArcAngle = (deg: number) => 270 + deg * TILT_ARC_DEG_PER_TILT_DEG;
   const leftMaxStart = tiltDegToArcAngle(-TILT_SCALE_MAX_DEG); // 210°
   const leftMaxEnd = tiltDegToArcAngle(-TILT_MAX_DEG); // 222°
-  const deadLeft = tiltDegToArcAngle(-TILT_DEADZONE_DEG); // 259.5°
-  const deadRight = tiltDegToArcAngle(TILT_DEADZONE_DEG); // 280.5°
+  const deadLeft = tiltDegToArcAngle(-TILT_DEADZONE_DEG); // 252°
+  const deadRight = tiltDegToArcAngle(TILT_DEADZONE_DEG); // 288°
   const rightMaxStart = tiltDegToArcAngle(TILT_MAX_DEG); // 318°
   const rightMaxEnd = tiltDegToArcAngle(TILT_SCALE_MAX_DEG); // 330°
 
   // Right pod: 240° radial speedometer (no numeric speed or % overlay)
-  const rcx = 450;
+  const rcx = 458;
   const rcy = 148;
-  const rArcR = 54;
+  const rArcR = 52;
   const targetDeg = 150 + targetRatio * 240;
   const needleDeg = 150 + speedRatio * 240;
   const targetArcPath =
@@ -289,34 +292,56 @@ export function InstrumentCluster({
           );
         })}
 
-        {/* Left pod: E–F battery and C–H temperature (no voltage) */}
+        {/* Left pod: E–F 5-band color-coded battery and C–H temperature (no voltage) */}
         <g data-testid="cluster-pod-left">
           <circle
             cx={lcx}
             cy={lcy}
-            r={66}
+            r={64}
             fill="var(--theme-track, #05151e)"
             stroke="var(--theme-border-subtle, rgba(34, 211, 238, 0.26))"
             strokeWidth="2"
           />
-          <path d={describeArc(lcx, lcy, lArcR, 140, 220, 1)} fill="none" stroke="#1e293b" strokeWidth="7" strokeLinecap="round" />
-          <path d={describeArc(lcx, lcy, lArcR, 140, 148, 1)} fill="none" stroke="#f43f5e" strokeWidth="7" opacity="0.8" />
+          {BATTERY_COLOR_BANDS.map((band) => (
+            <path
+              key={band.startPct}
+              d={describeArc(
+                lcx,
+                lcy,
+                lArcR,
+                140 + (band.startPct / 100) * 80,
+                140 + (band.endPct / 100) * 80,
+                1,
+              )}
+              fill="none"
+              stroke={band.color}
+              strokeWidth="7"
+              opacity="0.22"
+            />
+          ))}
           {battSafe > 0 && (
-            <path d={describeArc(lcx, lcy, lArcR, 140, battEndDeg, 1)} fill="none" stroke={battColor} strokeWidth="7" strokeLinecap="round" />
+            <path
+              data-testid="cluster-battery-bar"
+              d={describeArc(lcx, lcy, lArcR, 140, battEndDeg, 1)}
+              fill="none"
+              stroke={battColor}
+              strokeWidth="7"
+              strokeLinecap="round"
+            />
           )}
           {[0, 25, 50, 75, 100].map((pct) => {
             const a = 140 + (pct / 100) * 80;
             const p1 = polarToCartesian(lcx, lcy, lArcR - 6, a);
             const p2 = polarToCartesian(lcx, lcy, lArcR + 5, a);
             return (
-              <line key={pct} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={pct === 0 ? '#f43f5e' : '#64748b'} strokeWidth={pct % 50 === 0 ? 2 : 1.2} />
+              <line key={pct} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={pct === 0 ? '#ef4444' : '#64748b'} strokeWidth={pct % 50 === 0 ? 2 : 1.2} />
             );
           })}
           {batteryPct !== null && (
             <circle cx={battMarker.x} cy={battMarker.y} r={4} fill="#f8fafc" stroke={battColor} strokeWidth="1.8" />
           )}
-          <text x={58} y={106} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#cbd5e1">F</text>
-          <text x={58} y={196} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#f87171">E</text>
+          <text x={51} y={108} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#cbd5e1">F</text>
+          <text x={51} y={194} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#f87171">E</text>
 
           <path d={describeArc(lcx, lcy, lArcR, 40, -40, 0)} fill="none" stroke="#1e293b" strokeWidth="7" strokeLinecap="round" />
           <path d={describeArc(lcx, lcy, lArcR, -28, -40, 0)} fill="none" stroke="#f43f5e" strokeWidth="7" opacity="0.8" />
@@ -334,33 +359,33 @@ export function InstrumentCluster({
           {tempC !== null && (
             <circle cx={tempMarker.x} cy={tempMarker.y} r={4} fill="#f8fafc" stroke={tempColor} strokeWidth="1.8" />
           )}
-          <text x={122} y={106} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#f87171">H</text>
-          <text x={122} y={196} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#7dd3fc">C</text>
+          <text x={113} y={108} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#f87171">H</text>
+          <text x={113} y={194} textAnchor="middle" fontSize="11" fontWeight="800" fontFamily="ui-monospace, monospace" fill="#7dd3fc">C</text>
 
           <text data-testid="cluster-battery" x={lcx} y={140} textAnchor="middle" fontSize="17" fontWeight="900" fontFamily="ui-monospace, monospace" fill={batteryPct !== null && battSafe < 10 ? '#fda4af' : '#f8fafc'}>
             {battText}
           </text>
-          <line x1={62} y1={150} x2={118} y2={150} stroke="#334155" strokeWidth="1" />
+          <line x1={55} y1={150} x2={109} y2={150} stroke="#334155" strokeWidth="1" />
           <text data-testid="cluster-temp" x={lcx} y={171} textAnchor="middle" fontSize="13" fontWeight="800" fontFamily="ui-monospace, monospace" fill={tempColor}>
             {tempText}
           </text>
         </g>
 
-        {/* Center semi-transparent steering widget: colored tilt zones + raw tilt needle + racing yoke */}
+        {/* Center semi-transparent steering widget: colored tilt zones + raw tilt needle + enlarged racing yoke */}
         <g data-testid="cluster-pod-center">
           <rect
             data-testid="cluster-steering-backdrop"
-            x={172}
-            y={48}
-            width={196}
-            height={178}
+            x={158}
+            y={44}
+            width={224}
+            height={188}
             rx={22}
             fill="rgba(15, 23, 42, 0.32)"
             stroke="var(--theme-border-subtle, rgba(148, 163, 184, 0.28))"
             strokeWidth="1.5"
           />
 
-          {/* 5 colored tilt zones: left max, left ramp, center straight, right ramp, right max */}
+          {/* 5 colored tilt zones: left max, left ramp, center straight (-12°..+12°), right ramp, right max */}
           <path
             data-testid="tilt-zone-left-max"
             d={describeArc(scx, scy, tiltArcR, leftMaxStart, leftMaxEnd, 1)}
@@ -442,59 +467,60 @@ export function InstrumentCluster({
           >
             <line
               x1={0}
-              y1={-65}
+              y1={-73}
               x2={0}
-              y2={-88}
+              y2={-96}
               stroke={tiltColor}
               strokeWidth="3"
               strokeLinecap="round"
             />
-            <polygon points="-5,-92 5,-92 0,-84" fill={tiltColor} stroke="#f8fafc" strokeWidth="0.9" />
+            <polygon points="-5,-100 5,-100 0,-92" fill={tiltColor} stroke="#f8fafc" strokeWidth="0.9" />
           </g>
 
-          {/* Semi-transparent GT / Formula racing yoke synced to actual vehicle steering */}
+          {/* Enlarged semi-transparent GT / Formula racing yoke (124x74) synced to live vehicle steering */}
           <g
             data-testid="cluster-steering-wheel"
-            transform={`translate(${scx} 152) rotate(${wheelRotDeg.toFixed(1)})`}
+            data-yoke-width="124"
+            transform={`translate(${scx} 150) rotate(${wheelRotDeg.toFixed(1)})`}
             style={{ transition: 'transform 80ms linear' }}
           >
             {/* Outer contoured butterfly yoke body (open top/bottom cutouts, non-round) */}
             <path
-              d="M -44 -14 C -44 -26 -30 -28 -22 -22 L -14 -16 Q 0 -22 14 -16 L 22 -22 C 30 -28 44 -26 44 -14 L 46 10 C 46 25 32 30 22 23 L 13 17 Q 0 12 -13 17 L -22 23 C -32 30 -46 25 -46 10 Z"
+              d="M -60 -19 C -60 -35 -41 -38 -30 -30 L -19 -22 Q 0 -30 19 -22 L 30 -30 C 41 -38 60 -35 60 -19 L 62 14 C 62 34 44 40 30 31 L 18 23 Q 0 16 -18 23 L -30 31 C -44 40 -62 34 -62 14 Z"
               fill="rgba(15, 23, 42, 0.56)"
-              stroke="rgba(226, 232, 240, 0.72)"
-              strokeWidth="2.4"
+              stroke="rgba(226, 232, 240, 0.78)"
+              strokeWidth="2.8"
               strokeLinejoin="round"
             />
             {/* Sculpted inner grip cutouts */}
             <path
-              d="M -33 -12 L -20 -6 Q -18 0 -20 8 L -34 14 C -39 14 -40 8 -40 1 C -40 -6 -38 -12 -33 -12 Z"
+              d="M -45 -16 L -27 -8 Q -24 0 -27 10 L -46 19 C -53 19 -54 11 -54 1 C -54 -8 -52 -16 -45 -16 Z"
               fill="rgba(2, 6, 23, 0.5)"
-              stroke="rgba(148, 163, 184, 0.45)"
-              strokeWidth="1.2"
+              stroke="rgba(148, 163, 184, 0.48)"
+              strokeWidth="1.4"
             />
             <path
-              d="M 33 -12 L 20 -6 Q 18 0 20 8 L 34 14 C 39 14 40 8 40 1 C 40 -6 38 -12 33 -12 Z"
+              d="M 45 -16 L 27 -8 Q 24 0 27 10 L 46 19 C 53 19 54 11 54 1 C 54 -8 52 -16 45 -16 Z"
               fill="rgba(2, 6, 23, 0.5)"
-              stroke="rgba(148, 163, 184, 0.45)"
-              strokeWidth="1.2"
+              stroke="rgba(148, 163, 184, 0.48)"
+              strokeWidth="1.4"
             />
             {/* Flat racing top alignment bridge & stripe */}
-            <rect x={-16} y={-20} width={32} height={7} rx={3} fill="rgba(30, 41, 59, 0.78)" stroke="rgba(148, 163, 184, 0.55)" strokeWidth="1" />
-            <rect x={-3} y={-21} width={6} height={9} rx={1.5} fill={steerColor} />
+            <rect x={-22} y={-27} width={44} height={9.5} rx={4} fill="rgba(30, 41, 59, 0.8)" stroke="rgba(148, 163, 184, 0.58)" strokeWidth="1.2" />
+            <rect x={-4} y={-28.5} width={8} height={12} rx={2} fill={steerColor} />
             {/* Center racing telemetry hub cap */}
-            <rect x={-12} y={-7} width={24} height={15} rx={4} fill="rgba(2, 6, 23, 0.72)" stroke={steerColor} strokeWidth="1.5" />
-            <circle cx={0} cy={0.5} r={3} fill={ledHex} opacity="0.9" />
-            {/* Grip accent stitches */}
-            <line x1={-43} y1={-6} x2={-43} y2={8} stroke={steerColor} strokeWidth="2.4" strokeLinecap="round" opacity="0.7" />
-            <line x1={43} y1={-6} x2={43} y2={8} stroke={steerColor} strokeWidth="2.4" strokeLinecap="round" opacity="0.7" />
+            <rect x={-16} y={-10} width={32} height={20} rx={5} fill="rgba(2, 6, 23, 0.74)" stroke={steerColor} strokeWidth="1.8" />
+            <circle cx={0} cy={0} r={4.2} fill={ledHex} opacity="0.92" />
+            {/* Side grip accent stitches */}
+            <line x1={-58} y1={-8} x2={-58} y2={11} stroke={steerColor} strokeWidth="3" strokeLinecap="round" opacity="0.75" />
+            <line x1={58} y1={-8} x2={58} y2={11} stroke={steerColor} strokeWidth="3" strokeLinecap="round" opacity="0.75" />
           </g>
 
-          {/* Compact tilt & vehicle steering readouts */}
+          {/* Bottom-corner tilt & vehicle steering readouts clear of ±90° yoke rotation */}
           <text
             data-testid="cluster-tilt-deg"
-            x={scx}
-            y={199}
+            x={208}
+            y={222}
             textAnchor="middle"
             fontSize="10"
             fontWeight="700"
@@ -505,10 +531,10 @@ export function InstrumentCluster({
           </text>
           <text
             data-testid="cluster-steer"
-            x={scx}
-            y={215}
+            x={332}
+            y={222}
             textAnchor="middle"
-            fontSize="11"
+            fontSize="10.5"
             fontWeight="800"
             fontFamily="ui-monospace, monospace"
             fill={steerColor}
@@ -522,7 +548,7 @@ export function InstrumentCluster({
           <circle
             cx={rcx}
             cy={rcy}
-            r={66}
+            r={64}
             fill="var(--theme-track, #05151e)"
             stroke="var(--theme-border-subtle, rgba(34, 211, 238, 0.26))"
             strokeWidth="2"
@@ -543,8 +569,8 @@ export function InstrumentCluster({
           {Array.from({ length: 17 }, (_, i) => {
             const ang = 150 + (i / 16) * 240;
             const isMaj = i % 4 === 0;
-            const p1 = polarToCartesian(rcx, rcy, isMaj ? 46 : 50, ang);
-            const p2 = polarToCartesian(rcx, rcy, 58, ang);
+            const p1 = polarToCartesian(rcx, rcy, isMaj ? 44 : 48, ang);
+            const p2 = polarToCartesian(rcx, rcy, 56, ang);
             const inTarget = ang <= targetDeg + 0.5 && targetActive;
             return (
               <line
@@ -567,7 +593,7 @@ export function InstrumentCluster({
               transform={`translate(${rcx} ${rcy}) rotate(${targetDeg.toFixed(1)})`}
               style={{ transition: 'transform 90ms linear' }}
             >
-              <polygon points="42,-4 60,0 42,4" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="0.9" />
+              <polygon points="40,-4 58,0 40,4" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="0.9" />
             </g>
           )}
 
@@ -577,13 +603,13 @@ export function InstrumentCluster({
             transform={`translate(${rcx} ${rcy}) rotate(${needleDeg.toFixed(1)})`}
             style={{ transition: 'transform 90ms linear' }}
           >
-            <polygon points="-10,-2.6 50,-1.1 56,0 50,1.1 -10,2.6" fill="#ef4444" opacity="0.96" />
+            <polygon points="-10,-2.6 48,-1.1 54,0 48,1.1 -10,2.6" fill="#ef4444" opacity="0.96" />
             <circle cx={0} cy={0} r={6.5} fill="#1e293b" stroke="#94a3b8" strokeWidth="1.6" />
             <circle cx={0} cy={0} r={2.6} fill="#ef4444" />
           </g>
 
           <rect
-            x={426}
+            x={434}
             y={170}
             width={48}
             height={34}

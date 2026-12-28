@@ -74,30 +74,30 @@ describe('MotionLab UI (src/bench/MotionLab.tsx)', () => {
       root.render(<MotionLab />);
     });
 
-    // Small tilt inside flat ±7° deadzone -> 0%
+    // Small tilt inside wide ±12° straight deadzone -> 0%
     await act(async () => {
-      dispatchOrientation(0, 6);
+      dispatchOrientation(0, 10);
       vi.advanceTimersByTime(60);
     });
     expect(byTestId('steer-center-indicator').textContent).toBe('CENTERED · 0%');
 
-    // Halfway right tilt (19.5°) -> quadratic ease-in 25%
+    // Halfway right tilt (22°) -> quadratic ease-out 75%
     await act(async () => {
-      dispatchOrientation(0, 19.5);
+      dispatchOrientation(0, 22);
       vi.advanceTimersByTime(60);
     });
-    expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 25%');
+    expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 75%');
 
     // Null angles ignored
     await act(async () => {
       dispatchOrientation(null, null);
       vi.advanceTimersByTime(60);
     });
-    expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 25%');
+    expect(byTestId('steer-center-indicator').textContent).toBe('RIGHT 75%');
 
     // Tilting past vertical does not render screen-down badge or force 0% flip lock
     await act(async () => {
-      dispatchOrientation(120, 19.5);
+      dispatchOrientation(120, 22);
       vi.advanceTimersByTime(60);
     });
     expect(container.querySelector('[data-testid="vehicle-inverted-badge"]')).toBeNull();

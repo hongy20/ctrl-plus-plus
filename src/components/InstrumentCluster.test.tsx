@@ -59,12 +59,13 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     expect(cluster.querySelector('[data-testid="cluster-speed-mps"]')).toBeNull();
     expect(cluster.querySelector('[data-testid="cluster-speed-pct"]')).toBeNull();
 
-    // Left pod: battery + temperature
+    // Left pod: battery + temperature with green full battery bar
     const leftPod = container.querySelector('[data-testid="cluster-pod-left"]') as SVGGElement;
     expect(leftPod.querySelector('[data-testid="cluster-battery"]')?.textContent).toBe('82%');
+    expect(leftPod.querySelector('[data-testid="cluster-battery-bar"]')?.getAttribute('stroke')).toBe('#22c55e');
     expect(leftPod.querySelector('[data-testid="cluster-temp"]')?.textContent).toBe('28.5°C');
 
-    // Center pod: semi-transparent backdrop, 5 colored tilt zones, raw tilt needle, non-round racing yoke
+    // Center pod: semi-transparent backdrop, 5 colored tilt zones (-12°..+12° straight), raw tilt needle, enlarged non-round racing yoke
     const centerPod = container.querySelector('[data-testid="cluster-pod-center"]') as SVGGElement;
     expect(centerPod.querySelector('[data-testid="cluster-steering-backdrop"]')).not.toBeNull();
     expect(centerPod.querySelector('[data-testid="tilt-zone-left-max"]')).not.toBeNull();
@@ -72,6 +73,7 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     expect(centerPod.querySelector('[data-testid="tilt-zone-center"]')).not.toBeNull();
     expect(centerPod.querySelector('[data-testid="tilt-zone-right"]')).not.toBeNull();
     expect(centerPod.querySelector('[data-testid="tilt-zone-right-max"]')).not.toBeNull();
+    expect(centerPod.textContent).toContain('12°');
 
     const tiltNeedle = centerPod.querySelector('[data-testid="cluster-tilt-needle"]') as SVGGElement;
     // 19.5 * 1.5 = 29.25 -> 29.3°
@@ -81,6 +83,7 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     );
 
     const wheel = centerPod.querySelector('[data-testid="cluster-steering-wheel"]') as SVGGElement;
+    expect(wheel.getAttribute('data-yoke-width')).toBe('124');
     expect(wheel.querySelector('circle[r="30"]')).toBeNull();
     expect(wheel.querySelector('path')).not.toBeNull();
     expect(wheel.getAttribute('transform')).toContain('rotate(22.5)');
@@ -237,17 +240,34 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     ).toBe('false');
   });
 
-  it('renders low-battery and high-temperature warning color states', async () => {
+  it('renders 5-band color-coded battery bar and high-temperature warning states', async () => {
     await act(async () => {
       root.render(<InstrumentCluster {...makeProps({ batteryPct: 8, tempDeciC: 550 })} />);
     });
     expect(container.querySelector('[data-testid="cluster-battery"]')?.textContent).toBe('8%');
+    expect(container.querySelector('[data-testid="cluster-battery-bar"]')?.getAttribute('stroke')).toBe('#ef4444');
     expect(container.querySelector('[data-testid="cluster-temp"]')?.textContent).toBe('55.0°C');
 
     await act(async () => {
       root.render(<InstrumentCluster {...makeProps({ batteryPct: 22, tempDeciC: 440 })} />);
     });
     expect(container.querySelector('[data-testid="cluster-battery"]')?.textContent).toBe('22%');
+    expect(container.querySelector('[data-testid="cluster-battery-bar"]')?.getAttribute('stroke')).toBe('#f97316');
     expect(container.querySelector('[data-testid="cluster-temp"]')?.textContent).toBe('44.0°C');
+
+    await act(async () => {
+      root.render(<InstrumentCluster {...makeProps({ batteryPct: 45 })} />);
+    });
+    expect(container.querySelector('[data-testid="cluster-battery-bar"]')?.getAttribute('stroke')).toBe('#eab308');
+
+    await act(async () => {
+      root.render(<InstrumentCluster {...makeProps({ batteryPct: 68 })} />);
+    });
+    expect(container.querySelector('[data-testid="cluster-battery-bar"]')?.getAttribute('stroke')).toBe('#84cc16');
+
+    await act(async () => {
+      root.render(<InstrumentCluster {...makeProps({ batteryPct: 82 })} />);
+    });
+    expect(container.querySelector('[data-testid="cluster-battery-bar"]')?.getAttribute('stroke')).toBe('#22c55e');
   });
 });

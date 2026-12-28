@@ -140,12 +140,12 @@ export const UTURN_TICK_MS = 25;
 // Drive Cockpit UI Constants
 export const BRAKE_TAP_MAX_MS = 250;
 export const BRAKE_TAP_STEP_RATIO = 0.2;
-export const TILT_DEADZONE_DEG = 7;
+export const TILT_DEADZONE_DEG = 12;
 export const TILT_MAX_DEG = 32;
 export const STEER_COALESCE_INTERVAL_MS = 50;
 
 // Motion Lab Debug Gesture Constants
-export const MOTION_STEER_DEADZONE_DEG = 7;
+export const MOTION_STEER_DEADZONE_DEG = 12;
 export const MOTION_STEER_MAX_DEG = 32;
 export const MOTION_MAX_DT_SEC = 0.1;
 export const MOTION_BRAKE_STEP_PCT = 20;

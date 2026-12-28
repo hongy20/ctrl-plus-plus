@@ -81,3 +81,22 @@ export function estimateBatteryPctFromVoltage(
   }
   return 100;
 }
+
+/** 5-stop battery color bands from low (red) through orange, amber, and lime to full (green). */
+export const BATTERY_COLOR_BANDS = [
+  { startPct: 0, endPct: 15, color: '#ef4444' },
+  { startPct: 15, endPct: 35, color: '#f97316' },
+  { startPct: 35, endPct: 55, color: '#eab308' },
+  { startPct: 55, endPct: 80, color: '#84cc16' },
+  { startPct: 80, endPct: 100, color: '#22c55e' },
+] as const;
+
+/** Maps battery percentage (0..100) to a 5-stop red -> orange -> amber -> lime -> green hex color. */
+export function getBatteryBarColor(pct: number): string {
+  const clamped = Math.max(0, Math.min(100, pct));
+  if (clamped < 15) return '#ef4444';
+  if (clamped < 35) return '#f97316';
+  if (clamped < 55) return '#eab308';
+  if (clamped < 80) return '#84cc16';
+  return '#22c55e';
+}

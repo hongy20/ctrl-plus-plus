@@ -50,4 +50,18 @@ describe('battery curves', () => {
       }
     }
   });
+
+  it('maps battery percentage to 5-band red-to-green colors', async () => {
+    const { BATTERY_COLOR_BANDS, getBatteryBarColor } = await import('./battery-curves.ts');
+    expect(BATTERY_COLOR_BANDS).toHaveLength(5);
+    expect(getBatteryBarColor(-5)).toBe('#ef4444');
+    expect(getBatteryBarColor(0)).toBe('#ef4444');
+    expect(getBatteryBarColor(10)).toBe('#ef4444');
+    expect(getBatteryBarColor(25)).toBe('#f97316');
+    expect(getBatteryBarColor(45)).toBe('#eab308');
+    expect(getBatteryBarColor(65)).toBe('#84cc16');
+    expect(getBatteryBarColor(85)).toBe('#22c55e');
+    expect(getBatteryBarColor(100)).toBe('#22c55e');
+    expect(getBatteryBarColor(120)).toBe('#22c55e');
+  });
 });

@@ -227,6 +227,14 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     expect(container.querySelector('[data-testid="cluster-voltage"]')).toBeNull();
     expect(container.querySelector('[data-testid="cluster-speed-mps"]')).toBeNull();
     expect(container.querySelector('[data-testid="cluster-speed-pct"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="cluster-battery-bar"]')?.getAttribute('stroke'),
+    ).toBe('#22c55e');
+    expect(
+      container
+        .querySelector('[data-testid="cluster-steering-wheel"]')
+        ?.getAttribute('data-yoke-width'),
+    ).toBe('124');
 
     const consoleTray = container.querySelector('[data-testid="next-move-console"]') as HTMLElement;
     expect(consoleTray.querySelector('[data-testid="cockpit-estop-btn"]')).not.toBeNull();

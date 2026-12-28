@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { getBatteryBarColor } from '../core/battery-curves.ts';
 import { LOW_BATTERY_CUTOFF_PCT } from '../core/constants.ts';
 import {
   BATTERY_TYPES,
@@ -185,14 +186,12 @@ export function ConnectStep({ session, onNext }: ConnectStepProps) {
                 className="mt-2 h-2 w-full overflow-hidden rounded-full"
               >
                 <div
-                  className={`h-full rounded-full ${
-                    lowBattery
-                      ? 'bg-rose-500'
-                      : (batteryPct ?? 0) < 30
-                        ? 'bg-amber-400'
-                        : 'bg-emerald-400'
-                  }`}
-                  style={{ width: `${Math.max(0, Math.min(100, batteryPct ?? 0))}%` }}
+                  data-testid="step1-battery-bar"
+                  className="h-full rounded-full transition-colors"
+                  style={{
+                    width: `${Math.max(0, Math.min(100, batteryPct ?? 0))}%`,
+                    backgroundColor: getBatteryBarColor(batteryPct ?? 0),
+                  }}
                 />
               </div>
             </div>

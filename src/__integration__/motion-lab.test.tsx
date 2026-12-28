@@ -139,13 +139,13 @@ describe('Motion Lab isolation integration (src/__integration__/motion-lab.test.
       tbarTrack.dispatchEvent(event);
     };
 
-    // Tilt works automatically with no Start Motion button (19.5° -> ease-in 25%)
+    // Tilt works automatically with no Start Motion button (22° -> ease-out 75%)
     await act(async () => {
-      dispatchOrientation(0, 19.5);
+      dispatchOrientation(0, 22);
       vi.advanceTimersByTime(60);
     });
     expect(container.querySelector('[data-testid="steer-center-indicator"]')?.textContent).toBe(
-      'RIGHT 25%',
+      'RIGHT 75%',
     );
 
     // Drag T-bar to 5th (+100%)

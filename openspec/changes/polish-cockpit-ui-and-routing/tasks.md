@@ -28,3 +28,9 @@
 
 - [x] 6.1 Update `openspec/glossary.md` to reflect full-app LED background/surface theming and update `src/__integration__/motion-lab.test.tsx` and `src/__integration__/final-vehicle-control-ui.test.tsx` for clean paths, extended theme vars, bottom-tray `E-STOP`, overlay removal, and vehicle-synced racing yoke + tilt needle.
 - [x] 6.2 Run `openspec validate --all --strict && npm run lint && npm test && npm run build && test -f dist/bench/index.html && test -f dist/motion/index.html` and confirm exit code `0`.
+
+## 7. Wide Straight Zone, Ease-Out Steering, Enlarged Yoke & Color-Coded Battery Bar
+
+- [x] 7.1 Update `TILT_DEADZONE_DEG` and `MOTION_STEER_DEADZONE_DEG` to `12` in `src/core/constants.ts`, switch `computeEasedSteering()` to quadratic ease-out (`1 - (1 - t)^2`) in `src/core/motion-gesture.ts`, add `BATTERY_COLOR_BANDS` and `getBatteryBarColor()` in `src/core/battery-curves.ts`, and update `src/core/battery-curves.test.ts`, `src/core/motion-gesture.test.ts`, and `src/hooks/use-cockpit-tilt.test.tsx`.
+- [x] 7.2 Apply `getBatteryBarColor()` to `ConnectStep.tsx` (`step1-battery-bar`) and `InstrumentCluster.tsx` (left pod `lcx=82`, `BATTERY_COLOR_BANDS` background + `cluster-battery-bar`), enlarge the center racing yoke (`data-yoke-width="124"` inside `224×188` HUD frame, right pod `rcx=458`, bottom-corner `TILT`/`STEER` readouts), and update `ConnectStep.test.tsx`, `InstrumentCluster.test.tsx`, `MotionLab.test.tsx`, `src/__integration__/motion-lab.test.tsx`, and `src/__integration__/final-vehicle-control-ui.test.tsx`.
+- [x] 7.3 Run `openspec validate --all --strict && npm run lint && npm test && npm run build && test -f dist/bench/index.html && test -f dist/motion/index.html` and confirm exit code `0`.

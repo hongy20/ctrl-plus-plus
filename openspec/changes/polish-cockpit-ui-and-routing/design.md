@@ -59,23 +59,35 @@ See `proposal.md` for Issue #73 motivation and scope. Following `update-vehicle-
 - `cockpit-estop-btn` never receives `data-prohibited` and stays enabled whenever `canEmergencyStop` is true.
 - Remove `StopSignIcon` and `cockpit-estop-btn` from the left column of `DriveStep.tsx` so `BrakePedal` fills the full column height matching `GearBox`.
 
-### 7. Re-ordered Dashboard with Semi-Transparent Racing Yoke & Colored Tilt Zones (`src/components/InstrumentCluster.tsx`)
+### 7. Re-ordered Dashboard with Enlarged Semi-Transparent Racing Yoke & Colored Tilt Zones (`src/components/InstrumentCluster.tsx`)
 - Remove `voltageMv` prop and `cluster-voltage` element; add `tiltDeg?: number` (default `0`).
 - Layout inside `viewBox="0 0 540 246"` keeping the 5 top telltales fixed:
-  - **Left pod (`cx=90, cy=148`):** `E`–`F` battery (`cluster-battery`) and `C`–`H` temperature (`cluster-temp`).
-  - **Center widget (`cx=270, cy=146`):** semi-transparent enclosure (`data-testid="cluster-steering-backdrop"`) with:
-    - Colored tilt-zone arc (`r=82`, `210°..330°` mapping `-40°..+40°` at `1.5°` per degree):
+  - **Left pod (`cx=82, cy=148, r=64, lArcR=50`):** `E`–`F` 5-band color-coded battery (`BATTERY_COLOR_BANDS` faint background bands + `cluster-battery-bar` filled in `getBatteryBarColor(battSafe)`) and `C`–`H` temperature (`cluster-temp`).
+  - **Center widget (`x=158, y=44, width=224, height=188`, `scx=270, scy=149`):** semi-transparent enclosure (`data-testid="cluster-steering-backdrop"`) with:
+    - Colored tilt-zone arc (`r=88`, `210°..330°` mapping `-40°..+40°` at `1.5°` per degree):
       - `tilt-zone-left-max` (`-40°..-32°`, rose)
-      - `tilt-zone-left` (`-32°..-7°`, sky blue)
-      - `tilt-zone-center` (`-7°..+7°`, emerald)
-      - `tilt-zone-right` (`+7°..+32°`, sky blue)
+      - `tilt-zone-left` (`-32°..-12°`, sky blue)
+      - `tilt-zone-center` (`-12°..+12°`, emerald)
+      - `tilt-zone-right` (`+12°..+32°`, sky blue)
       - `tilt-zone-right-max` (`+32°..+40°`, rose)
-    - Raw phone-tilt needle (`data-testid="cluster-tilt-needle"`) rotating by `clamp(tiltDeg, -40, 40) * 1.5` degrees, plus compact `cluster-tilt-deg` readout.
-    - Non-round semi-transparent GT/Formula racing yoke (`data-testid="cluster-steering-wheel"`) built from `<path>` butterfly/yoke geometry (no full `<circle r="30">` round rim), rotating by `clamp(steerPct, -100, 100) * 0.9` synced to live vehicle steering (`session.drive.getCurrentSteerNorm()`).
-  - **Right pod (`cx=450, cy=148`):** `240°` radial speedometer with `cluster-target-highlight`, `cluster-target-marker`, vivid red `cluster-speed-needle`, and `cluster-gear` window — omitting `cluster-speed-mps` and `cluster-speed-pct`.
+    - Raw phone-tilt needle (`data-testid="cluster-tilt-needle"`) rotating by `clamp(tiltDeg, -40, 40) * 1.5` degrees, plus bottom-corner readouts `cluster-tilt-deg` (`x=208, y=222`) and `cluster-steer` (`x=332, y=222`) clear of yoke rotation.
+    - Enlarged non-round semi-transparent GT/Formula racing yoke (`data-testid="cluster-steering-wheel"`, `data-yoke-width="124"`, `124×74` SVG units) built from `<path>` butterfly/yoke geometry (no full `<circle r="30">` round rim), rotating by `clamp(steerPct, -100, 100) * 0.9` synced to live vehicle steering (`session.drive.getCurrentSteerNorm()`).
+  - **Right pod (`cx=458, cy=148, r=64, rArcR=52`):** `240°` radial speedometer with `cluster-target-highlight`, `cluster-target-marker`, vivid red `cluster-speed-needle`, and `cluster-gear` window — omitting `cluster-speed-mps` and `cluster-speed-pct`.
+
+### 8. Wide Straight Zone (`±12°`), Ease-Out Steering & 5-Band Battery Bar Colors
+- Update `TILT_DEADZONE_DEG = 12` and `MOTION_STEER_DEADZONE_DEG = 12` in `src/core/constants.ts` (keeping `32°` max lock).
+- Switch `computeEasedSteering()` in `src/core/motion-gesture.ts` from quadratic ease-in (`t * t`) to quadratic ease-out (`1 - (1 - t)^2`) so midpoint tilt (`22°`) outputs `75%` steering and turning past `±12°` feels responsive.
+- Export `BATTERY_COLOR_BANDS` and `getBatteryBarColor(pct)` from `src/core/battery-curves.ts`:
+  - `< 15%`: `#ef4444` (red)
+  - `15–34%`: `#f97316` (orange)
+  - `35–54%`: `#eab308` (amber)
+  - `55–79%`: `#84cc16` (lime)
+  - `80–100%`: `#22c55e` (green)
+- Share `getBatteryBarColor()` across Step 1 (`ConnectStep.tsx`, `data-testid="step1-battery-bar"`) and Step 3 cockpit (`InstrumentCluster.tsx`, `data-testid="cluster-battery-bar"`).
 
 ## Risks / Trade-offs
 
 - **Copied `bench/index.html` & `motion/index.html` with PWA service worker:** Workbox `navigateFallbackDenylist` is unaffected for direct subpath files; verify `dist/bench/index.html` and `dist/motion/index.html` exist after `npm run build`.
 - **8 buttons in `h-14` tray on narrow landscape viewports (~568 px):** Compact `STOP` text hidden below `sm` breakpoint (`hidden sm:inline`), leaving icon-only `E-STOP` + divider + 7 tight `w-9`/`w-10` maneuver switches fitting cleanly inside the center column.
 - **Steering encoder lag on mock adapters:** Returning calibrated `steerTel.angleDeg` whenever `steerTel !== null` is physically faithful on real `42124` hardware; tests verifying vehicle-synced steering emit `0x45` position packets on port `0x01`.
+- **Enlarged yoke clearance during `±90°` rotation:** Expanding the center frame to `224×188` and positioning `TILT` / `STEER` at bottom corners (`y=222`) prevents the rotating `124×74` yoke from clipping side pods or bottom text.
