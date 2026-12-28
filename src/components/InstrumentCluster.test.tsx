@@ -270,4 +270,24 @@ describe('InstrumentCluster (src/components/InstrumentCluster.tsx)', () => {
     });
     expect(container.querySelector('[data-testid="cluster-battery-bar"]')?.getAttribute('stroke')).toBe('#22c55e');
   });
+
+  it('dims tilt indicator to TILT OFF and zeros needle when tiltDisabled is true', async () => {
+    await act(async () => {
+      root.render(<InstrumentCluster {...makeProps({ tiltDeg: 20 })} />);
+    });
+    expect(
+      container.querySelector('[data-testid="cluster-tilt-indicator"]')?.getAttribute('data-disabled'),
+    ).toBe('false');
+
+    await act(async () => {
+      root.render(<InstrumentCluster {...makeProps({ tiltDeg: 20, tiltDisabled: true })} />);
+    });
+    expect(
+      container.querySelector('[data-testid="cluster-tilt-indicator"]')?.getAttribute('data-disabled'),
+    ).toBe('true');
+    expect(container.querySelector('[data-testid="cluster-tilt-deg"]')?.textContent).toBe('TILT OFF');
+    expect(
+      container.querySelector('[data-testid="cluster-tilt-needle"]')?.getAttribute('transform'),
+    ).toContain('rotate(0.0)');
+  });
 });

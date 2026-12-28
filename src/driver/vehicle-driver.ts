@@ -624,6 +624,15 @@ export class VehicleDriver {
     return 0;
   }
 
+  /** Returns the latest commanded steering target normalized to [-1, +1] (0 when uncalibrated or no target). */
+  getTargetSteerNorm(): number {
+    const cal = this.sessionSteering;
+    if (!cal || this.lastSteerTargetPos === null) {
+      return 0;
+    }
+    return this.computeActualSteerNorm(this.lastSteerTargetPos, cal) ?? 0;
+  }
+
   getHubProperties(): Record<number, string | number | Uint8Array> {
     return this.telemetry.getHubProperties();
   }

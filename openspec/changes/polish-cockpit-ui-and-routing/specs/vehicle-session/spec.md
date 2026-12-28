@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: State-based control availability
-The session SHALL expose state-based availability flags for connect, disconnect, Hub LED, calibration, distance calibration, saving distance calibration, driving, steering, braking, emergency stop (only while connected), and resume. It SHALL expose curved battery, raw hub battery, pack voltage, live target speed alongside measured and maximum speed, and live normalized vehicle steering position derived from calibrated steering feedback, and SHALL notify subscribers on changes.
+The session SHALL expose state-based availability flags for connect, disconnect, Hub LED, calibration, distance calibration, saving distance calibration, driving, steering, braking, emergency stop (only while connected), and resume. It SHALL expose curved battery, raw hub battery, pack voltage, target, measured, and maximum speed, and live and target normalized steering position, and SHALL notify subscribers on changes.
 
 #### Scenario: Control availability reflects vehicle state and readiness
 - **WHEN** the session changes across Disconnected, Connecting, Ready, Calibrating, Driving, and Emergency Stop states.
@@ -24,3 +24,7 @@ The session SHALL expose state-based availability flags for connect, disconnect,
 #### Scenario: Session exposes live normalized vehicle steering position
 - **WHEN** steering is uncalibrated, or calibrated steering motor telemetry reports left, center, right, or clamped limit angles during manual steering or autonomous maneuvers.
 - **THEN** the session exposes `0` when uncalibrated or centered, and returns the clamped normalized vehicle steering position from `-1` (full left) to `+1` (full right) matching live calibrated steering motor feedback.
+
+#### Scenario: Session exposes commanded target steering position
+- **WHEN** steering is uncalibrated, or manual steering or an autonomous maneuver leg commands left, center, or right steering while steering feedback lags or stays parked.
+- **THEN** the session exposes `0` when uncalibrated or when no steering target exists, and otherwise returns the clamped commanded steering target from `-1` (full left) to `+1` (full right) independent of steering feedback.

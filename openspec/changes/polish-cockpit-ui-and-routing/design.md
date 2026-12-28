@@ -45,7 +45,8 @@ See `proposal.md` for Issue #73 motivation and scope. Following `update-vehicle-
   - Otherwise falls back to `this.computeActualSteerNorm(this.lastSteerTargetPos, cal) ?? 0` if a target was commanded, else `0`.
   - Notify subscribers in `setSteering` and maneuver `sendSteer` when `lastSteerTargetPos` changes so UI updates promptly even if encoder frames have not arrived yet.
 - Expose `session.drive.getCurrentSteerNorm()`.
-- Extend `useCockpitTilt` return state with `tiltDeg: number` (raw signed roll rounded to `0.1°`, `-0` normalized to `0`), updating React state whenever `tiltDeg` changes (including inside the `±7°` deadzone) without sending duplicate `0` BLE commands.
+- Add `VehicleDriver.getTargetSteerNorm()` returning `this.computeActualSteerNorm(this.lastSteerTargetPos, cal) ?? 0` when `this.sessionSteering` and `this.lastSteerTargetPos` are non-null (otherwise `0`), exposed as `session.drive.getTargetSteerNorm()`.
+- Extend `useCockpitTilt` return state with `tiltDeg: number` (raw signed roll rounded to `0.1°`, `-0` normalized to `0`), updating React state whenever `tiltDeg` changes (including inside the `±12°` deadzone) without sending duplicate `0` BLE commands.
 
 ### 5. Flat `GearBox` with Centered Handlebar Icon & No Percentages (`src/components/GearBox.tsx`)
 - Remove `DRIVE_GEAR_META` import and percentage speed hints (`+20%`..`-50%`).
@@ -60,7 +61,9 @@ See `proposal.md` for Issue #73 motivation and scope. Following `update-vehicle-
 - Remove `StopSignIcon` and `cockpit-estop-btn` from the left column of `DriveStep.tsx` so `BrakePedal` fills the full column height matching `GearBox`.
 
 ### 7. Re-ordered Dashboard with Enlarged Semi-Transparent Racing Yoke & Colored Tilt Zones (`src/components/InstrumentCluster.tsx`)
-- Remove `voltageMv` prop and `cluster-voltage` element; add `tiltDeg?: number` (default `0`).
+- Remove `voltageMv` prop and `cluster-voltage` element; add `tiltDeg?: number` (default `0`) and `tiltDisabled?: boolean` (default `false`).
+- In `DriveStep.tsx`, feed the yoke from `isManeuverActive ? session.drive.getTargetSteerNorm() : session.drive.getCurrentSteerNorm()`, pass `enabled: cockpitActive && !isManeuverActive` to `useCockpitTilt` (detaching the `deviceorientation` listener and resetting tilt state to `0` during maneuvers), and pass `tiltDisabled={isManeuverActive}` to `InstrumentCluster`.
+- When `tiltDisabled` is true, `InstrumentCluster` wraps the 5 `tilt-zone-*` paths, tick group, and `cluster-tilt-needle` in `<g data-testid="cluster-tilt-indicator" data-disabled="true" opacity={0.28}>`, sets the needle to `rotate(0.0)` with muted `#64748b`, and renders `TILT OFF` in `cluster-tilt-deg` (and `phone tilt off` in `aria-label`). When false, `data-disabled="false"` at full opacity.
 - Layout inside `viewBox="0 0 540 246"` keeping the 5 top telltales fixed:
   - **Left pod (`cx=82, cy=148, r=64, lArcR=50`):** `E`–`F` 5-band color-coded battery (`BATTERY_COLOR_BANDS` faint background bands + `cluster-battery-bar` filled in `getBatteryBarColor(battSafe)`) and `C`–`H` temperature (`cluster-temp`).
   - **Center widget (`x=158, y=44, width=224, height=188`, `scx=270, scy=149`):** semi-transparent enclosure (`data-testid="cluster-steering-backdrop"`) with:
@@ -71,7 +74,7 @@ See `proposal.md` for Issue #73 motivation and scope. Following `update-vehicle-
       - `tilt-zone-right` (`+12°..+32°`, sky blue)
       - `tilt-zone-right-max` (`+32°..+40°`, rose)
     - Raw phone-tilt needle (`data-testid="cluster-tilt-needle"`) rotating by `clamp(tiltDeg, -40, 40) * 1.5` degrees, plus bottom-corner readouts `cluster-tilt-deg` (`x=208, y=222`) and `cluster-steer` (`x=332, y=222`) clear of yoke rotation.
-    - Enlarged non-round semi-transparent GT/Formula racing yoke (`data-testid="cluster-steering-wheel"`, `data-yoke-width="124"`, `124×74` SVG units) built from `<path>` butterfly/yoke geometry (no full `<circle r="30">` round rim), rotating by `clamp(steerPct, -100, 100) * 0.9` synced to live vehicle steering (`session.drive.getCurrentSteerNorm()`).
+    - Enlarged non-round semi-transparent GT/Formula racing yoke (`data-testid="cluster-steering-wheel"`, `data-yoke-width="124"`, `124×74` SVG units) built from `<path>` butterfly/yoke geometry (no full `<circle r="30">` round rim), rotating by `clamp(steerPct, -100, 100) * 0.9` synced to live vehicle steering during manual driving and commanded target steering during autonomous maneuvers.
   - **Right pod (`cx=458, cy=148, r=64, rArcR=52`):** `240°` radial speedometer with `cluster-target-highlight`, `cluster-target-marker`, vivid red `cluster-speed-needle`, and `cluster-gear` window — omitting `cluster-speed-mps` and `cluster-speed-pct`.
 
 ### 8. Wide Straight Zone (`±12°`), Ease-Out Steering & 5-Band Battery Bar Colors
@@ -89,5 +92,5 @@ See `proposal.md` for Issue #73 motivation and scope. Following `update-vehicle-
 
 - **Copied `bench/index.html` & `motion/index.html` with PWA service worker:** Workbox `navigateFallbackDenylist` is unaffected for direct subpath files; verify `dist/bench/index.html` and `dist/motion/index.html` exist after `npm run build`.
 - **8 buttons in `h-14` tray on narrow landscape viewports (~568 px):** Compact `STOP` text hidden below `sm` breakpoint (`hidden sm:inline`), leaving icon-only `E-STOP` + divider + 7 tight `w-9`/`w-10` maneuver switches fitting cleanly inside the center column.
-- **Steering encoder lag on mock adapters:** Returning calibrated `steerTel.angleDeg` whenever `steerTel !== null` is physically faithful on real `42124` hardware; tests verifying vehicle-synced steering emit `0x45` position packets on port `0x01`.
+- **Steering encoder lag on mock adapters & maneuvers:** Returning calibrated `steerTel.angleDeg` whenever `steerTel !== null` is physically faithful on real `42124` hardware during manual driving. During autonomous maneuvers, `UTurnController` commands steering while brake-held/parked and only polls the drive port (`0x00`), so `0x01` encoder feedback lags or stays short under tire scrub; reading `getTargetSteerNorm()` while `isManeuverActive()` is true keeps the racing yoke authoritative just like `GearBox` tracks `getTargetSpeedMps()`.
 - **Enlarged yoke clearance during `±90°` rotation:** Expanding the center frame to `224×188` and positioning `TILT` / `STEER` at bottom corners (`y=222`) prevents the rotating `124×74` yoke from clipping side pods or bottom text.

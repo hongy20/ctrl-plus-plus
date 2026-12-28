@@ -3125,4 +3125,24 @@ describe('VehicleDriver steering target hold (issue #57)', () => {
     await calDriver.disconnect();
     expect(calDriver.getCurrentSteerNorm()).toBe(0);
   });
+
+  it('exposes calibrated getTargetSteerNorm tracking commanded steering independent of encoder lag', async () => {
+    const adapter = new MockHubAdapter('hub-steer-target', 'Buggy');
+    const driver = new VehicleDriver(adapter);
+    expect(driver.getTargetSteerNorm()).toBe(0);
+
+    const { driver: calDriver } = await setupCalibratedDriver(-90, 90);
+    expect(calDriver.getTargetSteerNorm()).toBe(0);
+
+    await calDriver.setSteering(0.5);
+    expect(calDriver.getTargetSteerNorm()).toBeCloseTo(0.5, 4);
+    expect(calDriver.getCurrentSteerNorm()).toBe(0);
+
+    await calDriver.setSteering(-1);
+    expect(calDriver.getTargetSteerNorm()).toBe(-1);
+    expect(calDriver.getCurrentSteerNorm()).toBe(0);
+
+    await calDriver.disconnect();
+    expect(calDriver.getTargetSteerNorm()).toBe(0);
+  });
 });

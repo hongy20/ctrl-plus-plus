@@ -374,6 +374,9 @@ describe('DriveStep (src/components/DriveStep.tsx)', () => {
     const maxSpeed = session.drive.getMaxSpeedMps();
     vi.spyOn(session.drive, 'isManeuverActive').mockReturnValue(true);
     vi.spyOn(session.drive, 'getTargetSpeedMps').mockReturnValue(-0.5 * maxSpeed);
+    vi.spyOn(session.drive, 'getTargetSteerNorm').mockReturnValue(-1);
+    vi.spyOn(session.drive, 'getCurrentSteerNorm').mockReturnValue(0);
+    const setSteeringSpy = vi.spyOn(session.drive, 'setSteering');
 
     await act(async () => {
       root.render(<Harness session={session} initialStarted />);
@@ -392,5 +395,25 @@ describe('DriveStep (src/components/DriveStep.tsx)', () => {
     expect(
       (container.querySelector('[data-testid="tbar-handle"]') as HTMLElement).style.top,
     ).toBe('89.32%');
+    expect(
+      container.querySelector('[data-testid="cluster-steering-wheel"]')?.getAttribute('transform'),
+    ).toContain('rotate(-90.0)');
+    expect(
+      container.querySelector('[data-testid="cluster-tilt-indicator"]')?.getAttribute('data-disabled'),
+    ).toBe('true');
+    expect(container.querySelector('[data-testid="cluster-tilt-deg"]')?.textContent).toBe('TILT OFF');
+
+    await act(async () => {
+      const event = new Event('deviceorientation') as DeviceOrientationEvent;
+      Object.defineProperty(event, 'beta', { value: 25 });
+      Object.defineProperty(event, 'gamma', { value: 25 });
+      window.dispatchEvent(event);
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="cluster-tilt-deg"]')?.textContent).toBe('TILT OFF');
+    expect(
+      container.querySelector('[data-testid="cluster-tilt-needle"]')?.getAttribute('transform'),
+    ).toContain('rotate(0.0)');
+    expect(setSteeringSpy).not.toHaveBeenCalled();
   });
 });

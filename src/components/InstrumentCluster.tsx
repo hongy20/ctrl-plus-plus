@@ -14,6 +14,7 @@ export interface InstrumentClusterProps {
   activeGear: DriveGear | null;
   steerPct: number;
   tiltDeg?: number;
+  tiltDisabled?: boolean;
   isCentered?: boolean;
   isBraking: boolean;
   isHeadingHoldActive: boolean;
@@ -66,8 +67,9 @@ function describeArc(
  * Pure read-only 3-section cockpit instrument cluster inside a flat binnacle hood:
  * - Left pod: E–F 5-band red-to-green battery gauge and C–H temperature gauge (no pack voltage).
  * - Center widget: semi-transparent HUD with an enlarged GT/Formula racing yoke synced to live
- *   vehicle steering and a raw phone-tilt needle across colored straight (-12°..+12°), turn-ramp,
- *   and max-lock (±32°) zones.
+ *   vehicle steering (or commanded steering during autonomous maneuvers) and a raw phone-tilt
+ *   needle across colored straight (-12°..+12°), turn-ramp, and max-lock (±32°) zones that dims
+ *   to TILT OFF while tiltDisabled is true.
  * - Right pod: clean 240° radial speedometer (blue target highlight + red measured hand)
  *   and gear window with no numeric speed or percentage overlays.
  */
@@ -82,6 +84,7 @@ export function InstrumentCluster({
   activeGear,
   steerPct,
   tiltDeg = 0,
+  tiltDisabled = false,
   isCentered,
   isBraking,
   isHeadingHoldActive,
@@ -115,9 +118,15 @@ export function InstrumentCluster({
   const inStraightZone =
     isCentered !== undefined ? isCentered && absTilt <= TILT_DEADZONE_DEG : absTilt <= TILT_DEADZONE_DEG;
   const inMaxZone = absTilt >= TILT_MAX_DEG;
-  const tiltColor = inStraightZone ? '#34d399' : inMaxZone ? '#fb7185' : '#38bdf8';
+  const tiltColor = tiltDisabled
+    ? '#64748b'
+    : inStraightZone
+      ? '#34d399'
+      : inMaxZone
+        ? '#fb7185'
+        : '#38bdf8';
   const tiltReadout = `${tiltDeg > 0.05 ? '+' : ''}${tiltDeg.toFixed(1)}°`;
-  const tiltRotDeg = clampedTiltDeg * TILT_ARC_DEG_PER_TILT_DEG;
+  const tiltRotDeg = tiltDisabled ? 0 : clampedTiltDeg * TILT_ARC_DEG_PER_TILT_DEG;
   const wheelRotDeg = clampedSteerPct * 0.9;
 
   const gearLabel = activeGear ?? 'N';
@@ -227,7 +236,7 @@ export function InstrumentCluster({
         viewBox="0 0 540 246"
         className="h-full w-full"
         role="img"
-        aria-label={`Instrument cluster: Gear ${gearLabel}, speed ${speedSignStr}${speedMps.toFixed(2)} m/s, battery ${battText}, temperature ${tempText}, vehicle steering ${steerReadout}, phone tilt ${tiltReadout}`}
+        aria-label={`Instrument cluster: Gear ${gearLabel}, speed ${speedSignStr}${speedMps.toFixed(2)} m/s, battery ${battText}, temperature ${tempText}, vehicle steering ${steerReadout}, phone tilt ${tiltDisabled ? 'off' : tiltReadout}`}
       >
         <defs>
           <linearGradient id="target-arc-grad" x1="0" y1="1" x2="1" y2="0">
@@ -385,96 +394,102 @@ export function InstrumentCluster({
             strokeWidth="1.5"
           />
 
-          {/* 5 colored tilt zones: left max, left ramp, center straight (-12°..+12°), right ramp, right max */}
-          <path
-            data-testid="tilt-zone-left-max"
-            d={describeArc(scx, scy, tiltArcR, leftMaxStart, leftMaxEnd, 1)}
-            fill="none"
-            stroke="#f43f5e"
-            strokeWidth="10"
-            opacity="0.58"
-          />
-          <path
-            data-testid="tilt-zone-left"
-            d={describeArc(scx, scy, tiltArcR, leftMaxEnd, deadLeft, 1)}
-            fill="none"
-            stroke="#38bdf8"
-            strokeWidth="10"
-            opacity="0.44"
-          />
-          <path
-            data-testid="tilt-zone-center"
-            d={describeArc(scx, scy, tiltArcR, deadLeft, deadRight, 1)}
-            fill="none"
-            stroke="#34d399"
-            strokeWidth="10"
-            opacity="0.58"
-          />
-          <path
-            data-testid="tilt-zone-right"
-            d={describeArc(scx, scy, tiltArcR, deadRight, rightMaxStart, 1)}
-            fill="none"
-            stroke="#38bdf8"
-            strokeWidth="10"
-            opacity="0.44"
-          />
-          <path
-            data-testid="tilt-zone-right-max"
-            d={describeArc(scx, scy, tiltArcR, rightMaxStart, rightMaxEnd, 1)}
-            fill="none"
-            stroke="#f43f5e"
-            strokeWidth="10"
-            opacity="0.58"
-          />
-
-          {/* Zone threshold ticks & labels */}
-          {tiltBoundaryTicks.map((tick) => {
-            const a = tiltDegToArcAngle(tick.deg);
-            const p1 = polarToCartesian(scx, scy, tiltArcR - 7, a);
-            const p2 = polarToCartesian(scx, scy, tiltArcR + 7, a);
-            const lblPt = polarToCartesian(scx, scy, tiltArcR + 16, a);
-            return (
-              <g key={tick.deg}>
-                <line
-                  x1={p1.x}
-                  y1={p1.y}
-                  x2={p2.x}
-                  y2={p2.y}
-                  stroke={tick.deg === 0 ? '#6ee7b7' : Math.abs(tick.deg) === TILT_MAX_DEG ? '#fda4af' : '#cbd5e1'}
-                  strokeWidth={tick.deg === 0 ? 2.2 : 1.4}
-                />
-                <text
-                  x={lblPt.x.toFixed(1)}
-                  y={(lblPt.y + 3).toFixed(1)}
-                  textAnchor="middle"
-                  fontSize="8"
-                  fontWeight="700"
-                  fontFamily="ui-monospace, monospace"
-                  fill="#cbd5e1"
-                  opacity="0.82"
-                >
-                  {tick.label}
-                </text>
-              </g>
-            );
-          })}
-
-          {/* Raw phone tilt needle pointing across colored tilt zones */}
           <g
-            data-testid="cluster-tilt-needle"
-            transform={`translate(${scx} ${scy}) rotate(${tiltRotDeg.toFixed(1)})`}
-            style={{ transition: 'transform 60ms linear' }}
+            data-testid="cluster-tilt-indicator"
+            data-disabled={tiltDisabled ? 'true' : 'false'}
+            opacity={tiltDisabled ? 0.28 : 1}
           >
-            <line
-              x1={0}
-              y1={-73}
-              x2={0}
-              y2={-96}
-              stroke={tiltColor}
-              strokeWidth="3"
-              strokeLinecap="round"
+            {/* 5 colored tilt zones: left max, left ramp, center straight (-12°..+12°), right ramp, right max */}
+            <path
+              data-testid="tilt-zone-left-max"
+              d={describeArc(scx, scy, tiltArcR, leftMaxStart, leftMaxEnd, 1)}
+              fill="none"
+              stroke="#f43f5e"
+              strokeWidth="10"
+              opacity="0.58"
             />
-            <polygon points="-5,-100 5,-100 0,-92" fill={tiltColor} stroke="#f8fafc" strokeWidth="0.9" />
+            <path
+              data-testid="tilt-zone-left"
+              d={describeArc(scx, scy, tiltArcR, leftMaxEnd, deadLeft, 1)}
+              fill="none"
+              stroke="#38bdf8"
+              strokeWidth="10"
+              opacity="0.44"
+            />
+            <path
+              data-testid="tilt-zone-center"
+              d={describeArc(scx, scy, tiltArcR, deadLeft, deadRight, 1)}
+              fill="none"
+              stroke="#34d399"
+              strokeWidth="10"
+              opacity="0.58"
+            />
+            <path
+              data-testid="tilt-zone-right"
+              d={describeArc(scx, scy, tiltArcR, deadRight, rightMaxStart, 1)}
+              fill="none"
+              stroke="#38bdf8"
+              strokeWidth="10"
+              opacity="0.44"
+            />
+            <path
+              data-testid="tilt-zone-right-max"
+              d={describeArc(scx, scy, tiltArcR, rightMaxStart, rightMaxEnd, 1)}
+              fill="none"
+              stroke="#f43f5e"
+              strokeWidth="10"
+              opacity="0.58"
+            />
+
+            {/* Zone threshold ticks & labels */}
+            {tiltBoundaryTicks.map((tick) => {
+              const a = tiltDegToArcAngle(tick.deg);
+              const p1 = polarToCartesian(scx, scy, tiltArcR - 7, a);
+              const p2 = polarToCartesian(scx, scy, tiltArcR + 7, a);
+              const lblPt = polarToCartesian(scx, scy, tiltArcR + 16, a);
+              return (
+                <g key={tick.deg}>
+                  <line
+                    x1={p1.x}
+                    y1={p1.y}
+                    x2={p2.x}
+                    y2={p2.y}
+                    stroke={tick.deg === 0 ? '#6ee7b7' : Math.abs(tick.deg) === TILT_MAX_DEG ? '#fda4af' : '#cbd5e1'}
+                    strokeWidth={tick.deg === 0 ? 2.2 : 1.4}
+                  />
+                  <text
+                    x={lblPt.x.toFixed(1)}
+                    y={(lblPt.y + 3).toFixed(1)}
+                    textAnchor="middle"
+                    fontSize="8"
+                    fontWeight="700"
+                    fontFamily="ui-monospace, monospace"
+                    fill="#cbd5e1"
+                    opacity="0.82"
+                  >
+                    {tick.label}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Raw phone tilt needle pointing across colored tilt zones */}
+            <g
+              data-testid="cluster-tilt-needle"
+              transform={`translate(${scx} ${scy}) rotate(${tiltRotDeg.toFixed(1)})`}
+              style={{ transition: 'transform 60ms linear' }}
+            >
+              <line
+                x1={0}
+                y1={-73}
+                x2={0}
+                y2={-96}
+                stroke={tiltColor}
+                strokeWidth="3"
+                strokeLinecap="round"
+              />
+              <polygon points="-5,-100 5,-100 0,-92" fill={tiltColor} stroke="#f8fafc" strokeWidth="0.9" />
+            </g>
           </g>
 
           {/* Enlarged semi-transparent GT / Formula racing yoke (124x74) synced to live vehicle steering */}
@@ -527,7 +542,7 @@ export function InstrumentCluster({
             fontFamily="ui-monospace, monospace"
             fill={tiltColor}
           >
-            TILT {tiltReadout}
+            {tiltDisabled ? 'TILT OFF' : `TILT ${tiltReadout}`}
           </text>
           <text
             data-testid="cluster-steer"

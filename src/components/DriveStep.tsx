@@ -40,7 +40,8 @@ const BRAKE_FLASH_MS = 250;
 /**
  * Wizard Step 3: responsive pre-session standby with Start CTA, transitioning into the
  * fullscreen landscape cockpit with left battery/temp, center semi-transparent racing yoke
- * + colored tilt-zone needle, right clean target/measured speedometer, full-height brake pedal,
+ * + colored tilt-zone needle (yoke tracks commanded steering and tilt turns off during
+ * auto-maneuvers), right clean target/measured speedometer, full-height brake pedal,
  * flat responsive gearbox tracking live target speed, maneuver lockout, and bottom-tray
  * kill-switch E-STOP + 7 road-sign switches.
  */
@@ -80,8 +81,12 @@ export function DriveStep({
   const speedMps = session.drive.getCurrentSpeedMps();
   const targetSpeedMps = session.drive.getTargetSpeedMps();
   const maxSpeedMps = session.drive.getMaxSpeedMps();
-  const vehicleSteerPct = Math.round(session.drive.getCurrentSteerNorm() * 100);
   const isManeuverActive = session.drive.isManeuverActive();
+  const vehicleSteerPct = Math.round(
+    (isManeuverActive
+      ? session.drive.getTargetSteerNorm()
+      : session.drive.getCurrentSteerNorm()) * 100,
+  );
   const isBlocked = session.drive.isBlocked();
   const stallDirection = isBlocked ? session.drive.getBlockedDirection() : null;
   const headingHoldStatus = session.drive.getHeadingHoldStatus();
@@ -107,7 +112,7 @@ export function DriveStep({
 
   const tilt = useCockpitTilt({
     session,
-    enabled: cockpitActive,
+    enabled: cockpitActive && !isManeuverActive,
   });
 
   useEffect(() => {
@@ -377,6 +382,7 @@ export function DriveStep({
             activeGear={displayedGear}
             steerPct={vehicleSteerPct}
             tiltDeg={tilt.tiltDeg}
+            tiltDisabled={isManeuverActive}
             isCentered={tilt.isCentered}
             isBraking={isBraking}
             isHeadingHoldActive={headingHoldStatus?.active ?? false}

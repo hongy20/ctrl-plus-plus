@@ -40,8 +40,8 @@ Active Step 3 SHALL show a read-only three-section cluster with five fixed tellt
 - **THEN** the left pod shows `E`–`F` color-coded battery (red when low, orange/amber/lime in between, green when full) and `C`–`H` temperature arcs and numeric readouts with no pack voltage readout; the center widget renders a semi-transparent enclosure containing an enlarged non-round racing steering yoke, colored tilt zones, and a live tilt needle; and the right pod shows the `240°` radial speedometer with blue-ish target highlight, red current-speed hand aligned with the target highlight once measured speed reaches target speed, and `R`/`N`/`1`–`5` gear window with no numeric speed or percentage overlay, zero virtual vehicle stage, and zero interactive buttons inside the cluster.
 
 #### Scenario: Center racing yoke tracks live vehicle steering while tilt needle shows raw phone tilt zones
-- **WHEN** the user tilts the phone inside the `-12°` to `+12°` center straight deadzone, into the left or right turn ramp, or to and past maximum lock, or when an autonomous maneuver turns the front wheels independently of phone tilt.
-- **THEN** the center tilt needle moves continuously with raw phone tilt over the colored straight (`-12°` to `+12°`), turn-ramp, and maximum-lock zones so turn-start, straight-return, and maximum-lock thresholds are visible, while the enlarged racing steering yoke rotates in sync with actual calibrated vehicle steering position without flip labels.
+- **WHEN** the user tilts the phone inside the `-12°` to `+12°` center straight deadzone, into the left or right turn ramp, or to and past maximum lock during manual driving, or when an autonomous maneuver commands left, center, or right steering.
+- **THEN** during manual driving the center tilt needle moves continuously with raw phone tilt over the colored straight (`-12°` to `+12°`), turn-ramp, and maximum-lock zones so turn-start, straight-return, and maximum-lock thresholds are visible, while the enlarged racing steering yoke rotates in sync with actual calibrated vehicle steering position during manual driving and with each leg's commanded steering during autonomous maneuvers, without flip labels.
 
 #### Scenario: Warning telltale lamps illuminate without shifting layout
 - **WHEN** hub link, heading hold, braking, forward or reverse stall, or autonomous maneuver activates.
@@ -56,7 +56,7 @@ Active Step 3 SHALL show a read-only three-section cluster with five fixed tellt
 ## ADDED Requirements
 
 ### Requirement: Landscape ease-out tilt steering, progressive brake pedal, flat T-bar gearbox, and bottom-tray E-STOP
-Active Step 3 SHALL place a full-height brake pedal left (`< 250 ms` tap `-20%`; `>= 250 ms` hold stops), a flat responsive gearbox (`5`–`1`, `N`, `R`) right with centered grip icon and no percentages tracking target speed, and kill-switch `E-STOP` in the bottom tray (active while connected). Maneuvers SHALL pause tilt and disable gearbox and brake. Tilt SHALL use a `-12°` to `+12°` straight zone, ease-out, heading hold, and no flip lock.
+Active Step 3 SHALL place a full-height brake pedal left (`< 250 ms` tap `-20%`; `>= 250 ms` hold stops), a flat responsive gearbox (`5`–`1`, `N`, `R`) right with centered grip icon and no percentages tracking target speed, and kill-switch `E-STOP` in the bottom tray (active while connected). Maneuvers SHALL turn off tilt until they end and disable gearbox and brake. Tilt SHALL use a `-12°` to `+12°` straight zone, ease-out, heading hold, and no flip lock.
 
 #### Scenario: Gearbox and progressive brake pedal control the real vehicle responsively
 - **WHEN** the user selects a forward or reverse gear on the flat vertical T-bar shifter, taps the full-height brake pedal briefly, holds the brake pedal, or taps the kill-switch `E-STOP` in the bottom console tray.
@@ -71,8 +71,12 @@ Active Step 3 SHALL place a full-height brake pedal left (`< 250 ms` tap `-20%`;
 - **THEN** tilt inside `-12°` to `+12°` holds `0%` with automatic heading hold while driving, sideways tilt past `±12°` steers briskly with a responsive ease-out curve (higher steering than a linear slope at mid-tilt, clamping at `100%` at maximum tilt) and quantized single-in-flight latest-value coalescing so rapid reversals and brake holds never wait behind stale queued turns, and no screen-down flip clamp forces steering to `0%`.
 
 #### Scenario: Autonomous maneuvers lock out tilt, gearbox, and brake while keeping gearbox updated and E-STOP active
-- **WHEN** an autonomous U-turn or recovery maneuver runs and transitions through reverse, stopped, and forward target speeds while the user tilts the phone slightly.
-- **THEN** the gearbox updates live to match each leg's target speed, both the gearbox and brake pedal disable interaction, continuous tilt steering sends no commands that would preempt the maneuver, and the bottom-tray kill-switch `E-STOP` stays enabled to abort immediately.
+- **WHEN** an autonomous U-turn or recovery maneuver runs and transitions through reverse, stopped, and forward target speeds while commanding left, center, or right steering and the user tilts the phone slightly.
+- **THEN** the gearbox updates live to match each leg's target speed, the racing yoke rotates to match each leg's commanded steering, the tilt indicator dims and reads tilt off, phone tilt is ignored and sends no commands that would preempt the maneuver, both the gearbox and brake pedal disable interaction, and the bottom-tray kill-switch `E-STOP` stays enabled to abort immediately.
+
+#### Scenario: Tilt steering resumes after the autonomous maneuver ends
+- **WHEN** an autonomous U-turn or recovery maneuver completes, ends trapped, or is canceled.
+- **THEN** the tilt indicator un-dims, live phone tilt needle tracking and tilt steering resume automatically, and the racing yoke returns to tracking actual calibrated vehicle steering.
 
 ## MODIFIED Requirements
 

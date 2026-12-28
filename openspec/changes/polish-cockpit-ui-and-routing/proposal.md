@@ -16,7 +16,8 @@ Follow-up review of the Vehicle Control UI (Issue #73 and PR #74) surfaced visua
   - Right pod: `240°` radial speedometer with blue-ish target highlight, red current-speed hand aligned at target, and gear window (remove numeric speed and percentage overlays).
 - **Wide straight zone & responsive ease-out steering:** Widen the flat center straight zone to `-12°`..`+12°` and switch tilt-to-steering past the deadzone from ease-in to responsive ease-out (`1 - (1 - t)^2` up to `32°` max tilt) across both Vehicle Control and Motion Lab so turning feels crisp and effortless.
 - **Color-coded battery bar on Step 1 & cockpit:** Use the shared 5-band battery color ramp (red at low battery through orange, amber, and lime to green at full battery) on both Step 1's battery bar and the cockpit `E`–`F` battery arc.
-- **Live normalized vehicle steering on `VehicleSession`:** Expose the vehicle's current normalized steering position (`-1` full left to `+1` full right) derived from calibrated steering motor telemetry so the cockpit racing yoke stays synced with real steering motion (including autonomous turns).
+- **Live normalized vehicle steering & target steering on `VehicleSession`:** Expose the vehicle's current normalized steering position (`-1` full left to `+1` full right) derived from calibrated steering motor telemetry and the latest commanded target steering position so the cockpit racing yoke stays synced during both manual driving and autonomous turns.
+- **Auto-maneuver steering sync & tilt lockout:** During autonomous maneuvers the racing yoke follows each leg's commanded steering (left lock, center, right lock) like the gearbox follows target speed, and phone tilt sensing turns off with a dimmed `TILT OFF` indicator until the maneuver ends.
 
 ## Capabilities
 
@@ -26,9 +27,9 @@ _(none)_
 
 ### Modified Capabilities
 
-- `vehicle-control-ui`: Clean workspace path routing with centered SVG menu icon and no route strings in menu items; extended Hub LED theme covering background, surfaces, header, borders, tracks, muted text, and browser theme color; flat gearbox with centered grip icon and no percentages; bottom-tray kill-switch `E-STOP` with full-height brake pedal; re-ordered dashboard with voltage/speed overlays removed and an enlarged center semi-transparent racing yoke + colored tilt-zone needle synced to vehicle steering; wide `-12°`..`+12°` straight zone with responsive ease-out steering; and 5-band red-to-green color-coded battery bars on Step 1 and the cockpit gauge.
+- `vehicle-control-ui`: Clean workspace path routing with centered SVG menu icon and no route strings in menu items; extended Hub LED theme covering background, surfaces, header, borders, tracks, muted text, and browser theme color; flat gearbox with centered grip icon and no percentages; bottom-tray kill-switch `E-STOP` with full-height brake pedal; re-ordered dashboard with voltage/speed overlays removed and an enlarged center semi-transparent racing yoke + colored tilt-zone needle synced to vehicle steering; wide `-12°`..`+12°` straight zone with responsive ease-out steering; 5-band red-to-green color-coded battery bars on Step 1 and the cockpit gauge; and auto-maneuver commanded steering sync with phone tilt lockout (`TILT OFF`) until the maneuver ends.
 - `motion-debug-ui`: Wide `-12°`..`+12°` straight deadzone with responsive ease-out tilt steering, plus flat visual style, vertically centered handlebar grip icon, and gear labels without percentages on the vertical T-bar shifter.
-- `vehicle-session`: Expose live normalized vehicle steering position derived from calibrated steering motor telemetry alongside target speed, measured speed, battery, and voltage.
+- `vehicle-session`: Expose live normalized vehicle steering position derived from calibrated steering motor telemetry and commanded target steering position alongside target speed, measured speed, battery, and voltage.
 
 ## Impact
 

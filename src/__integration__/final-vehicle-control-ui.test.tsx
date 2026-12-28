@@ -327,6 +327,10 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
       (container.querySelector('[data-testid="cockpit-estop-btn"]') as HTMLButtonElement).disabled,
     ).toBe(false);
     expect(container.querySelector('[data-testid="cluster-gear"]')?.textContent).toBe('R');
+    expect(
+      container.querySelector('[data-testid="cluster-tilt-indicator"]')?.getAttribute('data-disabled'),
+    ).toBe('true');
+    expect(container.querySelector('[data-testid="cluster-tilt-deg"]')?.textContent).toBe('TILT OFF');
 
     // Phase B: finish 0.25m reverse clearance and enter forward turn leg 1
     let pos = 0;
@@ -347,6 +351,9 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
     expect(
       container.querySelector('[data-testid="gear-box"]')?.getAttribute('data-disabled'),
     ).toBe('true');
+    expect(
+      container.querySelector('[data-testid="cluster-steering-wheel"]')?.getAttribute('transform'),
+    ).toContain('rotate(90.0)');
 
     // Phase C: turn leg 1 reaches >= 84° yaw (90° target - 6° tolerance)
     await act(async () => {
@@ -359,10 +366,13 @@ describe('Final Vehicle Control UI end-to-end (src/__integration__/final-vehicle
       }
     });
 
-    // Auto-cruises forward in 1st gear (+20%) upon target_reached
+    // Auto-cruises forward in 1st gear (+20%) upon target_reached and re-enables tilt indicator
     expect(session.drive.isBlocked()).toBe(false);
     expect(session.getState()).toBe('DRIVING');
     expect(container.querySelector('[data-testid="cluster-gear"]')?.textContent).toBe('1');
+    expect(
+      container.querySelector('[data-testid="cluster-tilt-indicator"]')?.getAttribute('data-disabled'),
+    ).toBe('false');
   });
 
   it('surfaces reverse stall icons, cancels cleanly on E-STOP, resumes on fullscreen re-entry, and overrides with Restart on disconnect', async () => {
