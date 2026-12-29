@@ -18,9 +18,9 @@ Every ⏸ below is a stop point: wait for an explicit green light (e.g., *"yes"*
 ## 4. Pull Requests
 - Isolate only the intended PR diff (excluding unrelated tracked unstaged edits), inspect `git diff --cached` for secrets, and stage only intended files (never indiscriminately stage all untracked files).
 - Open **draft PRs** only (`gh pr create --draft`); the user reviews first before marking ready or merging.
-- Don't re-run `lint`/`test`/`build` in the main session after a sub-agent verified them; delegate routine `git`, `gh`, and PR-check CLI work to the **lightest model tier** (e.g., `flash_lite` / `haiku`) to keep verbose output out of the main context.
+- Don't re-run `lint`/`test`/`build` in the main session after a sub-agent verified them; delegate broad codebase searches, noisy log/test inspections, and routine `git`/`gh`/PR-check CLI work to lightweight sub-agents (e.g., `research`, `flash_lite`, `flash`, `haiku`) to keep verbose output out of the main context.
 
 ## 5. Conventions & Brevity
-- **Short Chat Responses:** Keep chat replies under ~15 lines unless asked for deep detail. Use short bullets, no walls of text.
+- **Short, Direct Replies:** Keep chat replies straight to the point and under ~10-15 lines unless asked for deep detail. Use short bullets; skip filler intros, recaps, and diff restatements—link changed files instead.
 - **Responsibility-Based Modularity:** Organize source files by single responsibility (no arbitrary line-count caps). Enforce UI ↔ `VehicleSession` (`src/session/*`, `src/core/*`) and layer import boundaries via ESLint `no-restricted-imports` in `eslint.config.js`.
 - **Co-Located & Integration Tests:** Store unit tests next to source modules (`src/**/*.test.{ts,tsx}`) and integration tests under `src/__integration__/`. When fixing newly discovered bugs or edge cases, add regression scenarios to `src/__integration__/` whenever possible.
