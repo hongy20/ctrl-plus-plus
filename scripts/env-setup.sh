@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Idempotent cloud environment bootstrap for Ctrl++ (.agents/environment.json).
-# Syncs Node.js from .nvmrc, installs the OpenSpec CLI + global skills, and runs npm ci.
+# Syncs Node.js from .nvmrc, installs OpenSpec + RTK (with global Antigravity hook), and runs npm ci.
 # Override OPENSPEC_TOOLS (comma-separated, default: "antigravity") to target other agents.
 set -euo pipefail
 
@@ -98,6 +98,35 @@ fi
 # Install global OpenSpec workflow skills (~/.agents/skills/) without altering tracked repo files.
 openspec init --scope global --tools "$OPENSPEC_TOOLS" --no-animation "$REPO_DIR"
 
+# Install RTK into ~/.local/bin (independent of nvm Node version switches) and expose it
+# on non-interactive system PATH dirs ($NVM_DIR/current/bin, /opt/cargo/bin) so Antigravity's
+# `sh -c` PreToolUse hook resolves `rtk` without sourcing ~/.bashrc.
+if ! command -v rtk >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/rtk" ]; then
+  if ! (curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh \
+    | RTK_INSTALL_DIR="$HOME/.local/bin" sh); then
+    echo "env-setup: warning: rtk install failed; continuing without rtk" >&2
+  fi
+fi
+if [ -x "$HOME/.local/bin/rtk" ]; then
+  RTK_BIN="$HOME/.local/bin/rtk"
+else
+  RTK_BIN="$(command -v rtk 2>/dev/null || true)"
+fi
+if [ -n "$RTK_BIN" ] && [ -x "$RTK_BIN" ]; then
+  for sys_bin in "${NVM_DIR:+$NVM_DIR/current/bin}" /opt/cargo/bin; do
+    if [ -n "$sys_bin" ] && [ -d "$sys_bin" ] && [ -w "$sys_bin" ] && [ "$RTK_BIN" != "$sys_bin/rtk" ]; then
+      ln -sfn "$RTK_BIN" "$sys_bin/rtk"
+    fi
+  done
+  case ",${OPENSPEC_TOOLS//[[:space:]]/}," in
+    *,antigravity,*)
+      if ! "$RTK_BIN" init -g --agent antigravity >/dev/null 2>&1; then
+        echo "env-setup: warning: rtk antigravity hook setup failed; continuing" >&2
+      fi
+      ;;
+  esac
+fi
+
 # Install all dependencies (including dev tools) when node_modules is missing,
 # stale vs package-lock.json, or missing dev binaries (e.g. from a prior --omit=dev run).
 if [ -f "$REPO_DIR/package-lock.json" ]; then
@@ -111,4 +140,9 @@ if [ -f "$REPO_DIR/package-lock.json" ]; then
   fi
 fi
 
-echo "env-setup: ready (node $(node -v), npm $(npm -v), openspec $(openspec --version))"
+RTK_STATUS="skipped"
+if [ -n "${RTK_BIN:-}" ] && [ -x "$RTK_BIN" ]; then
+  RTK_VER="$("$RTK_BIN" --version 2>/dev/null || printf 'installed')"
+  RTK_STATUS="${RTK_VER#rtk }"
+fi
+echo "env-setup: ready (node $(node -v), npm $(npm -v), openspec $(openspec --version), rtk $RTK_STATUS)"
